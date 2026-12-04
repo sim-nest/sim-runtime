@@ -285,3 +285,85 @@ fn a_descriptor_edit_after_the_read_is_not_published() {
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }
+
+fn replace_sole_name(root: &Path) {
+    let target = root.join("src/a.txt");
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, b"private-material:swap\n").unwrap();
+}
+
+fn replace_sole_name_public(root: &Path) {
+    let target = root.join("src/a.txt");
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, b"changed\n").unwrap();
+}
+
+#[test]
+fn a_private_replacement_of_the_sole_name_is_leakage() {
+    let repo = super::repo("sole-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeApply, replace_sole_name);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_public_replacement_of_the_sole_name_stays_bound() {
+    let repo = super::repo("sole-public");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(
+        super::super::fd::Interval::BeforeApply,
+        replace_sole_name_public,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_missing_holder_listing_does_not_publish() {
+    let repo = super::repo("holder-missing");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    super::super::fd::arm_holder_dir_failure();
+    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn an_unreadable_fdinfo_does_not_publish() {
+    let repo = super::repo("fdinfo-missing");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    super::super::fd::arm_fdinfo_failure();
+    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}

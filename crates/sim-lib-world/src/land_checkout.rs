@@ -19,10 +19,13 @@
 //! link that appears after observation stays a hard-link escape, including
 //! when the target already holds the postimage. A private edit before the
 //! store is left in place. A descriptor this process still holds for that
-//! inode blocks the store. A failed publication restores the prior bytes. A
-//! stat failure after the write returns that restore result. A private
-//! replacement stays. A read beneath the worktree rejects a symlink at every
-//! component.
+//! inode blocks the store. A missing descriptor listing, or an unreadable
+//! flag word for a descriptor of this process, returns bound and does not
+//! write. A failed publication restores the prior bytes. A stat failure after
+//! the write returns that restore result. When the pinned inode has no
+//! remaining directory link, the name that stands there is classified and
+//! left in place: private bytes are leakage, and any other replacement is
+//! bound. A read beneath the worktree rejects a symlink at every component.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -106,6 +109,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
                 return gap(&seen.head, "hardlink-escape", &seen.head, 0);
             }
             Ok(fd::PinClass::Single) => {}
+            Ok(fd::PinClass::Unlinked) => return replaced_name(seen),
             Err(_) => return gap(&seen.head, "bound", &seen.head, 0),
         }
     }
@@ -149,6 +153,24 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
     report(seen, postimage, outcome)
+}
+
+/// The pinned inode has no directory name. Classify the name that stands
+/// there now and leave that name in place.
+fn replaced_name(seen: &Observed) -> Result<Datum, WorldError> {
+    if head_of(&seen.root).as_deref() != Some(seen.head.as_str()) {
+        return gap(&seen.head, "bound", &seen.head, 0);
+    }
+    match fd::class_target(&seen.src) {
+        Ok(fd::Target::File { bytes, .. }) if private_bytes(&bytes) => {
+            gap(&seen.head, "private-leakage", &seen.head, 0)
+        }
+        Ok(fd::Target::Alias(_)) => gap(&seen.head, "hardlink-escape", &seen.head, 0),
+        Err(Stop::Escape) => gap(&seen.head, "symlink-escape", &seen.head, 0),
+        Err(Stop::Alias) => gap(&seen.head, "hardlink-escape", &seen.head, 0),
+        Err(Stop::Leak) => gap(&seen.head, "private-leakage", &seen.head, 0),
+        _ => gap(&seen.head, "bound", &seen.head, 0),
+    }
 }
 
 fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, WorldError> {

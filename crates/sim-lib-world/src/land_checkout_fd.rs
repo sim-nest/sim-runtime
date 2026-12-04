@@ -12,7 +12,9 @@
 //! unnamed inode through a descriptor for the observed target. The observed
 //! descriptor stays open, so that inode identity cannot be reused. The store
 //! reads that descriptor again immediately before it writes. Another
-//! descriptor this process holds for that inode blocks the write. An inode
+//! descriptor this process holds for that inode blocks the write. A missing
+//! listing of this process's descriptors, or an unreadable flag word, also
+//! stops the write. An inode
 //! that already has a directory link is not published. A hard link discovered
 //! before or after the write is restored and reported as an alias. A failed
 //! or partial publication restores the prior bytes and reads them back before
@@ -396,6 +398,7 @@ pub(super) enum Interval {
 pub(super) enum PinClass {
     Single,
     Aliased,
+    Unlinked,
 }
 
 pub(super) fn class_pin(pin: &File) -> Result<PinClass, Stop> {
@@ -404,6 +407,8 @@ pub(super) fn class_pin(pin: &File) -> Result<PinClass, Stop> {
         Ok(PinClass::Single)
     } else if stat.st_nlink > 1 {
         Ok(PinClass::Aliased)
+    } else if stat.st_nlink == 0 {
+        Ok(PinClass::Unlinked)
     } else {
         Err(Stop::Bound)
     }
@@ -416,6 +421,8 @@ type Armed = (Interval, fn(&Path));
 thread_local! {
     static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
     static FAIL_AFTER_FSTAT: Cell<bool> = const { Cell::new(false) };
+    static FAIL_HOLDER_DIR: Cell<bool> = const { Cell::new(false) };
+    static FAIL_FDINFO: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -427,6 +434,18 @@ pub(super) fn arm_interval(when: Interval, hook: fn(&Path)) {
 pub(super) fn clear_interval() {
     INTERVAL.with(|slot| slot.set(None));
     FAIL_AFTER_FSTAT.with(|slot| slot.set(false));
+    FAIL_HOLDER_DIR.with(|slot| slot.set(false));
+    FAIL_FDINFO.with(|slot| slot.set(false));
+}
+
+#[cfg(test)]
+pub(super) fn arm_holder_dir_failure() {
+    FAIL_HOLDER_DIR.with(|slot| slot.set(true));
+}
+
+#[cfg(test)]
+pub(super) fn arm_fdinfo_failure() {
+    FAIL_FDINFO.with(|slot| slot.set(true));
 }
 
 #[cfg(test)]
@@ -549,28 +568,40 @@ fn fstat_after_store(file: &File) -> Result<rustix::fs::Stat, Errno> {
     fstat(file)
 }
 
-fn writable(number: i32) -> bool {
-    let Ok(text) = fs::read_to_string(format!("/proc/self/fdinfo/{number}")) else {
-        return false;
-    };
-    let Some(line) = text.lines().find(|line| line.starts_with("flags:")) else {
-        return false;
-    };
-    let Some(flags) = u32::from_str_radix(line.trim_start_matches("flags:").trim(), 8).ok() else {
-        return false;
-    };
+fn writable(number: i32) -> Result<bool, Stop> {
+    let path = fdinfo_path(number);
+    let text = fs::read_to_string(path).map_err(|_| Stop::Bound)?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("flags:"))
+        .ok_or(Stop::Bound)?;
+    let flags = u32::from_str_radix(line.trim_start_matches("flags:").trim(), 8)
+        .map_err(|_| Stop::Bound)?;
     let access = flags & 0o3;
-    access == 1 || access == 2
+    Ok(access == 1 || access == 2)
+}
+
+fn fdinfo_path(number: i32) -> String {
+    #[cfg(test)]
+    if FAIL_FDINFO.with(|slot| slot.replace(false)) {
+        return format!("/proc/self/fdinfo-missing/{number}");
+    }
+    format!("/proc/self/fdinfo/{number}")
+}
+
+fn holder_dir() -> &'static str {
+    #[cfg(test)]
+    if FAIL_HOLDER_DIR.with(|slot| slot.replace(false)) {
+        return "/proc/self/fd-missing";
+    }
+    "/proc/self/fd"
 }
 
 fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
     let gate = fstat(file).map_err(stop_io)?;
     let own = file.as_raw_fd();
     let pinned = pin.as_raw_fd();
-    let entries = match fs::read_dir("/proc/self/fd") {
-        Ok(entries) => entries,
-        Err(_) => return Ok(false),
-    };
+    let entries = fs::read_dir(holder_dir()).map_err(|_| Stop::Bound)?;
     let numbers = entries
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
         .collect::<Vec<_>>();
@@ -581,7 +612,7 @@ fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
         let Ok(stat) = rustix::fs::stat(format!("/proc/self/fd/{number}")) else {
             continue;
         };
-        if stat.st_dev == gate.st_dev && stat.st_ino == gate.st_ino && writable(number) {
+        if stat.st_dev == gate.st_dev && stat.st_ino == gate.st_ino && writable(number)? {
             return Ok(true);
         }
     }
