@@ -311,6 +311,10 @@ fn qualify(error: impl ToString) -> WorldError {
     WorldError::Qualification(error.to_string())
 }
 
+#[cfg(test)]
+#[path = "prove_catalog_select.rs"]
+mod catalog_select;
+
 fn proof_pins() -> ExecutionPins {
     ExecutionPins {
         conduct: "world-proof".to_owned(),
