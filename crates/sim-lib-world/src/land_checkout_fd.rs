@@ -16,7 +16,10 @@
 //! listing, an unreadable directory entry, or an unreadable flag word also
 //! stops the write. An identity lookup that fails for a reason other than a
 //! missing descriptor number also stops the write. A missing number is
-//! closed. An inode
+//! closed. A directory name that no longer refers to that descriptor is
+//! classified and left in place, including when the old inode still has one
+//! link under another name. Classification stats the name before opening it.
+//! An inode
 //! that already has a directory link is not published. A link count of zero
 //! after the write classifies the name that stands there and leaves it in
 //! place. A hard link discovered before or after the write is restored and
@@ -172,33 +175,53 @@ pub(super) fn hold_closed(src: &Src, bytes: &[u8]) -> Result<(), Stop> {
     Ok(())
 }
 
-/// Classifies `a.txt` before reading it. A hard link returns [`Target::Alias`]
-/// with no byte scan. A regular file keeps its descriptor open.
+/// Classifies `a.txt` before opening it. A hard link returns [`Target::Alias`]
+/// with no byte scan. A non-file returns bound without an open. A regular
+/// file is opened with `O_NONBLOCK` and keeps its descriptor.
 pub(super) fn class_target(src: &Src) -> Result<Target, Stop> {
-    let (mut file, stat) = open_target(src, OFlags::RDONLY)?;
+    let stat = stat_target(src)?;
     match classify(&stat) {
+        Kind::Link => return Err(Stop::Escape),
+        Kind::Other => return Err(Stop::Bound),
+        Kind::Alias => return Ok(Target::Alias(identity(&stat))),
+        Kind::File => {}
+    }
+    let (mut file, opened) = open_target(src, OFlags::RDONLY)?;
+    if opened.st_dev != stat.st_dev || opened.st_ino != stat.st_ino {
+        return Err(Stop::Bound);
+    }
+    match classify(&opened) {
+        Kind::Link => return Err(Stop::Escape),
+        Kind::Other => return Err(Stop::Bound),
+        Kind::Alias => return Ok(Target::Alias(identity(&opened))),
+        Kind::File => {}
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
+    let again = fstat(&file).map_err(stop_io)?;
+    if again.st_dev != opened.st_dev || again.st_ino != opened.st_ino {
+        return Err(Stop::Bound);
+    }
+    match classify(&again) {
+        Kind::File => Ok(Target::File { bytes, pin: file }),
+        Kind::Alias => Ok(Target::Alias(identity(&again))),
         Kind::Link => Err(Stop::Escape),
         Kind::Other => Err(Stop::Bound),
-        Kind::Alias => Ok(Target::Alias(identity(&stat))),
-        Kind::File => {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
-            let again = fstat(&file).map_err(stop_io)?;
-            match classify(&again) {
-                Kind::File => Ok(Target::File { bytes, pin: file }),
-                Kind::Alias => Ok(Target::Alias(identity(&again))),
-                Kind::Link => Err(Stop::Escape),
-                Kind::Other => Err(Stop::Bound),
-            }
-        }
     }
 }
 
 #[cfg(test)]
 pub(super) fn target_gate(src: &Src) -> Result<File, Stop> {
-    let (file, stat) = open_target(src, OFlags::RDONLY)?;
+    let stat = stat_target(src)?;
     if !matches!(classify(&stat), Kind::File) {
         return Err(kind_stop(&stat));
+    }
+    let (file, opened) = open_target(src, OFlags::RDONLY)?;
+    if opened.st_dev != stat.st_dev
+        || opened.st_ino != stat.st_ino
+        || !matches!(classify(&opened), Kind::File)
+    {
+        return Err(Stop::Bound);
     }
     Ok(file)
 }
@@ -230,23 +253,35 @@ pub(super) fn read_rel(root: &Root, rel: &str, skip: &[Identity]) -> Result<Rel,
 }
 
 pub(super) fn read_name(src: &Src, name: &str) -> Result<Vec<u8>, Stop> {
-    let mut file = open_named(&src.fd, name, OFlags::RDONLY)?;
-    let stat = fstat(&file).map_err(stop_io)?;
+    let stat = stat_named(&src.fd, name)?;
     match classify(&stat) {
-        Kind::Link => Err(Stop::Escape),
+        Kind::Link => return Err(Stop::Escape),
+        Kind::Alias => return Err(Stop::Alias),
+        Kind::Other => return Err(Stop::Bound),
+        Kind::File => {}
+    }
+    let mut file = open_named(&src.fd, name, OFlags::RDONLY | OFlags::NONBLOCK)?;
+    let opened = fstat(&file).map_err(stop_io)?;
+    if opened.st_dev != stat.st_dev || opened.st_ino != stat.st_ino {
+        return Err(Stop::Bound);
+    }
+    match classify(&opened) {
+        Kind::Link => return Err(Stop::Escape),
+        Kind::Alias => return Err(Stop::Alias),
+        Kind::Other => return Err(Stop::Bound),
+        Kind::File => {}
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
+    let again = fstat(&file).map_err(stop_io)?;
+    if again.st_dev != opened.st_dev || again.st_ino != opened.st_ino {
+        return Err(Stop::Bound);
+    }
+    match classify(&again) {
+        Kind::File => Ok(bytes),
         Kind::Alias => Err(Stop::Alias),
+        Kind::Link => Err(Stop::Escape),
         Kind::Other => Err(Stop::Bound),
-        Kind::File => {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
-            let again = fstat(&file).map_err(stop_io)?;
-            match classify(&again) {
-                Kind::File => Ok(bytes),
-                Kind::Alias => Err(Stop::Alias),
-                Kind::Link => Err(Stop::Escape),
-                Kind::Other => Err(Stop::Bound),
-            }
-        }
     }
 }
 
@@ -341,8 +376,19 @@ fn read_fd(src: &Src, name: &str) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
     Ok((bytes, stat))
 }
 
+fn stat_target(src: &Src) -> Result<rustix::fs::Stat, Stop> {
+    stat_named(&src.fd, TARGET)
+}
+
+fn stat_named(dir: &OwnedFd, name: &str) -> Result<rustix::fs::Stat, Stop> {
+    if !relative_parts(name) {
+        return Err(Stop::Escape);
+    }
+    statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(stop_io)
+}
+
 fn open_target(src: &Src, flags: OFlags) -> Result<(File, rustix::fs::Stat), Stop> {
-    let file = open_named(&src.fd, TARGET, flags)?;
+    let file = open_named(&src.fd, TARGET, flags | OFlags::NONBLOCK)?;
     let stat = fstat(&file).map_err(stop_io)?;
     Ok((file, stat))
 }
@@ -507,7 +553,7 @@ fn write_observed(
         leave_prior(&mut file, &decision)?;
         return Err(Stop::Bound);
     }
-    if after.st_nlink == 0 {
+    if !entry_names(src, &file)? || after.st_nlink == 0 {
         leave_prior(&mut file, &decision)?;
         return Err(match classify_unlinked(src) {
             Err(stop) => stop,
@@ -531,9 +577,21 @@ fn decide_or_classify(
     gate: &rustix::fs::Stat,
     original: &[u8],
 ) -> Result<Vec<u8>, Stop> {
+    if !entry_names(src, file)? {
+        return classify_unlinked(src);
+    }
     match decide_target(file, gate, original) {
         Err(Stop::Unlinked) => classify_unlinked(src),
         other => other,
+    }
+}
+
+fn entry_names(src: &Src, file: &File) -> Result<bool, Stop> {
+    let live = fstat(file).map_err(stop_io)?;
+    match statat(&src.fd, TARGET, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) => Ok(named.st_dev == live.st_dev && named.st_ino == live.st_ino),
+        Err(Errno::NOENT) => Ok(false),
+        Err(err) => Err(stop_io(err)),
     }
 }
 

@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -298,6 +299,41 @@ fn replace_sole_name_public(root: &Path) {
     fs::write(&target, b"changed\n").unwrap();
 }
 
+fn move_aside_private(root: &Path) {
+    let dir = root.join("src");
+    fs::rename(dir.join("a.txt"), dir.join("other.txt")).unwrap();
+    fs::write(dir.join("a.txt"), b"private-material:swap\n").unwrap();
+}
+
+fn move_aside_public(root: &Path) {
+    let dir = root.join("src");
+    fs::rename(dir.join("a.txt"), dir.join("other.txt")).unwrap();
+    fs::write(dir.join("a.txt"), b"changed\n").unwrap();
+}
+
+fn replace_with_unreadable_link(root: &Path) {
+    let dir = root.join("src");
+    fs::remove_file(dir.join("a.txt")).unwrap();
+    fs::write(dir.join("a.txt"), b"secret\n").unwrap();
+    fs::hard_link(dir.join("a.txt"), dir.join("extra.txt")).unwrap();
+    let mut perms = fs::metadata(dir.join("a.txt")).unwrap().permissions();
+    perms.set_mode(0o0);
+    fs::set_permissions(dir.join("a.txt"), perms).unwrap();
+}
+
+fn replace_with_fifo(root: &Path) {
+    let dir = root.join("src");
+    fs::remove_file(dir.join("a.txt")).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        dir.join("a.txt"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o644),
+        0,
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_private_replacement_of_the_sole_name_is_leakage() {
     let repo = super::repo("sole-private");
@@ -414,6 +450,75 @@ fn a_public_replacement_after_the_store_stays_bound() {
     assert_eq!(super::text(&landed, "reason"), "bound");
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_private_rename_before_the_store_is_leakage() {
+    let repo = super::repo("rename-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeStore, move_aside_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_public_rename_before_the_store_stays_bound() {
+    let repo = super::repo("rename-public");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeStore, move_aside_public);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
+    assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn an_unreadable_hard_link_is_escape_without_a_byte_scan() {
+    let repo = super::repo("unreadable-link");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(
+        super::super::fd::Interval::BeforeStore,
+        replace_with_unreadable_link,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::metadata(repo.join("src/a.txt")).unwrap().len(), 7);
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_fifo_replacement_returns_bound_without_blocking() {
+    let repo = super::repo("fifo-name");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeStore, replace_with_fifo);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert!(
+        fs::metadata(repo.join("src/a.txt"))
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    );
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }

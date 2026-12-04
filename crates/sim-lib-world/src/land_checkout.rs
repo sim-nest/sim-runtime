@@ -27,7 +27,9 @@
 //! left in place: private bytes are leakage, and any other replacement is
 //! bound. The same classification applies when that link count reaches zero
 //! while the store descriptor is open, and when the count is zero after the
-//! write. An identity lookup that fails for a
+//! write. A name that no longer refers to that descriptor is classified the
+//! same way, including when the old inode remains linked under another name.
+//! An identity lookup that fails for a
 //! reason other than a missing descriptor number returns bound and does not
 //! write. A missing number is closed. A read beneath the worktree rejects a
 //! symlink at every component.
