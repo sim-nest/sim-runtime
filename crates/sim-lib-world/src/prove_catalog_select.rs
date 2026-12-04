@@ -32,7 +32,7 @@ fn catalog_selects_conclusion_23() {
         ["stable/23", "change/proof-code-alpha"].as_slice()
     );
     let selected = super::code_for(row.facts.iter().copied());
-    assert_eq!(selected, super::PROOF_ALPHA);
+    assert_eq!(selected, super::eval::PROOF_ALPHA);
     let facts = row
         .facts
         .iter()
