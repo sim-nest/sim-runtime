@@ -384,10 +384,7 @@ fn write_observed(src: &Src, pin: &File, original: &[u8], plan: &[u8]) -> Result
     }
     let after = match fstat(&file) {
         Ok(stat) => stat,
-        Err(err) => {
-            let _ = leave_prior(&mut file, &decision);
-            return Err(stop_io(err));
-        }
+        Err(_) => return leave_prior(&mut file, &decision),
     };
     if after.st_dev != gate.st_dev || after.st_ino != gate.st_ino || after.st_nlink != 1 {
         return leave_prior(&mut file, &decision);
