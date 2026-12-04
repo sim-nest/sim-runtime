@@ -7,14 +7,15 @@
 //!
 //! The issuer qualification and the product-purpose grant are different
 //! objects. A model-canary or model-domain purpose is refused at the
-//! receiver. Changed facts come from the projection digest comparison.
-//! The operation lifecycle is the final artifact closure.
+//! receiver. The installed export resolves to the admitted provider and
+//! Shape, and changed facts come from that provider's projection of the
+//! stored input. The operation lifecycle closes on that projection.
 
 use sha2::{Digest, Sha256};
 use sim_incremental_core::projection::FactId;
 use sim_kernel::{ContentId, Datum, Symbol};
 
-use super::{SOURCE_FACT, SOURCE_KIND, WorldError, WorldProduct};
+use super::{SOURCE_FACT, WorldError, WorldProduct};
 use crate::provider::{PROVIDER_SOURCE, config_symbol};
 use crate::query;
 
@@ -29,13 +30,11 @@ const TOOLCHAIN: &str = include_str!("../../../rust-toolchain.toml");
 mod close;
 #[path = "protected_issue.rs"]
 mod issue;
+#[path = "protected_project.rs"]
+mod project;
 
 fn provider_source() -> &'static str {
     PROVIDER_SOURCE
-}
-
-fn config_export() -> String {
-    config_symbol().as_qualified_str()
 }
 
 /// Runs one protected production from the loaded world command.
@@ -108,8 +107,7 @@ pub(crate) fn command(
             "installed image failed issuer qualification".to_owned(),
         ));
     }
-    let compared = compare(product, &used.input)?;
-    let closed = close::close_m5(&issued, &installed)?;
+    let closed = close::close_m5(product, &issued, &installed)?;
     Ok(production(ProductionFace {
         facts,
         conclusions,
@@ -118,7 +116,7 @@ pub(crate) fn command(
         issuer: issued.qualification,
         purpose,
         credential: installed.credential,
-        compared,
+        compared: closed.compared.clone(),
         closed,
     }))
 }
@@ -249,62 +247,6 @@ enum Presented {
     Wrong,
 }
 
-struct Compared {
-    digest: ContentId,
-    baseline: ContentId,
-    changed: bool,
-    changed_facts: Vec<String>,
-    affected: Vec<String>,
-    explanations: Vec<String>,
-}
-
-fn compare(product: &WorldProduct, input: &str) -> Result<Compared, WorldError> {
-    let before = product.project(
-        SOURCE_KIND,
-        SOURCE_FACT,
-        Datum::String(PREVIOUS_OBSERVATION.to_owned()),
-        None,
-    )?;
-    let after = product.project(
-        SOURCE_KIND,
-        SOURCE_FACT,
-        Datum::String(input.to_owned()),
-        None,
-    )?;
-    let changed = before.result.digest != after.result.digest;
-    let changed_facts = if changed {
-        after
-            .result
-            .mediated_access
-            .accessed
-            .iter()
-            .map(|fact| fact.as_str().to_owned())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let affected = after
-        .result
-        .affected
-        .iter()
-        .map(|conclusion| conclusion.as_str().to_owned())
-        .collect();
-    let explanations = after
-        .result
-        .explanations
-        .iter()
-        .map(|explanation| format!("{} {}", explanation.conclusion, explanation.fact))
-        .collect();
-    Ok(Compared {
-        digest: after.result.digest.0,
-        baseline: before.result.digest.0,
-        changed,
-        changed_facts,
-        affected,
-        explanations,
-    })
-}
-
 struct ProductionFace {
     facts: usize,
     conclusions: Vec<String>,
@@ -313,7 +255,7 @@ struct ProductionFace {
     issuer: ContentId,
     purpose: ProductPurposeGrant,
     credential: ContentId,
-    compared: Compared,
+    compared: project::Compared,
     closed: close::Closed,
 }
 
@@ -353,12 +295,13 @@ fn production(face: ProductionFace) -> Datum {
             ("confinement", Datum::String("not-required".to_owned())),
             ("credential", Datum::String(hex(&credential.bytes))),
             ("digest", Datum::String(hex(&compared.digest.bytes))),
+            ("witness", Datum::String(hex(&compared.digest.bytes))),
             ("effects", query::count_datum(0)),
             ("explanations", strings(&compared.explanations)),
             ("graph-conclusions", count(conclusions.len())),
             ("graph-facts", count(facts)),
             ("issuer", Datum::String(hex(&issuer.bytes))),
-            ("kind", Datum::String(SOURCE_KIND.to_owned())),
+            ("kind", Datum::String(compared.kind.clone())),
             (
                 "package",
                 Datum::String(env!("CARGO_PKG_VERSION").to_owned()),

@@ -30,6 +30,7 @@ struct Record {
 pub(crate) struct Qualified {
     pub(crate) image: Vec<u8>,
     pub(crate) input: String,
+    pub(crate) export_shape: String,
     pub(crate) qualification: ContentId,
     pub(crate) artifact: ContentId,
     pub(crate) source: ContentId,
@@ -58,11 +59,7 @@ pub(crate) fn qualify(image: &[u8]) -> Result<Qualified, WorldError> {
     }
     let export = std::str::from_utf8(parsed.export)
         .map_err(|_| WorldError::Qualification("issuer refused the export".to_owned()))?;
-    if !export.contains(super::config_export().as_str()) {
-        return Err(WorldError::Qualification(
-            "issuer refused the shape export".to_owned(),
-        ));
-    }
+    let export_shape = super::project::resolve_export(export)?;
     let artifact = super::identify(Datum::Bytes(image.to_vec()))?;
     let source = super::identify(Datum::String(super::provider_source().to_owned()))?;
     let qualification = super::identify(super::node(
@@ -76,6 +73,7 @@ pub(crate) fn qualify(image: &[u8]) -> Result<Qualified, WorldError> {
     Ok(Qualified {
         image: image.to_vec(),
         input: input.to_owned(),
+        export_shape,
         qualification,
         artifact,
         source,
@@ -182,29 +180,6 @@ pub(crate) fn admit(
 pub(crate) fn load_image(credential: &str) -> Option<Vec<u8>> {
     let store = STORE.lock().unwrap_or_else(|error| error.into_inner());
     store.get(credential).map(|record| record.image.clone())
-}
-
-/// Reports whether a durable receipt raw value authorizes the installed image.
-pub(crate) fn receipt_authorizes(raw: &Datum, credential: &str) -> bool {
-    let Datum::String(text) = raw else {
-        return false;
-    };
-    if text != credential {
-        return false;
-    }
-    let Some(image) = load_image(credential) else {
-        return false;
-    };
-    let Ok(qualified) = qualify(&image) else {
-        return false;
-    };
-    let store = STORE.lock().unwrap_or_else(|error| error.into_inner());
-    let Some(record) = store.get(credential) else {
-        return false;
-    };
-    installation_id(&qualified, record.expires_at, record.revoked)
-        .ok()
-        .is_some_and(|id| super::hex(&id.bytes) == credential)
 }
 
 /// Reads the installed image back and qualifies it again.

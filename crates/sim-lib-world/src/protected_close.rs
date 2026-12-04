@@ -5,9 +5,10 @@
 
 //! M5 closure for one installed protected component.
 //!
-//! The performer receipts the installation credential. The checker reads that
-//! raw receipt back from the journal and loads the installed image. A receipt
-//! that names only the artifact identity does not authorize closure.
+//! The performer resolves the installed export and receipts the projection
+//! digest. The checker loads the same image, projects it again, and accepts
+//! the receipt only when that digest matches. A receipt of the installation
+//! credential does not authorize closure.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,6 +30,7 @@ struct Session {
     backend: Arc<MemoryBackend>,
     calls: Arc<AtomicUsize>,
     passes: Arc<AtomicUsize>,
+    compared: Arc<Mutex<Option<super::project::Compared>>>,
 }
 
 impl Clone for Session {
@@ -37,6 +39,7 @@ impl Clone for Session {
             backend: Arc::clone(&self.backend),
             calls: Arc::clone(&self.calls),
             passes: Arc::clone(&self.passes),
+            compared: Arc::clone(&self.compared),
         }
     }
 }
@@ -47,13 +50,18 @@ pub(crate) struct Closed {
     pub(crate) class: &'static str,
     pub(crate) calls: u64,
     pub(crate) passes: u64,
+    pub(crate) compared: super::project::Compared,
 }
 
 /// Closes the installed component through the operation lifecycle.
 ///
 /// # Errors
 /// Returns an error when the lifecycle outcome is not verified.
-pub(crate) fn close_m5(qualified: &Qualified, installed: &Installed) -> Result<Closed, WorldError> {
+pub(crate) fn close_m5(
+    product: &super::super::WorldProduct,
+    qualified: &Qualified,
+    installed: &Installed,
+) -> Result<Closed, WorldError> {
     let credential = super::hex(&installed.credential.bytes);
     let session = session_for(&credential);
     let pass = session.passes.fetch_add(1, Ordering::SeqCst);
@@ -74,12 +82,15 @@ pub(crate) fn close_m5(qualified: &Qualified, installed: &Installed) -> Result<C
     .map_err(operation_error)?;
     let mut performer = Producer {
         calls: Arc::clone(&session.calls),
+        product: product.clone(),
         credential: credential.clone(),
         artifact: super::hex(&qualified.artifact.bytes),
     };
     let mut checker = Checker {
         backend: Arc::clone(&session.backend),
+        product: product.clone(),
         credential,
+        compared: Arc::clone(&session.compared),
     };
     let outcome = OperationLifecycle::from_shared(Arc::clone(&session.backend))
         .run(
@@ -106,10 +117,19 @@ pub(crate) fn close_m5(qualified: &Qualified, installed: &Installed) -> Result<C
             "protected production closed {class}"
         )));
     }
+    let compared = session
+        .compared
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+        .ok_or_else(|| {
+            WorldError::Qualification("installed provider did not project".to_owned())
+        })?;
     Ok(Closed {
         class,
         calls: u64::try_from(session.calls.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
         passes: u64::try_from(session.passes.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
+        compared,
     })
 }
 
@@ -121,12 +141,14 @@ fn session_for(key: &str) -> Session {
             backend: Arc::new(MemoryBackend::new()),
             calls: Arc::new(AtomicUsize::new(0)),
             passes: Arc::new(AtomicUsize::new(0)),
+            compared: Arc::new(Mutex::new(None)),
         })
         .clone()
 }
 
 struct Producer {
     calls: Arc<AtomicUsize>,
+    product: super::super::WorldProduct,
     credential: String,
     artifact: String,
 }
@@ -138,13 +160,16 @@ impl LifecyclePerformer for Producer {
 
     fn perform(&mut self, _dispatch: &FencedDispatch) -> LifecyclePerformerResponse {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let authorized = issue::load_image(&self.credential)
-            .and_then(|image| issue::qualify(&image).ok())
-            .is_some_and(|qualified| super::hex(&qualified.artifact.bytes) == self.artifact);
-        let receipt = if authorized {
-            Datum::String(self.credential.clone())
-        } else {
-            Datum::String("unbound".to_owned())
+        let projected = issue::load_image(&self.credential).and_then(|image| {
+            let qualified = issue::qualify(&image).ok()?;
+            if super::hex(&qualified.artifact.bytes) != self.artifact {
+                return None;
+            }
+            super::project::project_installed(&self.product, &image).ok()
+        });
+        let receipt = match projected {
+            Some(compared) => Datum::String(super::hex(&compared.digest.bytes)),
+            None => Datum::String("unbound".to_owned()),
         };
         LifecyclePerformerResponse::Receipt(receipt)
     }
@@ -152,7 +177,9 @@ impl LifecyclePerformer for Producer {
 
 struct Checker {
     backend: Arc<MemoryBackend>,
+    product: super::super::WorldProduct,
     credential: String,
+    compared: Arc<Mutex<Option<super::project::Compared>>>,
 }
 
 impl PostconditionObserver for Checker {
@@ -178,18 +205,31 @@ impl PostconditionObserver for Checker {
         let Some(raw) = raw else {
             return absent();
         };
+        let Some(compared) =
+            super::project::accepted_projection(&self.product, &raw, &self.credential)
+        else {
+            return mismatch();
+        };
         let expected = Datum::String(self.credential.clone());
-        if issue::receipt_authorizes(&raw, &self.credential) && request.expected() == &expected {
-            PostconditionResponse::Satisfied {
-                observed: expected,
-                evidence: Datum::String("checker/installed-artifact".to_owned()),
-            }
-        } else {
-            PostconditionResponse::NotSatisfied {
-                observed: Datum::String("mismatch".to_owned()),
-                evidence: Datum::String("checker/mismatch".to_owned()),
-            }
+        if request.expected() != &expected {
+            return mismatch();
         }
+        let observed = Datum::String(super::hex(&compared.digest.bytes));
+        *self
+            .compared
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(compared);
+        PostconditionResponse::Satisfied {
+            observed,
+            evidence: Datum::String("checker/installed-provider".to_owned()),
+        }
+    }
+}
+
+fn mismatch() -> PostconditionResponse {
+    PostconditionResponse::NotSatisfied {
+        observed: Datum::String("mismatch".to_owned()),
+        evidence: Datum::String("checker/mismatch".to_owned()),
     }
 }
 

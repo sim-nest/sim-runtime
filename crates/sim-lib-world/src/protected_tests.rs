@@ -81,40 +81,31 @@ fn the_loaded_production_uses_the_projector_and_closes() {
     let record = run(input, "").expect("production");
     assert_eq!(tag(&record), "world/protected-production-v1");
     let product = WorldProduct::bundled().expect("product");
-    let after = product
+    let image = super::component_image(input).expect("image");
+    let compared = super::project::project_installed(&product, &image).expect("installed");
+    let bare = product
         .project(
             SOURCE_KIND,
             SOURCE_FACT,
             Datum::String(input.to_owned()),
             None,
         )
-        .expect("project");
-    let before = product
-        .project(
-            SOURCE_KIND,
-            SOURCE_FACT,
-            Datum::String(super::PREVIOUS_OBSERVATION.to_owned()),
-            None,
-        )
-        .expect("baseline");
-    assert_eq!(text(&record, "digest"), hex(&after.result.digest.0.bytes));
+        .expect("bare");
+    assert_eq!(text(&record, "digest"), hex(&compared.digest.bytes));
     assert_eq!(
         text(&record, "baseline-digest"),
-        hex(&before.result.digest.0.bytes)
+        hex(&compared.baseline.bytes)
     );
+    assert_eq!(text(&record, "witness"), text(&record, "digest"));
+    assert_ne!(text(&record, "witness"), text(&record, "credential"));
+    assert_ne!(text(&record, "digest"), hex(&bare.result.digest.0.bytes));
+    assert_eq!(text(&record, "kind"), compared.kind);
     assert!(flag(&record, "changed"));
-    let accessed = after
-        .result
-        .mediated_access
-        .accessed
-        .iter()
-        .map(|fact| fact.as_str().to_owned())
-        .collect::<BTreeSet<_>>();
     assert_eq!(
         list(&record, "changed-facts")
             .into_iter()
             .collect::<BTreeSet<_>>(),
-        accessed
+        compared.changed_facts.into_iter().collect::<BTreeSet<_>>()
     );
     assert!(list(&record, "conclusions").contains(&SOURCE_CONCLUSION.to_owned()));
     assert!(number(&record, "graph-facts") > 0);
@@ -125,7 +116,6 @@ fn the_loaded_production_uses_the_projector_and_closes() {
     assert_ne!(text(&record, "issuer"), text(&record, "purpose-grant"));
     assert_eq!(text(&record, "shape"), "world/config-v1");
     assert_eq!(text(&record, "kind"), SOURCE_KIND);
-    let image = super::component_image(input).expect("image");
     assert!(
         image
             .windows(input.len())
@@ -143,14 +133,30 @@ fn the_loaded_production_uses_the_projector_and_closes() {
     assert_eq!(text(&record, "issuer"), hex(&qualified.qualification.bytes));
     assert_eq!(text(&record, "credential"), hex(&credential.bytes));
     assert_ne!(text(&record, "credential"), text(&record, "artifact"));
-    assert!(super::issue::receipt_authorizes(
-        &Datum::String(text(&record, "credential")),
-        &text(&record, "credential"),
-    ));
-    assert!(!super::issue::receipt_authorizes(
-        &Datum::String(text(&record, "artifact")),
-        &text(&record, "credential"),
-    ));
+    assert!(
+        super::project::accepted_projection(
+            &product,
+            &Datum::String(text(&record, "digest")),
+            &text(&record, "credential"),
+        )
+        .is_some()
+    );
+    assert!(
+        super::project::accepted_projection(
+            &product,
+            &Datum::String(text(&record, "credential")),
+            &text(&record, "credential"),
+        )
+        .is_none()
+    );
+    assert!(
+        super::project::accepted_projection(
+            &product,
+            &Datum::String(text(&record, "artifact")),
+            &text(&record, "credential"),
+        )
+        .is_none()
+    );
     let source = include_str!("provider.rs");
     let source_id = super::identify(Datum::String(source.to_owned())).expect("source");
     assert_eq!(text(&record, "source"), hex(&source_id.bytes));
@@ -168,19 +174,36 @@ const PROVIDER_MARK: &[u8] = b"fn config(";
 fn an_unchanged_semantic_input_has_no_changed_facts() {
     let record = run(super::PREVIOUS_OBSERVATION, "").expect("unchanged");
     let product = WorldProduct::bundled().expect("product");
-    let same = product
+    let image = super::component_image(super::PREVIOUS_OBSERVATION).expect("image");
+    let compared = super::project::project_installed(&product, &image).expect("installed");
+    let bare = product
         .project(
             SOURCE_KIND,
             SOURCE_FACT,
             Datum::String(super::PREVIOUS_OBSERVATION.to_owned()),
             None,
         )
-        .expect("same");
+        .expect("bare");
     assert!(!flag(&record, "changed"));
     assert!(list(&record, "changed-facts").is_empty());
-    assert_eq!(text(&record, "digest"), hex(&same.result.digest.0.bytes));
+    assert_eq!(text(&record, "digest"), hex(&compared.digest.bytes));
     assert_eq!(text(&record, "digest"), text(&record, "baseline-digest"));
+    assert_ne!(text(&record, "digest"), hex(&bare.result.digest.0.bytes));
     assert_eq!(text(&record, "closure"), "verified");
+}
+
+#[test]
+fn a_substring_export_does_not_resolve() {
+    let image = super::component_image("alpha-production").expect("image");
+    let marker = b"project world/config-v1";
+    let at = image
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .expect("export");
+    let mut tampered = image.clone();
+    tampered[at..at + b"inspect".len()].copy_from_slice(b"inspect");
+    assert!(super::issue::qualify(&tampered).is_err());
+    assert!(super::issue::qualify(&image).is_ok());
 }
 
 #[test]
