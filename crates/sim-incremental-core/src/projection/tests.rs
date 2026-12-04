@@ -317,18 +317,6 @@ fn wasm_import(module: &str, name: &str) -> Vec<u8> {
     bytes
 }
 
-fn wasm_runtime(canonical_collections: bool, fresh_instance: bool) -> QualifiedRuntime {
-    QualifiedRuntime {
-        code: datum_id("wasm-runtime"),
-        semantics: ExecutionSemantics {
-            id: "projection/wasm-v1".to_owned(),
-            canonical_nan: true,
-            canonical_collections,
-            fresh_instance,
-        },
-    }
-}
-
 fn datum_has_string(datum: &Datum, needle: &str) -> bool {
     match datum {
         Datum::String(value) => value == needle,
@@ -428,14 +416,13 @@ fn the_baseline_installer_projects_through_the_trusted_native_route() {
 #[test]
 fn closed_wasm_admission_parses_the_module_and_refuses_ambient_imports() {
     let mut policy = policy(&[], false);
-    let runtime = wasm_runtime(true, true);
-    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, runtime.clone(), &policy).unwrap();
+    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, &policy).unwrap();
     assert!(admitted.qualify(&policy).unwrap().is_closed_wasm());
 
     let clock = wasm_import("wasi_snapshot_preview1", "clock_time_get");
     policy.imports.imports = BTreeSet::from(["wasi_snapshot_preview1/clock_time_get".to_owned()]);
     assert!(matches!(
-        ClosedWasmAdmission::issue(&clock, runtime.clone(), &policy),
+        ClosedWasmAdmission::issue(&clock, &policy),
         Err(QualificationError::ForbiddenImport(_))
     ));
     for (module, name) in [
@@ -454,7 +441,7 @@ fn closed_wasm_admission_parses_the_module_and_refuses_ambient_imports() {
         policy.imports.imports = BTreeSet::from([format!("{module}/{name}")]);
         assert!(
             matches!(
-                ClosedWasmAdmission::issue(&bytes, runtime.clone(), &policy),
+                ClosedWasmAdmission::issue(&bytes, &policy),
                 Err(QualificationError::ForbiddenImport(_))
             ),
             "{module}/{name}"
@@ -463,7 +450,7 @@ fn closed_wasm_admission_parses_the_module_and_refuses_ambient_imports() {
 
     policy.imports.imports = BTreeSet::from(["sim/input".to_owned()]);
     let declared = wasm_import("sim", "input");
-    let admitted = ClosedWasmAdmission::issue(&declared, runtime.clone(), &policy).unwrap();
+    let admitted = ClosedWasmAdmission::issue(&declared, &policy).unwrap();
     assert!(admitted.qualify(&policy).unwrap().is_closed_wasm());
     policy.imports.imports.clear();
     assert_eq!(
@@ -472,25 +459,13 @@ fn closed_wasm_admission_parses_the_module_and_refuses_ambient_imports() {
     );
 
     policy.imports.imports.clear();
-    let mut unqualified = runtime.clone();
-    unqualified.semantics.fresh_instance = false;
-    assert_eq!(
-        ClosedWasmAdmission::issue(&WASM_HEADER, unqualified, &policy).unwrap_err(),
-        QualificationError::RuntimeSemanticsUnqualified
-    );
-    let unordered = wasm_runtime(false, true);
-    assert_eq!(
-        ClosedWasmAdmission::issue(&WASM_HEADER, unordered, &policy).unwrap_err(),
-        QualificationError::RuntimeSemanticsUnqualified
-    );
-
     policy.budgets.max_fuel = 0;
     assert_eq!(
-        ClosedWasmAdmission::issue(&WASM_HEADER, runtime.clone(), &policy).unwrap_err(),
+        ClosedWasmAdmission::issue(&WASM_HEADER, &policy).unwrap_err(),
         QualificationError::RuntimeBudgetsUnenforced
     );
     policy.budgets.max_fuel = 1_000_000;
-    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, runtime, &policy).unwrap();
+    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, &policy).unwrap();
     policy.budgets.max_memory_bytes = 1;
     assert_eq!(
         admitted.qualify(&policy).unwrap_err(),
@@ -498,21 +473,24 @@ fn closed_wasm_admission_parses_the_module_and_refuses_ambient_imports() {
     );
 
     assert_eq!(
-        ClosedWasmAdmission::issue(&[0x00, 0x61, 0x73], wasm_runtime(true, true), &policy)
-            .unwrap_err(),
+        ClosedWasmAdmission::issue(&[0x00, 0x61, 0x73], &policy).unwrap_err(),
         QualificationError::IncompleteImportManifest
+    );
+    let mut truncated_length = WASM_HEADER.to_vec();
+    truncated_length.push(0x08);
+    assert_eq!(
+        ClosedWasmAdmission::issue(&truncated_length, &policy).unwrap_err(),
+        QualificationError::StartBehaviorUnchecked
     );
     let mut truncated_start = WASM_HEADER.to_vec();
     truncated_start.extend_from_slice(&[0x08, 0x01]);
     assert_eq!(
-        ClosedWasmAdmission::issue(&truncated_start, wasm_runtime(true, true), &policy)
-            .unwrap_err(),
+        ClosedWasmAdmission::issue(&truncated_start, &policy).unwrap_err(),
         QualificationError::StartBehaviorUnchecked
     );
 
     policy.budgets.max_memory_bytes = 1024 * 1024;
-    let mut admitted =
-        ClosedWasmAdmission::issue(&WASM_HEADER, wasm_runtime(true, true), &policy).unwrap();
+    let mut admitted = ClosedWasmAdmission::issue(&WASM_HEADER, &policy).unwrap();
     admitted.drop_owner();
     match admitted.qualify(&policy) {
         Err(QualificationError::CheckerUnavailable(detail)) => {

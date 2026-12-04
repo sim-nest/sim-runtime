@@ -174,9 +174,7 @@ impl ProjectorQualificationVerifier {
         if evidence.imports != policy.imports {
             return Err(QualificationError::ImportManifestMismatch);
         }
-        let semantics = &evidence.runtime.semantics;
-        if !semantics.canonical_nan || !semantics.canonical_collections || !semantics.fresh_instance
-        {
+        if evidence.runtime != super::wasm_module::measured_runtime()? {
             return Err(QualificationError::RuntimeSemanticsUnqualified);
         }
         if evidence.fuel == 0

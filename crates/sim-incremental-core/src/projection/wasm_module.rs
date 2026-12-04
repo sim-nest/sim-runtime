@@ -19,7 +19,8 @@ use sim_conformance_core::{
 use sim_kernel::{ContentId, Datum, Symbol};
 
 use super::{
-    DeterministicImportManifest, ProjectorPolicy, ProjectorQualification, QualifiedRuntime,
+    DeterministicImportManifest, ExecutionSemantics, ProjectorPolicy, ProjectorQualification,
+    QualifiedRuntime,
     admission::{self, ClosedWasmEvidence, ProjectorQualificationVerifier, QualificationError},
 };
 
@@ -27,14 +28,17 @@ use super::{
 /// issued its receipt.
 ///
 /// [`Self::issue`] parses the module, refuses a forbidden or mismatched
-/// import, refuses unqualified numeric, collection, or fresh-instance
-/// semantics, and refuses a zero fuel or memory ceiling before it boots a
-/// checker. [`Self::qualify`] re-reads that receipt against the policy it is
-/// given. [`Self::drop_owner`] retires the owner; the next `qualify` fails
-/// because the checker owner is not live.
+/// import, and refuses a zero fuel or memory ceiling before it boots a
+/// checker. The receipt runtime is this parser. Its code is the content
+/// identity of this source file. Import names are stored in canonical order.
+/// This parser does not evaluate numeric values and does not create an
+/// instance, so those two flags stay false. A caller cannot supply the
+/// runtime or its flags. [`Self::qualify`] re-reads that receipt against
+/// the policy it is given. [`Self::drop_owner`] retires the owner; the next
+/// `qualify` fails because the checker owner is not live.
 ///
-/// The receipt binds the parsed bytes, imports, start index, runtime, and
-/// budgets. It does not instantiate the module, and
+/// The receipt binds the parsed bytes, imports, start index, measured
+/// runtime, and budgets. It does not instantiate the module, and
 /// [`super::ProjectionEngine::project`] does not dispatch one.
 #[derive(Debug)]
 pub struct ClosedWasmAdmission {
@@ -44,16 +48,12 @@ pub struct ClosedWasmAdmission {
 }
 
 impl ClosedWasmAdmission {
-    /// Parses `module` and admits it under `runtime` and `policy`.
+    /// Parses `module` and admits it under `policy` and the measured runtime.
     ///
     /// # Errors
     /// Returns the parser or policy refusal, or a checker failure while
     /// issuing the receipt. A refusal returns before a receipt exists.
-    pub fn issue(
-        module: &[u8],
-        runtime: QualifiedRuntime,
-        policy: &ProjectorPolicy,
-    ) -> Result<Self, QualificationError> {
+    pub fn issue(module: &[u8], policy: &ProjectorPolicy) -> Result<Self, QualificationError> {
         let parsed = parse_module(module)?;
         for import in &parsed.imports {
             if admission::is_forbidden_import(import) {
@@ -66,11 +66,7 @@ impl ClosedWasmAdmission {
         if imports != policy.imports {
             return Err(QualificationError::ImportManifestMismatch);
         }
-        let semantics = &runtime.semantics;
-        if !semantics.canonical_nan || !semantics.canonical_collections || !semantics.fresh_instance
-        {
-            return Err(QualificationError::RuntimeSemanticsUnqualified);
-        }
+        let runtime = measured_runtime()?;
         if policy.budgets.max_fuel == 0 || policy.budgets.max_memory_bytes == 0 {
             return Err(QualificationError::RuntimeBudgetsUnenforced);
         }
@@ -127,6 +123,27 @@ impl ClosedWasmAdmission {
     }
 }
 
+/// Runtime identity of this parser.
+///
+/// The code is the content identity of this source file. Import order is
+/// canonical because the parsed names are stored in a `BTreeSet`. Numeric
+/// evaluation and instance creation are absent, so those semantics stay
+/// false and are not caller inputs.
+pub(crate) fn measured_runtime() -> Result<QualifiedRuntime, QualificationError> {
+    let code = Datum::String(include_str!("wasm_module.rs").to_owned())
+        .content_id()
+        .map_err(|error| QualificationError::CanonicalPolicy(error.to_string()))?;
+    Ok(QualifiedRuntime {
+        code,
+        semantics: ExecutionSemantics {
+            id: "projection/closed-wasm-parser-v1".to_owned(),
+            canonical_nan: false,
+            canonical_collections: true,
+            fresh_instance: false,
+        },
+    })
+}
+
 struct ParsedModule {
     imports: std::collections::BTreeSet<String>,
     start: Option<u32>,
@@ -147,8 +164,12 @@ fn parse_module(bytes: &[u8]) -> Result<ParsedModule, QualificationError> {
     while cursor < bytes.len() {
         let id = bytes[cursor];
         cursor += 1;
-        let (size, next) =
-            read_leb_u32(bytes, cursor, QualificationError::IncompleteImportManifest)?;
+        let length_error = if id == 8 {
+            QualificationError::StartBehaviorUnchecked
+        } else {
+            QualificationError::IncompleteImportManifest
+        };
+        let (size, next) = read_leb_u32(bytes, cursor, length_error)?;
         cursor = next;
         let Some(end) = cursor.checked_add(size as usize) else {
             return Err(section_bound_error(id));
@@ -403,18 +424,6 @@ mod tests {
 
     const EMPTY_MODULE: &[u8] = &[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
-    fn runtime() -> QualifiedRuntime {
-        QualifiedRuntime {
-            code: Datum::String("runtime".to_owned()).content_id().unwrap(),
-            semantics: ExecutionSemantics {
-                id: "projection/wasm-v1".to_owned(),
-                canonical_nan: true,
-                canonical_collections: true,
-                fresh_instance: true,
-            },
-        }
-    }
-
     fn policy() -> ProjectorPolicy {
         ProjectorPolicy {
             input_shape: Datum::String("input".to_owned()).content_id().unwrap(),
@@ -446,7 +455,7 @@ mod tests {
     fn parsed_start_is_part_of_the_receipt_subject() {
         let policy = policy();
         let module = module_with_start(7);
-        let admission = ClosedWasmAdmission::issue(&module, runtime(), &policy).unwrap();
+        let admission = ClosedWasmAdmission::issue(&module, &policy).unwrap();
         assert_eq!(admission.evidence.start, Some(7));
         assert!(admission.qualify(&policy).unwrap().is_closed_wasm());
         let mut forged = admission.evidence.clone();
@@ -461,13 +470,44 @@ mod tests {
     #[test]
     fn a_forged_module_identity_is_the_wrong_subject() {
         let policy = policy();
-        let admission = ClosedWasmAdmission::issue(EMPTY_MODULE, runtime(), &policy).unwrap();
+        let admission = ClosedWasmAdmission::issue(EMPTY_MODULE, &policy).unwrap();
         let mut forged = admission.evidence.clone();
         forged.module = Datum::Bytes(b"other-module".to_vec()).content_id().unwrap();
         assert_eq!(
             ProjectorQualificationVerifier::closed_wasm(&policy, &forged, &admission.authority)
                 .unwrap_err(),
             QualificationError::WrongCheckerSubject
+        );
+    }
+
+    #[test]
+    fn a_caller_runtime_is_not_the_measured_adapter() {
+        let policy = policy();
+        let admission = ClosedWasmAdmission::issue(EMPTY_MODULE, &policy).unwrap();
+        let measured = measured_runtime().unwrap();
+        assert_eq!(admission.evidence.runtime, measured);
+        assert!(!measured.semantics.canonical_nan);
+        assert!(measured.semantics.canonical_collections);
+        assert!(!measured.semantics.fresh_instance);
+        let mut forged_nan = admission.evidence.clone();
+        forged_nan.runtime.semantics.canonical_nan = true;
+        assert_eq!(
+            ProjectorQualificationVerifier::closed_wasm(&policy, &forged_nan, &admission.authority)
+                .unwrap_err(),
+            QualificationError::RuntimeSemanticsUnqualified
+        );
+        let mut forged_code = admission.evidence.clone();
+        forged_code.runtime.code = Datum::String("caller-runtime".to_owned())
+            .content_id()
+            .unwrap();
+        assert_eq!(
+            ProjectorQualificationVerifier::closed_wasm(
+                &policy,
+                &forged_code,
+                &admission.authority
+            )
+            .unwrap_err(),
+            QualificationError::RuntimeSemanticsUnqualified
         );
     }
 }
