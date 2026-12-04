@@ -197,6 +197,8 @@ fn write_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
     let mut prior = Vec::new();
     file.read_to_end(&mut prior).map_err(|_| Stop::Bound)?;
     file.set_len(0).map_err(|_| Stop::Bound)?;
+    // Truncation leaves the offset at the old end. Seek before the plan bytes.
+    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
     if file.write_all(bytes).is_err() {
         restore(&mut file, &prior);
         return Err(Stop::Bound);
@@ -212,6 +214,7 @@ fn write_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
 fn restore(file: &mut fs::File, prior: &[u8]) {
     if file.seek(SeekFrom::Start(0)).is_ok() {
         let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
         let _ = file.write_all(prior);
     }
 }
@@ -328,19 +331,26 @@ fn contained(root: &Path, rel: &str) -> Result<PathBuf, Stop> {
 }
 
 fn located(root: &Path, rel: &str) -> Result<Option<PathBuf>, Stop> {
-    if rel
-        .split('/')
-        .any(|part| part.is_empty() || part == "." || part == "..")
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
     {
         return Err(Stop::Escape);
     }
-    let path = root.join(rel);
-    let Some(parent) = path.parent() else {
-        return Err(Stop::Escape);
-    };
-    if !parent.exists() {
-        return Ok(None);
+    let mut path = root.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        path.push(part);
+        let last = index + 1 == parts.len();
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(Stop::Escape),
+            Ok(meta) if !last && !meta.is_dir() => return Err(Stop::Bound),
+            Ok(_) => {}
+            Err(_) if last => return Ok(Some(path)),
+            Err(_) => return Ok(None),
+        }
     }
+    let parent = path.parent().ok_or(Stop::Escape)?;
     let canon = parent.canonicalize().map_err(|_| Stop::Bound)?;
     if canon.starts_with(root) {
         Ok(Some(path))
