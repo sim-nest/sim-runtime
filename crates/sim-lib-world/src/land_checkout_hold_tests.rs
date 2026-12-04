@@ -385,6 +385,40 @@ fn a_public_replacement_before_the_store_stays_bound() {
 }
 
 #[test]
+fn a_private_replacement_after_the_store_is_leakage() {
+    let repo = super::repo("after-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::AfterStore, replace_sole_name);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_public_replacement_after_the_store_stays_bound() {
+    let repo = super::repo("after-public");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(
+        super::super::fd::Interval::AfterStore,
+        replace_sole_name_public,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn a_failed_holder_identity_does_not_publish() {
     let repo = super::repo("holder-stat");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");

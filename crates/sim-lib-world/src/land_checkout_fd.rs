@@ -17,8 +17,10 @@
 //! stops the write. An identity lookup that fails for a reason other than a
 //! missing descriptor number also stops the write. A missing number is
 //! closed. An inode
-//! that already has a directory link is not published. A hard link discovered
-//! before or after the write is restored and reported as an alias. A failed
+//! that already has a directory link is not published. A link count of zero
+//! after the write classifies the name that stands there and leaves it in
+//! place. A hard link discovered before or after the write is restored and
+//! reported as an alias. A failed
 //! or partial publication restores the prior bytes and reads them back before
 //! it returns. A stat failure after the write returns that restore result.
 //! Reads beneath the worktree reject a symlink at every component.
@@ -504,6 +506,13 @@ fn write_observed(
     if after.st_dev != gate.st_dev || after.st_ino != gate.st_ino {
         leave_prior(&mut file, &decision)?;
         return Err(Stop::Bound);
+    }
+    if after.st_nlink == 0 {
+        leave_prior(&mut file, &decision)?;
+        return Err(match classify_unlinked(src) {
+            Err(stop) => stop,
+            Ok(_) => Stop::Bound,
+        });
     }
     if after.st_nlink != 1 {
         leave_prior(&mut file, &decision)?;
