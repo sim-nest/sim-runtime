@@ -118,19 +118,30 @@ pub(super) fn execute_union(inputs: &[LeafInput]) -> Result<UnionRun, WorldError
             owner_commands = owner_commands.saturating_add(1);
         }
         let (receipt, observed) = run_catalog_leaf(&catalog, &input.name, &launcher)?;
+        let launched = worker::launch_leaf(
+            &input.name,
+            &input.code,
+            &input.facts,
+            &input.projected,
+            &input.canonical,
+        )
+        .map_err(|error| WorldError::Qualification(format!("ubuntu worker: {error}")))?;
+        let catalog_passed = receipt.disposition == ProofDisposition::Passed;
+        if launched.passed != catalog_passed {
+            return Err(WorldError::Qualification(format!(
+                "ubuntu worker disagreed on {}",
+                input.name
+            )));
+        }
         executed.push(Executed {
             name: input.name.clone(),
-            passed: receipt.disposition == ProofDisposition::Passed,
-            semantic_detail: receipt.semantic_detail,
+            passed: catalog_passed,
+            semantic_detail: launched.detail,
             effects: observed.effects,
             subprocesses: observed.subprocesses,
             journal_records: observed.journal_records,
         });
     }
-    // The catalog receipt stays a pure receipt. The same union also launches
-    // one pure leaf through the Ubuntu worker. A refused launch fails the union.
-    worker::require_pure_leaf()
-        .map_err(|error| WorldError::Qualification(format!("ubuntu worker: {error}")))?;
     Ok(UnionRun {
         leaves: executed,
         owner_commands,

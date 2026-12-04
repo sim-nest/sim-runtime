@@ -19,9 +19,11 @@ fn main() {
     let program = read("/input/check");
     let sealed = read("/input/sealed");
     let body = read("/input/body");
-    let texts = vec![body];
-    let actual = eval::evaluate(&program, &texts);
-    let expected = eval::evaluate(&sealed, &texts);
+    let Some((projected, canonical)) = eval::split_text_lists(&body) else {
+        exit(9);
+    };
+    let actual = eval::evaluate(&program, &projected);
+    let expected = eval::evaluate(&sealed, &canonical);
     let mut stdout = std::io::stdout();
     let wrote = stdout.write_all(actual.as_bytes()).and_then(|()| stdout.write_all(b"\n"));
     if wrote.and_then(|()| stdout.flush()).is_err() {

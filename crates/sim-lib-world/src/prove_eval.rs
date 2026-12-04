@@ -46,6 +46,41 @@ pub fn independent_canonical(raw: &str) -> String {
     lines.join("\n")
 }
 
+/// Encodes projected texts so a proof program can recover each string.
+pub fn frame_texts(texts: &[String]) -> String {
+    let mut out = format!("{}\n", texts.len());
+    for text in texts {
+        out.push_str(&format!("{}\n", text.len()));
+        out.push_str(text);
+    }
+    out
+}
+
+/// Reads two framed text lists from one body.
+pub fn split_text_lists(body: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let (projected, rest) = take_list(body)?;
+    let (canonical, rest) = take_list(rest)?;
+    rest.is_empty().then_some((projected, canonical))
+}
+
+fn take_list(input: &str) -> Option<(Vec<String>, &str)> {
+    let (count_line, rest) = input.split_once('\n')?;
+    let count: usize = count_line.parse().ok()?;
+    let mut rest = rest;
+    let mut texts = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (len_line, after) = rest.split_once('\n')?;
+        let len: usize = len_line.parse().ok()?;
+        if after.len() < len {
+            return None;
+        }
+        let (text, after) = after.split_at(len);
+        texts.push(text.to_owned());
+        rest = after;
+    }
+    Some((texts, rest))
+}
+
 /// Runs the short program. The known programs bind a canonical image. Any
 /// other program still runs, and its text is part of the result.
 pub fn evaluate(program: &str, texts: &[String]) -> String {
