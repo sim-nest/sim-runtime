@@ -74,7 +74,7 @@
 //! replay does not move the branch. Rollback restores the exact commit.
 //! A generated region refuses another actor. A cached answer stays
 //! current until the head moves. Status names the tip and a missing
-//! repository. The landing does not mutate a checkout.
+//! repository. Named cases stay in memory. Checkout writes one worktree.
 //! One recover call runs the published recovery once. A later call
 //! returns that record. An ambiguous observation requests no effect.
 //! An unreconciled image is not resumed. Unresolved work and a changed

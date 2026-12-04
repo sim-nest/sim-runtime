@@ -17,6 +17,8 @@ use sim_kernel::{Datum, Symbol};
 use crate::WorldError;
 use crate::query;
 
+#[path = "land_checkout.rs"]
+mod checkout;
 #[path = "land_drive.rs"]
 mod drive;
 #[path = "land_memory.rs"]
@@ -30,7 +32,20 @@ const MARKERS: &[&str] = &[
     "sim-private/",
 ];
 
-/// Runs one named landing case through the published model law.
+/// Runs one named landing case, or `checkout` against one worktree.
+///
+/// # Errors
+/// Returns an error when the landing record cannot be represented.
+pub(crate) fn run_args(args: &[String]) -> Result<Datum, WorldError> {
+    match args {
+        [case] => run(case),
+        [case, root] if case == "checkout" => checkout::perform(root),
+        [case, _] => Ok(gap(case, "unknown-case", "")),
+        _ => Ok(gap("", "unknown-case", "")),
+    }
+}
+
+/// Runs one named model landing case.
 ///
 /// # Errors
 /// Returns an error when the landing record cannot be represented.

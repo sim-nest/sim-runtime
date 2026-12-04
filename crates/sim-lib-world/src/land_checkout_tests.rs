@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
+use sim_kernel::Datum;
+
+use crate::command::WorldCommandLib;
+use crate::command::dispatch_argv;
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[test]
+fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
+    let repo = repo("foreign");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    let head = rev_parse(&repo);
+    let commits = commit_count(&repo);
+    let first = land(&repo);
+    assert_eq!(tag(&first), "world/land-checkout-v1");
+    assert_eq!(text(&first, "reason"), "landed");
+    assert_eq!(text(&first, "disclosure"), "public");
+    assert_eq!(text(&first, "git-commit"), "absent");
+    assert_eq!(text(&first, "head"), head);
+    assert_eq!(number(&first, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(
+        text(&first, "postimage-sha256"),
+        sha(&fs::read(repo.join("src/a.txt")).unwrap())
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    assert_eq!(rev_parse(&repo), head);
+    assert_eq!(commit_count(&repo), commits);
+    let second = land(&repo);
+    assert_eq!(text(&second, "reason"), "already-landed");
+    assert_eq!(number(&second, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(rev_parse(&repo), head);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
+    let repo = repo("guards");
+    let outside = repo.parent().unwrap().join("outside.txt");
+    fs::write(&outside, b"outside\n").unwrap();
+    fs::remove_file(repo.join("src/a.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.join("src/a.txt")).unwrap();
+    let escaped = land(&repo);
+    assert_eq!(tag(&escaped), "world/land-checkout-gap-v1");
+    assert_eq!(text(&escaped, "reason"), "symlink-escape");
+    assert_eq!(number(&escaped, "writes"), 0);
+    assert_eq!(fs::read(&outside).unwrap(), b"outside\n");
+    fs::remove_file(repo.join("src/a.txt")).unwrap();
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    write(&repo, "interrupt", b"1\n");
+    write(&repo, "src/.land-partial", b"partial\n");
+    let interrupted = land(&repo);
+    assert_eq!(text(&interrupted, "reason"), "interrupted");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert!(!repo.join("src/.land-partial").exists());
+    fs::remove_file(repo.join("interrupt")).unwrap();
+    write(&repo, "rollback", b"1\n");
+    let rolled = land(&repo);
+    assert_eq!(text(&rolled, "reason"), "rolled-back");
+    assert_eq!(number(&rolled, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert!(!repo.join("src/.land-partial").exists());
+    fs::remove_file(repo.join("rollback")).unwrap();
+    write(&repo, "src/a.txt", b"a\nb\nc\n");
+    let absent = land(&repo);
+    assert_eq!(text(&absent, "reason"), "foreign-absent");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"a\nb\nc\n");
+    write(&repo, "src/a.txt", b"private-material:token\n");
+    let leaked = land(&repo);
+    assert_eq!(text(&leaked, "reason"), "private-leakage");
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:token\n"
+    );
+    let linked = repo.parent().unwrap().join("linked-root");
+    std::os::unix::fs::symlink(&repo, &linked).unwrap();
+    let through = land(&linked);
+    assert_eq!(text(&through, "reason"), "symlink-escape");
+    let model = dispatch(&["sim", "land", "foreign"]);
+    assert_eq!(tag(&model), "world/land-v1");
+    assert_eq!(number(&model, "effects"), 0);
+    assert_eq!(number(&model, "subprocesses"), 0);
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_file(&outside);
+    let _ = fs::remove_file(&linked);
+}
+
+fn repo(name: &str) -> PathBuf {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-{name}-{id}"));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.email", "bo@idipsum.se"]);
+    git(&root, &["config", "user.name", "Bo Herlin"]);
+    write(&root, "src/a.txt", b"a\nb\nc\n");
+    git(&root, &["add", "src/a.txt"]);
+    git(&root, &["commit", "-m", "base"]);
+    root
+}
+
+fn land(root: &Path) -> Datum {
+    dispatch(&["sim", "land", "checkout", &root.display().to_string()])
+}
+
+fn dispatch(args: &[&str]) -> Datum {
+    let lib = WorldCommandLib::new().unwrap();
+    let argv: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+    dispatch_argv(&lib, &argv).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .arg("-c")
+        .arg("commit.gpgsign=false")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn rev_parse(root: &Path) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit_count(root: &Path) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-list", "--count", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn write(root: &Path, rel: &str, bytes: &[u8]) {
+    fs::write(root.join(rel), bytes).unwrap();
+}
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn tag(value: &Datum) -> String {
+    let Datum::Node { tag, .. } = value else {
+        panic!("record is not a node");
+    };
+    tag.as_qualified_str()
+}
+
+fn text(value: &Datum, name: &str) -> String {
+    let Datum::Node { fields, .. } = value else {
+        panic!("record is not a node");
+    };
+    let found = fields
+        .iter()
+        .find(|(key, _)| key == &sim_kernel::Symbol::new(name))
+        .unwrap();
+    let Datum::String(text) = &found.1 else {
+        panic!("{name} is not text");
+    };
+    text.clone()
+}
+
+fn number(value: &Datum, name: &str) -> u64 {
+    let Datum::Node { fields, .. } = value else {
+        panic!("record is not a node");
+    };
+    let found = fields
+        .iter()
+        .find(|(key, _)| key == &sim_kernel::Symbol::new(name))
+        .unwrap();
+    let Datum::Number(number) = &found.1 else {
+        panic!("{name} is not a count");
+    };
+    number.canonical.parse().expect(name)
+}
