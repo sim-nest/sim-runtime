@@ -423,6 +423,7 @@ thread_local! {
     static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
     static FAIL_AFTER_FSTAT: Cell<bool> = const { Cell::new(false) };
     static FAIL_HOLDER_DIR: Cell<bool> = const { Cell::new(false) };
+    static FAIL_HOLDER_ENTRY: Cell<bool> = const { Cell::new(false) };
     static FAIL_FDINFO: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -436,12 +437,18 @@ pub(super) fn clear_interval() {
     INTERVAL.with(|slot| slot.set(None));
     FAIL_AFTER_FSTAT.with(|slot| slot.set(false));
     FAIL_HOLDER_DIR.with(|slot| slot.set(false));
+    FAIL_HOLDER_ENTRY.with(|slot| slot.set(false));
     FAIL_FDINFO.with(|slot| slot.set(false));
 }
 
 #[cfg(test)]
 pub(super) fn arm_holder_dir_failure() {
     FAIL_HOLDER_DIR.with(|slot| slot.set(true));
+}
+
+#[cfg(test)]
+pub(super) fn arm_holder_entry_failure() {
+    FAIL_HOLDER_ENTRY.with(|slot| slot.set(true));
 }
 
 #[cfg(test)]
@@ -605,6 +612,10 @@ fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
     let entries = fs::read_dir(holder_dir()).map_err(|_| Stop::Bound)?;
     let mut numbers = Vec::new();
     for entry in entries {
+        #[cfg(test)]
+        if FAIL_HOLDER_ENTRY.with(|slot| slot.replace(false)) {
+            return Err(Stop::Bound);
+        }
         let name = entry.map_err(|_| Stop::Bound)?.file_name();
         let text = name.to_str().ok_or(Stop::Bound)?;
         numbers.push(text.parse::<i32>().map_err(|_| Stop::Bound)?);

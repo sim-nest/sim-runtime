@@ -351,6 +351,24 @@ fn a_missing_holder_listing_does_not_publish() {
 }
 
 #[test]
+fn an_unreadable_holder_entry_does_not_publish() {
+    let repo = super::repo("holder-entry");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    super::super::fd::arm_holder_entry_failure();
+    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn an_unreadable_fdinfo_does_not_publish() {
     let repo = super::repo("fdinfo-missing");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
