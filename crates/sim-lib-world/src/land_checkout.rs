@@ -310,10 +310,13 @@ fn same_file(path: &Path, id: &fd::Identity) -> Result<bool, Stop> {
 }
 
 fn private_bytes(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    MARKERS.iter().any(|marker| text.contains(marker))
+    MARKERS
+        .iter()
+        .any(|marker| contains_bytes(bytes, marker.as_bytes()))
+}
+
+fn contains_bytes(bytes: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle)
 }
 
 fn located(root: &Path, rel: &str) -> Result<Option<PathBuf>, Stop> {

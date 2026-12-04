@@ -392,6 +392,34 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
     let _ = fs::remove_dir_all(&repo);
 }
 
+#[test]
+fn a_moved_single_link_is_published_at_the_target() {
+    let repo = repo("moved");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    let src = super::fd::open_src(&repo).expect("src");
+    let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
+    super::fd::pin(&src, &held, ".kept").expect("kept");
+    write(&repo, "src/.land-publish", b"fake-publish\n");
+    super::fd::install(&src, &held, b"A\nb\nc\n").expect("publish");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(fs::read(repo.join("src/.kept")).unwrap(), b"A\nb\nC\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_non_utf8_private_marker_is_not_truncated() {
+    let repo = repo("marker");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    let partial = b"private-material:\xff\n";
+    write(&repo, "src/.land-partial", partial);
+    let leaked = land(&repo);
+    assert_eq!(text(&leaked, "reason"), "private-leakage");
+    assert_eq!(number(&leaked, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/.land-partial")).unwrap(), partial);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
 fn repo(name: &str) -> PathBuf {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let root =

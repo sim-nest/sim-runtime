@@ -263,8 +263,12 @@ pub(super) fn install(src: &Src, held: &File, original: &[u8]) -> Result<(), Sto
     if unlink_name(src, TARGET).is_err() {
         return restore_original(src, original);
     }
+    let live = fstat(held).map_err(stop_io)?;
+    if live.st_nlink > 1 || !FileType::from_raw_mode(live.st_mode).is_file() {
+        return restore_original(src, original);
+    }
     match linkat(held, "", &src.fd, TARGET, AtFlags::EMPTY_PATH) {
-        Ok(()) if published(src, held)? => Ok(()),
+        Ok(()) if same_file(src, TARGET, held)? => Ok(()),
         _ => restore_original(src, original),
     }
 }
