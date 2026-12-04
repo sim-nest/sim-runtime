@@ -319,11 +319,24 @@ fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
     let written = super::fd::write_partial(&src, b"A\nb\nC\n").expect("partial");
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
     write(&repo, "src/.land-partial", b"replaced-bytes\n");
-    assert!(super::fd::rename_partial(&src, &written).is_err());
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    super::fd::publish(&src, &written, b"A\nb\nC\n", b"A\nb\nc\n").expect("publish");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"replaced-bytes\n"
+    );
+    write(&repo, "src/.land-publish", b"fake-publish\n");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
+    super::fd::install(&src, &held, b"A\nb\nc\n").expect("repair");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_ne!(fs::read(repo.join("src/a.txt")).unwrap(), b"fake-publish\n");
+    write(&repo, "src/.land-partial", b"private-material:later\n");
+    let refused = super::fd::unlink_checked(&src);
+    assert!(matches!(refused, Err(super::Stop::Leak)));
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"private-material:later\n"
     );
     let _ = fs::remove_dir_all(&repo);
 }

@@ -13,8 +13,9 @@
 //! written with a trailing slash or a symlink at `src`. Writes use the opened
 //! source directory. A hard link is classified before its bytes are scanned,
 //! including when those bytes carry a private marker. Bytes on the opened
-//! partial are checked before truncation. Rename publishes that partial only
-//! when the directory entry still names the written inode.
+//! partial are checked before truncation. Publication installs the held
+//! bytes, and a replaced directory entry is not the file that lands. An
+//! interrupt reads the current partial before it unlinks.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -52,6 +53,7 @@ struct Observed {
     generated: Option<Vec<u8>>,
     current: Vec<u8>,
     alias: bool,
+    src: fd::Src,
 }
 
 #[derive(Debug)]
@@ -89,18 +91,18 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     let outcome = if seen.alias {
         Stop::Alias
     } else if marker(root, "interrupt") {
-        match clear_partial(root) {
+        match clear_partial(&seen.src) {
             Ok(()) => Stop::Interrupted,
             Err(stop) => stop,
         }
     } else if marker(root, "rollback") {
-        rollback(root, &seen.current)
+        rollback(root, &seen.src, &seen.current)
     } else if seen.current == postimage {
         Stop::Already
     } else if seen.current == BASE {
         Stop::Absent
     } else if seen.current == FOREIGN {
-        match write_postimage(root, postimage) {
+        match write_postimage(&seen.src, postimage, &seen.current) {
             Ok(()) => Stop::Landed,
             Err(stop) => stop,
         }
@@ -135,7 +137,7 @@ fn observe(root: &Path) -> Result<Observed, Stop> {
     if committed != BASE {
         return Err(Stop::Bound);
     }
-    let skip = partial_hold(&root)?;
+    let (src, skip) = partial_hold(&root)?;
     if leaked_file(&root, REL_FILE, skip.as_ref())?
         || leaked_file(&root, DIRT, skip.as_ref())?
         || leaked_file(&root, GENERATED, skip.as_ref())?
@@ -152,30 +154,28 @@ fn observe(root: &Path) -> Result<Observed, Stop> {
         generated,
         current,
         alias: skip.is_some(),
+        src,
     })
 }
 
-fn partial_hold(root: &Path) -> Result<Option<fd::Identity>, Stop> {
+fn partial_hold(root: &Path) -> Result<(fd::Src, Option<fd::Identity>), Stop> {
     let src = fd::open_src(root)?;
-    match fd::class_partial(&src)? {
-        fd::Class::Link => Err(Stop::Escape),
-        fd::Class::Alias(id) => Ok(Some(id)),
-        fd::Class::Absent => Ok(None),
-        fd::Class::File(bytes) if private_bytes(&bytes) => Err(Stop::Leak),
-        fd::Class::File(_) => Ok(None),
-    }
+    let skip = match fd::class_partial(&src)? {
+        fd::Class::Link => return Err(Stop::Escape),
+        fd::Class::Alias(id) => Some(id),
+        fd::Class::Absent => None,
+        fd::Class::File(bytes) if private_bytes(&bytes) => return Err(Stop::Leak),
+        fd::Class::File(_) => None,
+    };
+    Ok((src, skip))
 }
 
-fn rollback(root: &Path, original: &[u8]) -> Stop {
-    let src = match fd::open_src(root) {
-        Ok(src) => src,
-        Err(stop) => return stop,
-    };
-    let written = match fd::write_partial(&src, original) {
+fn rollback(root: &Path, src: &fd::Src, original: &[u8]) -> Stop {
+    let written = match fd::write_partial(src, original) {
         Ok(written) => written,
         Err(stop) => return stop,
     };
-    if let Err(stop) = fd::unlink_written(&src, &written) {
+    if let Err(stop) = fd::unlink_written(src, &written) {
         return stop;
     }
     match read_file(root, REL_FILE) {
@@ -184,15 +184,13 @@ fn rollback(root: &Path, original: &[u8]) -> Stop {
     }
 }
 
-fn write_postimage(root: &Path, bytes: &[u8]) -> Result<(), Stop> {
-    let src = fd::open_src(root)?;
-    let written = fd::write_partial(&src, bytes)?;
-    fd::rename_partial(&src, &written)
+fn write_postimage(src: &fd::Src, bytes: &[u8], original: &[u8]) -> Result<(), Stop> {
+    let written = fd::write_partial(src, bytes)?;
+    fd::publish(src, &written, bytes, original)
 }
 
-fn clear_partial(root: &Path) -> Result<(), Stop> {
-    let src = fd::open_src(root)?;
-    fd::unlink_partial(&src)
+fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
+    fd::unlink_checked(src)
 }
 
 fn unchanged(root: &Path, rel: &str, before: &Option<Vec<u8>>) -> bool {

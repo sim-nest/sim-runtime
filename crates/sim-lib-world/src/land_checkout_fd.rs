@@ -8,9 +8,9 @@
 //! The directory is opened with `O_DIRECTORY` and `O_NOFOLLOW`. Creates,
 //! rewrites, renames, and unlinks then use that file descriptor. A hard
 //! link is classified before its bytes are read. Bytes already stored on
-//! the opened partial are checked before truncation. Rename and unlink of
-//! a written partial proceed only when the directory entry still names
-//! that inode.
+//! the opened partial are checked before truncation. Publication installs
+//! the held bytes, then repairs `a.txt` when a replaced name landed there.
+//! An interrupt reads the current partial before it unlinks.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -18,14 +18,15 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, open, openat, renameat, statat,
-    unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, linkat, open, openat, renameat,
+    statat, unlinkat,
 };
 use rustix::io::Errno;
 
 use super::Stop;
 
 const PARTIAL: &str = ".land-partial";
+const PUBLISH: &str = ".land-publish";
 const TARGET: &str = "a.txt";
 
 pub(super) struct Src {
@@ -133,18 +134,75 @@ pub(super) fn unlink_written(src: &Src, written: &Written) -> Result<(), Stop> {
     unlink_partial(src)
 }
 
-pub(super) fn rename_partial(src: &Src, written: &Written) -> Result<(), Stop> {
-    ensure_same(src, written)?;
-    renameat(&src.fd, PARTIAL, &src.fd, TARGET).map_err(stop_io)?;
-    let named = statat(&src.fd, TARGET, AtFlags::SYMLINK_NOFOLLOW).map_err(stop_io)?;
-    let live = fstat(&written.file).map_err(stop_io)?;
-    if named.st_dev != live.st_dev || named.st_ino != live.st_ino {
+pub(super) fn unlink_checked(src: &Src) -> Result<(), Stop> {
+    match lookup(src)? {
+        Node::Absent => Ok(()),
+        Node::Link => Err(Stop::Escape),
+        Node::Alias => Err(Stop::Alias),
+        Node::File => {
+            let (bytes, stat) = read_partial(src)?;
+            if super::private_bytes(&bytes) {
+                return Err(Stop::Leak);
+            }
+            let named = statat(&src.fd, PARTIAL, AtFlags::SYMLINK_NOFOLLOW).map_err(stop_io)?;
+            if named.st_dev != stat.st_dev || named.st_ino != stat.st_ino {
+                return Err(Stop::Bound);
+            }
+            match node(&named) {
+                Node::File => unlink_partial(src),
+                Node::Link => Err(Stop::Escape),
+                Node::Absent | Node::Alias => Err(Stop::Alias),
+            }
+        }
+    }
+}
+
+pub(super) fn publish(
+    src: &Src,
+    written: &Written,
+    bytes: &[u8],
+    original: &[u8],
+) -> Result<(), Stop> {
+    let held = unnamed(src, bytes)?;
+    match linkat(&held, "", &src.fd, PUBLISH, AtFlags::EMPTY_PATH) {
+        Ok(()) => {}
+        Err(Errno::EXIST) if same_file(src, PUBLISH, &held)? => {}
+        Err(Errno::EXIST) => return Err(Stop::Bound),
+        Err(err) => return Err(stop_io(err)),
+    }
+    if !same_file(src, PUBLISH, &held)? {
         return Err(Stop::Bound);
     }
-    match node(&named) {
-        Node::File => Ok(()),
-        Node::Link => Err(Stop::Escape),
-        Node::Absent | Node::Alias => Err(Stop::Alias),
+    install(src, &held, original)?;
+    unlink_if_same(src, PARTIAL, written.dev, written.ino);
+    Ok(())
+}
+
+pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
+    let fd = openat(
+        &src.fd,
+        ".",
+        OFlags::RDWR | OFlags::TMPFILE | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    )
+    .map_err(stop_io)?;
+    let mut file = File::from(fd);
+    file.write_all(bytes).map_err(|_| Stop::Bound)?;
+    Ok(file)
+}
+
+pub(super) fn install(src: &Src, held: &File, original: &[u8]) -> Result<(), Stop> {
+    renameat(&src.fd, PUBLISH, &src.fd, TARGET).map_err(stop_io)?;
+    if same_file(src, TARGET, held)? && regular_one(held)? {
+        return Ok(());
+    }
+    match unlinkat(&src.fd, TARGET, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => {}
+        Err(err) => return Err(stop_io(err)),
+    }
+    match linkat(held, "", &src.fd, TARGET, AtFlags::EMPTY_PATH) {
+        Ok(()) if same_file(src, TARGET, held)? && regular_one(held)? => Ok(()),
+        _ => restore_original(src, original),
     }
 }
 
@@ -252,6 +310,39 @@ fn commit(mut file: File, bytes: &[u8]) -> Result<Written, Stop> {
             restore(&mut file, &prior);
             Err(Stop::Alias)
         }
+    }
+}
+
+fn same_file(src: &Src, name: &str, file: &File) -> Result<bool, Stop> {
+    match statat(&src.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) => {
+            let live = fstat(file).map_err(stop_io)?;
+            Ok(named.st_dev == live.st_dev && named.st_ino == live.st_ino)
+        }
+        Err(Errno::NOENT) => Ok(false),
+        Err(err) => Err(stop_io(err)),
+    }
+}
+
+fn regular_one(file: &File) -> Result<bool, Stop> {
+    let stat = fstat(file).map_err(stop_io)?;
+    Ok(matches!(classify(&stat), Kind::File))
+}
+
+fn unlink_if_same(src: &Src, name: &str, dev: u64, ino: u64) {
+    let Ok(named) = statat(&src.fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return;
+    };
+    if named.st_dev == dev && named.st_ino == ino {
+        let _ = unlinkat(&src.fd, name, AtFlags::empty());
+    }
+}
+
+fn restore_original(src: &Src, original: &[u8]) -> Result<(), Stop> {
+    let held = unnamed(src, original)?;
+    match linkat(&held, "", &src.fd, TARGET, AtFlags::EMPTY_PATH) {
+        Ok(()) if same_file(src, TARGET, &held)? => Err(Stop::Bound),
+        _ => Err(Stop::Bound),
     }
 }
 
