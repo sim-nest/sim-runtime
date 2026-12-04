@@ -59,7 +59,7 @@ pub(crate) fn arm_fdinfo_failure() {
     FAIL_FDINFO.with(|slot| slot.set(true));
 }
 
-pub(super) fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
+pub(crate) fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
     let gate = fstat(file).map_err(super::stop_io)?;
     let own = file.as_raw_fd();
     let pinned = pin.as_raw_fd();

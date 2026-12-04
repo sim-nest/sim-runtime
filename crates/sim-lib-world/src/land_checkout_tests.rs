@@ -555,3 +555,5 @@ fn number(value: &Datum, name: &str) -> u64 {
 
 #[path = "land_checkout_hold_tests.rs"]
 mod hold;
+#[path = "land_checkout_name_tests.rs"]
+mod name;

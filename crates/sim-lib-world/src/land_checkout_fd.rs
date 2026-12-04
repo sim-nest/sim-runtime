@@ -18,7 +18,10 @@
 //! missing descriptor number also stops the write. A missing number is
 //! closed. A directory name that no longer refers to that descriptor is
 //! classified and left in place, including when the old inode still has one
-//! link under another name. Classification stats the name before opening it.
+//! link under another name. The store compares the pin with `a.txt` before
+//! a read-write open, and that open is nonblocking. A name-check error
+//! after the write restores the prior bytes. Classification stats the name
+//! before opening it.
 //! An inode
 //! that already has a directory link is not published. A link count of zero
 //! after the write classifies the name that stands there and leaves it in
@@ -38,8 +41,7 @@ use std::path::Path;
 #[cfg(test)]
 use rustix::fs::linkat;
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, ResolveFlags, flock, fstat, open, openat,
-    openat2, statat,
+    AtFlags, FileType, Mode, OFlags, ResolveFlags, fstat, open, openat, openat2, statat,
 };
 use rustix::io::Errno;
 
@@ -47,6 +49,9 @@ use super::Stop;
 
 #[path = "land_checkout_scan.rs"]
 mod scan;
+
+#[path = "land_checkout_store.rs"]
+mod store;
 
 #[cfg(test)]
 pub(super) use scan::{
@@ -226,18 +231,32 @@ pub(super) fn target_gate(src: &Src) -> Result<File, Stop> {
     Ok(file)
 }
 
-/// Reads one worktree-relative file. A skipped identity is not scanned.
+/// Reads one worktree-relative file. Each component is classified by stat
+/// before any open. A skipped identity is not opened and is not scanned.
 /// `O_NOFOLLOW` applies to every component.
 pub(super) fn read_rel(root: &Root, rel: &str, skip: &[Identity]) -> Result<Rel, Stop> {
-    let Some(mut file) = open_maybe(&root.fd, rel, OFlags::RDONLY)? else {
+    let Some(stat) = stat_relative(&root.fd, rel)? else {
         return Ok(Rel::Missing);
     };
-    let stat = fstat(&file).map_err(stop_io)?;
-    if !FileType::from_raw_mode(stat.st_mode).is_file() {
+    match classify(&stat) {
+        Kind::Link => return Err(Stop::Escape),
+        Kind::Other => return Err(Stop::Bound),
+        Kind::File | Kind::Alias => {}
+    }
+    if skipped(skip, identity(&stat)) {
+        return Ok(Rel::Skipped);
+    }
+    let Some(mut file) = open_maybe(&root.fd, rel, OFlags::RDONLY | OFlags::NONBLOCK)? else {
+        return Ok(Rel::Missing);
+    };
+    let opened = fstat(&file).map_err(stop_io)?;
+    if opened.st_dev != stat.st_dev || opened.st_ino != stat.st_ino {
         return Err(Stop::Bound);
     }
-    let id = identity(&stat);
-    if skipped(skip, id) {
+    if !FileType::from_raw_mode(opened.st_mode).is_file() {
+        return Err(Stop::Bound);
+    }
+    if skipped(skip, identity(&opened)) {
         return Ok(Rel::Skipped);
     }
     let mut bytes = Vec::new();
@@ -246,7 +265,7 @@ pub(super) fn read_rel(root: &Root, rel: &str, skip: &[Identity]) -> Result<Rel,
     if skipped(skip, identity(&again)) {
         return Ok(Rel::Skipped);
     }
-    if again.st_dev != stat.st_dev || again.st_ino != stat.st_ino {
+    if again.st_dev != opened.st_dev || again.st_ino != opened.st_ino {
         return Err(Stop::Bound);
     }
     Ok(Rel::Bytes(bytes))
@@ -325,7 +344,7 @@ pub(super) fn install(
     root: &Path,
 ) -> Result<(), Stop> {
     let plan = held_plan(held)?;
-    write_observed(src, pin, original, &plan, root)
+    store::write_observed(src, pin, original, &plan, root)
 }
 
 enum Kind {
@@ -378,6 +397,50 @@ fn read_fd(src: &Src, name: &str) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
 
 fn stat_target(src: &Src) -> Result<rustix::fs::Stat, Stop> {
     stat_named(&src.fd, TARGET)
+}
+
+pub(super) fn names_pin(src: &Src, pin: &File) -> Result<bool, Stop> {
+    let live = fstat(pin).map_err(stop_io)?;
+    match statat(&src.fd, TARGET, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) => Ok(named.st_dev == live.st_dev && named.st_ino == live.st_ino),
+        Err(Errno::NOENT) => Ok(false),
+        Err(err) => Err(stop_io(err)),
+    }
+}
+
+fn stat_relative(dir: &OwnedFd, rel: &str) -> Result<Option<rustix::fs::Stat>, Stop> {
+    if !relative_parts(rel) {
+        return Err(Stop::Escape);
+    }
+    let mut at = dir.try_clone().map_err(|_| Stop::Bound)?;
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (index, part) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        let stat = match statat(&at, *part, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(err) => return Err(stop_io(err)),
+        };
+        if FileType::from_raw_mode(stat.st_mode).is_symlink() {
+            return Err(Stop::Escape);
+        }
+        if last {
+            return Ok(Some(stat));
+        }
+        if !FileType::from_raw_mode(stat.st_mode).is_dir() {
+            return Err(Stop::Bound);
+        }
+        let Some(file) = open_maybe(
+            &at,
+            part,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK,
+        )?
+        else {
+            return Ok(None);
+        };
+        at = OwnedFd::from(file);
+    }
+    Err(Stop::Bound)
 }
 
 fn stat_named(dir: &OwnedFd, name: &str) -> Result<rustix::fs::Stat, Stop> {
@@ -478,7 +541,6 @@ type Armed = (Interval, fn(&Path));
 #[cfg(test)]
 thread_local! {
     static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
-    static FAIL_AFTER_FSTAT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -489,13 +551,18 @@ pub(super) fn arm_interval(when: Interval, hook: fn(&Path)) {
 #[cfg(test)]
 pub(super) fn clear_interval() {
     INTERVAL.with(|slot| slot.set(None));
-    FAIL_AFTER_FSTAT.with(|slot| slot.set(false));
+    store::clear_failures();
     scan::clear_failures();
 }
 
 #[cfg(test)]
 pub(super) fn arm_fstat_failure() {
-    FAIL_AFTER_FSTAT.with(|slot| slot.set(true));
+    store::arm_fstat_failure();
+}
+
+#[cfg(test)]
+pub(super) fn arm_entry_names_failure() {
+    store::arm_entry_names_failure();
 }
 
 pub(super) fn fire(root: &Path, when: Interval) {
@@ -512,182 +579,6 @@ pub(super) fn fire(root: &Path, when: Interval) {
     {
         let _ = (root, when);
     }
-}
-
-fn write_observed(
-    src: &Src,
-    pin: &File,
-    original: &[u8],
-    plan: &[u8],
-    root: &Path,
-) -> Result<(), Stop> {
-    let gate = fstat(pin).map_err(stop_io)?;
-    if !FileType::from_raw_mode(gate.st_mode).is_file() {
-        return Err(Stop::Bound);
-    }
-    let mut file = open_named(&src.fd, TARGET, OFlags::RDWR)?;
-    flock(&file, FlockOperation::LockExclusive).map_err(stop_io)?;
-    fire(root, Interval::BeforeClass);
-    decide_or_classify(src, &mut file, &gate, original)?;
-    fire(root, Interval::BeforeStore);
-    let decision = decide_or_classify(src, &mut file, &gate, original)?;
-    fire(root, Interval::AfterRead);
-    if scan::other_holder(&file, pin)? {
-        return Err(Stop::Leak);
-    }
-    if store_plan(&mut file, plan).is_err() {
-        leave_prior(&mut file, &decision)?;
-        return Err(Stop::Bound);
-    }
-    fire(root, Interval::AfterStore);
-    let after = match fstat_after_store(&file) {
-        Ok(stat) => stat,
-        Err(_) => {
-            return match leave_prior(&mut file, &decision) {
-                Ok(()) => Err(Stop::RolledBack),
-                Err(stop) => Err(stop),
-            };
-        }
-    };
-    if after.st_dev != gate.st_dev || after.st_ino != gate.st_ino {
-        leave_prior(&mut file, &decision)?;
-        return Err(Stop::Bound);
-    }
-    if !entry_names(src, &file)? || after.st_nlink == 0 {
-        leave_prior(&mut file, &decision)?;
-        return Err(match classify_unlinked(src) {
-            Err(stop) => stop,
-            Ok(_) => Stop::Bound,
-        });
-    }
-    if after.st_nlink != 1 {
-        leave_prior(&mut file, &decision)?;
-        return Err(Stop::Alias);
-    }
-    if confirmed(&mut file, plan).is_err() {
-        leave_prior(&mut file, &decision)?;
-        return Err(Stop::Bound);
-    }
-    Ok(())
-}
-
-fn decide_or_classify(
-    src: &Src,
-    file: &mut File,
-    gate: &rustix::fs::Stat,
-    original: &[u8],
-) -> Result<Vec<u8>, Stop> {
-    if !entry_names(src, file)? {
-        return classify_unlinked(src);
-    }
-    match decide_target(file, gate, original) {
-        Err(Stop::Unlinked) => classify_unlinked(src),
-        other => other,
-    }
-}
-
-fn entry_names(src: &Src, file: &File) -> Result<bool, Stop> {
-    let live = fstat(file).map_err(stop_io)?;
-    match statat(&src.fd, TARGET, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(named) => Ok(named.st_dev == live.st_dev && named.st_ino == live.st_ino),
-        Err(Errno::NOENT) => Ok(false),
-        Err(err) => Err(stop_io(err)),
-    }
-}
-
-fn classify_unlinked(src: &Src) -> Result<Vec<u8>, Stop> {
-    match class_target(src) {
-        Ok(Target::File { bytes, .. }) if super::private_bytes(&bytes) => Err(Stop::Leak),
-        Ok(Target::File { .. }) => Err(Stop::Bound),
-        Ok(Target::Alias(_)) => Err(Stop::Alias),
-        Err(stop) => Err(stop),
-    }
-}
-
-fn decide_target(
-    file: &mut File,
-    gate: &rustix::fs::Stat,
-    original: &[u8],
-) -> Result<Vec<u8>, Stop> {
-    let stat = fstat(&*file).map_err(stop_io)?;
-    if !FileType::from_raw_mode(stat.st_mode).is_file() {
-        return Err(Stop::Bound);
-    }
-    if stat.st_nlink == 0 {
-        return Err(Stop::Unlinked);
-    }
-    if stat.st_nlink != 1 {
-        return Err(Stop::Alias);
-    }
-    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
-    let again = fstat(&*file).map_err(stop_io)?;
-    if !FileType::from_raw_mode(again.st_mode).is_file() {
-        return Err(Stop::Bound);
-    }
-    if again.st_nlink == 0 {
-        return Err(Stop::Unlinked);
-    }
-    if again.st_nlink != 1 {
-        return Err(Stop::Alias);
-    }
-    if again.st_dev != stat.st_dev || again.st_ino != stat.st_ino {
-        return Err(Stop::Bound);
-    }
-    let same = again.st_dev == gate.st_dev && again.st_ino == gate.st_ino;
-    if !same {
-        if super::private_bytes(&bytes) {
-            return Err(Stop::Leak);
-        }
-        return Err(Stop::Bound);
-    }
-    if super::private_bytes(&bytes) {
-        return Err(Stop::Leak);
-    }
-    if bytes.as_slice() != original {
-        return Err(Stop::Bound);
-    }
-    Ok(bytes)
-}
-
-fn fstat_after_store(file: &File) -> Result<rustix::fs::Stat, Errno> {
-    #[cfg(test)]
-    if FAIL_AFTER_FSTAT.with(|slot| slot.replace(false)) {
-        return Err(Errno::IO);
-    }
-    fstat(file)
-}
-
-fn store_plan(file: &mut File, plan: &[u8]) -> Result<(), Stop> {
-    let len = u64::try_from(plan.len()).map_err(|_| Stop::Bound)?;
-    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
-    file.write_all(plan).map_err(|_| Stop::Bound)?;
-    file.set_len(len).map_err(|_| Stop::Bound)?;
-    Ok(())
-}
-
-fn confirmed(file: &mut File, plan: &[u8]) -> Result<(), Stop> {
-    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
-    let mut wrote = Vec::new();
-    file.read_to_end(&mut wrote).map_err(|_| Stop::Bound)?;
-    if wrote.as_slice() == plan {
-        Ok(())
-    } else {
-        Err(Stop::Bound)
-    }
-}
-
-fn leave_prior(file: &mut File, prior: &[u8]) -> Result<(), Stop> {
-    let len = u64::try_from(prior.len()).map_err(|_| Stop::Bound)?;
-    if file.seek(SeekFrom::Start(0)).is_err()
-        || file.write_all(prior).is_err()
-        || file.set_len(len).is_err()
-        || confirmed(file, prior).is_err()
-    {
-        return Err(Stop::Bound);
-    }
-    Ok(())
 }
 
 fn stop_io(err: Errno) -> Stop {

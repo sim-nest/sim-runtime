@@ -29,6 +29,17 @@
 //! while the store descriptor is open, and when the count is zero after the
 //! write. A name that no longer refers to that descriptor is classified the
 //! same way, including when the old inode remains linked under another name.
+//! The store stats `a.txt` and compares it with the pin before any
+//! read-write open. A mismatch is classified and that name is not opened.
+//! The open uses nonblocking mode. A cached postimage is not treated as
+//! already landed when the name no longer refers to the pin. A worktree
+//! read stats each component before it opens the final file, and it skips
+//! an identity that was already classified. The last name check is
+//! immediately before the byte write. A name-check error after the write
+//! restores the prior bytes. A rename during the write can still expose
+//! the plan through the old inode until that check restores it. The
+//! advisory lock is not a compare-and-swap. The holder scan does not see
+//! another process.
 //! An identity lookup that fails for a
 //! reason other than a missing descriptor number returns bound and does not
 //! write. A missing number is closed. A read beneath the worktree rejects a
@@ -116,7 +127,11 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
                 }
                 return gap(&seen.head, "hardlink-escape", &seen.head, 0);
             }
-            Ok(fd::PinClass::Single) => {}
+            Ok(fd::PinClass::Single) => match fd::names_pin(&seen.src, pin) {
+                Ok(true) => {}
+                Ok(false) => return replaced_name(seen),
+                Err(_) => return gap(&seen.head, "bound", &seen.head, 0),
+            },
             Ok(fd::PinClass::Unlinked) => return replaced_name(seen),
             Err(_) => return gap(&seen.head, "bound", &seen.head, 0),
         }
