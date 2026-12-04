@@ -13,9 +13,9 @@
 //! written with a trailing slash or a symlink at `src`. Writes use the opened
 //! source directory. A hard link is classified before its bytes are scanned,
 //! including when those bytes carry a private marker. An existing partial is
-//! classified and left in place. Publication installs the held bytes by
-//! renaming a name this operation created. An inode with another link is not
-//! renamed onto `a.txt`. A private replacement stays.
+//! classified and left in place. Publication copies the held unnamed inode
+//! through a descriptor for the observed target. An inode that already has a
+//! link is not published. A private replacement stays.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -52,6 +52,7 @@ struct Observed {
     dirt: Option<Vec<u8>>,
     generated: Option<Vec<u8>>,
     current: Vec<u8>,
+    target: fd::Identity,
     alias: bool,
     src: fd::Src,
 }
@@ -102,7 +103,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     } else if seen.current == BASE {
         Stop::Absent
     } else if seen.current == FOREIGN {
-        match write_postimage(&seen.src, postimage) {
+        match write_postimage(&seen.src, postimage, seen.target, &seen.current) {
             Ok(()) => Stop::Landed,
             Err(stop) => stop,
         }
@@ -138,21 +139,22 @@ fn observe(root: &Path) -> Result<Observed, Stop> {
         return Err(Stop::Bound);
     }
     let (src, skip) = partial_hold(&root)?;
-    if leaked_file(&root, REL_FILE, skip.as_ref())?
-        || leaked_file(&root, DIRT, skip.as_ref())?
-        || leaked_file(&root, GENERATED, skip.as_ref())?
-    {
+    if leaked_file(&root, DIRT, skip.as_ref())? || leaked_file(&root, GENERATED, skip.as_ref())? {
+        return Err(Stop::Leak);
+    }
+    let (current, target) = fd::read_target(&src)?;
+    if private_bytes(&current) {
         return Err(Stop::Leak);
     }
     let dirt = read_file(&root, DIRT)?;
     let generated = read_file(&root, GENERATED)?;
-    let current = read_file(&root, REL_FILE)?.ok_or(Stop::Bound)?;
     Ok(Observed {
         root,
         head,
         dirt,
         generated,
         current,
+        target,
         alias: skip.is_some(),
         src,
     })
@@ -183,9 +185,14 @@ fn rollback(root: &Path, src: &fd::Src, original: &[u8]) -> Stop {
     }
 }
 
-fn write_postimage(src: &fd::Src, bytes: &[u8]) -> Result<(), Stop> {
+fn write_postimage(
+    src: &fd::Src,
+    bytes: &[u8],
+    target: fd::Identity,
+    original: &[u8],
+) -> Result<(), Stop> {
     let written = fd::write_partial(src, bytes)?;
-    fd::publish(src, &written, bytes)
+    fd::publish(src, &written, &target, original)
 }
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
@@ -275,12 +282,7 @@ fn read_file(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, Stop> {
     let Some(path) = located(root, rel)? else {
         return Ok(None);
     };
-    match fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(Stop::Escape),
-        Ok(meta) if meta.is_file() => fs::read(&path).map(Some).map_err(|_| Stop::Bound),
-        Ok(_) => Err(Stop::Bound),
-        Err(_) => Ok(None),
-    }
+    fd::read_nofollow(&path)
 }
 
 fn leaked_file(root: &Path, rel: &str, skip: Option<&fd::Identity>) -> Result<bool, Stop> {

@@ -8,28 +8,33 @@
 //! The directory is opened with `O_DIRECTORY` and `O_NOFOLLOW`. Operation
 //! owned scratch is an unnamed inode. Its retirement is the close of the
 //! descriptor this operation holds. An existing directory name stays,
-//! including a private replacement. Publication links a held inode onto an
-//! absent target, or renames a name this operation just created onto
-//! `a.txt`. A failed publication leaves the destination name.
+//! including a private replacement. Publication copies bytes from that
+//! unnamed inode through a descriptor for the observed target inode. An
+//! inode that already has a directory link is not published. A failed
+//! publication leaves the destination bytes.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, linkat, open, openat, renameat, statat};
+#[cfg(test)]
+use rustix::fs::linkat;
+use rustix::fs::{
+    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, open, openat, statat,
+};
 use rustix::io::Errno;
 
 use super::Stop;
 
 const PARTIAL: &str = ".land-partial";
-const PUBLISH: &str = ".land-publish";
 const TARGET: &str = "a.txt";
 
 pub(super) struct Src {
     fd: OwnedFd,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Identity {
     pub dev: u64,
     pub ino: u64,
@@ -80,7 +85,7 @@ pub(super) fn class_partial(src: &Src) -> Result<Class, Stop> {
         Kind::Other => Err(Stop::Bound),
         Kind::Alias => Ok(Class::Alias(identity(&stat))),
         Kind::File => {
-            let (bytes, again) = read_at(src, PARTIAL)?;
+            let (bytes, again) = read_fd(src, PARTIAL)?;
             match classify(&again) {
                 Kind::File => Ok(Class::File(bytes)),
                 Kind::Link => Ok(Class::Link),
@@ -117,18 +122,61 @@ pub(super) fn hold_closed(src: &Src, bytes: &[u8]) -> Result<(), Stop> {
     Ok(())
 }
 
-pub(super) fn publish(src: &Src, written: &Written, bytes: &[u8]) -> Result<(), Stop> {
+pub(super) fn read_target(src: &Src) -> Result<(Vec<u8>, Identity), Stop> {
+    let (mut file, stat) = open_target(src)?;
+    if !matches!(classify(&stat), Kind::File) {
+        return Err(kind_stop(&stat));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
+    let again = fstat(&file).map_err(stop_io)?;
+    if !matches!(classify(&again), Kind::File) {
+        return Err(kind_stop(&again));
+    }
+    Ok((bytes, identity(&again)))
+}
+
+#[cfg(test)]
+pub(super) fn target_gate(src: &Src) -> Result<Identity, Stop> {
+    let stat = statat(&src.fd, TARGET, AtFlags::SYMLINK_NOFOLLOW).map_err(stop_io)?;
+    if !matches!(classify(&stat), Kind::File) {
+        return Err(kind_stop(&stat));
+    }
+    Ok(identity(&stat))
+}
+
+pub(super) fn read_nofollow(path: &Path) -> Result<Option<Vec<u8>>, Stop> {
+    match open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Err(Errno::NOENT) => Ok(None),
+        Err(err) => Err(stop_io(err)),
+        Ok(fd) => {
+            let mut file = File::from(fd);
+            let stat = fstat(&file).map_err(stop_io)?;
+            if !FileType::from_raw_mode(stat.st_mode).is_file() {
+                return Err(Stop::Bound);
+            }
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
+            Ok(Some(bytes))
+        }
+    }
+}
+
+pub(super) fn publish(
+    src: &Src,
+    written: &Written,
+    gate: &Identity,
+    original: &[u8],
+) -> Result<(), Stop> {
     let live = fstat(&written.file).map_err(stop_io)?;
     if live.st_dev != written.dev || live.st_ino != written.ino {
         return Err(Stop::Bound);
     }
-    let held = unnamed(src, bytes)?;
-    if let Err(stop) = pin(src, &held, PUBLISH)
-        && !matches!(stop, Stop::Bound)
-    {
-        return Err(stop);
-    }
-    install(src, &held)
+    install(src, &written.file, gate, original)
 }
 
 pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
@@ -144,34 +192,19 @@ pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
     Ok(file)
 }
 
+#[cfg(test)]
 pub(super) fn pin(src: &Src, file: &File, name: &str) -> Result<(), Stop> {
     linkat(file, "", &src.fd, name, AtFlags::EMPTY_PATH).map_err(stop_io)
 }
 
-pub(super) fn install(src: &Src, held: &File) -> Result<(), Stop> {
-    let stat = fstat(held).map_err(stop_io)?;
-    if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_nlink > 1 {
-        return Err(Stop::Bound);
-    }
-    if same_file(src, TARGET, held)? {
-        return Ok(());
-    }
-    if same_file(src, PUBLISH, held)? {
-        renameat(&src.fd, PUBLISH, &src.fd, TARGET).map_err(stop_io)?;
-        return target_holds(src, held);
-    }
-    match statat(&src.fd, TARGET, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => {
-            pin(src, held, TARGET)?;
-            target_holds(src, held)
-        }
-        Ok(_) => {
-            let name = place_held(src, held)?;
-            renameat(&src.fd, name.as_str(), &src.fd, TARGET).map_err(stop_io)?;
-            target_holds(src, held)
-        }
-        Err(err) => Err(stop_io(err)),
-    }
+pub(super) fn install(
+    src: &Src,
+    held: &File,
+    gate: &Identity,
+    original: &[u8],
+) -> Result<(), Stop> {
+    let plan = held_plan(held)?;
+    write_observed(src, gate, original, &plan)
 }
 
 enum Kind {
@@ -201,7 +234,15 @@ fn identity(stat: &rustix::fs::Stat) -> Identity {
     }
 }
 
-fn read_at(src: &Src, name: &str) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
+fn kind_stop(stat: &rustix::fs::Stat) -> Stop {
+    match classify(stat) {
+        Kind::Link => Stop::Escape,
+        Kind::Alias => Stop::Alias,
+        Kind::File | Kind::Other => Stop::Bound,
+    }
+}
+
+fn read_fd(src: &Src, name: &str) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
     let fd = openat(
         &src.fd,
         name,
@@ -216,47 +257,94 @@ fn read_at(src: &Src, name: &str) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
     Ok((bytes, stat))
 }
 
-fn same_file(src: &Src, name: &str, file: &File) -> Result<bool, Stop> {
-    match statat(&src.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(named) => {
-            let live = fstat(file).map_err(stop_io)?;
-            Ok(named.st_dev == live.st_dev && named.st_ino == live.st_ino)
-        }
-        Err(Errno::NOENT) => Ok(false),
-        Err(err) => Err(stop_io(err)),
-    }
+fn open_target(src: &Src) -> Result<(File, rustix::fs::Stat), Stop> {
+    let fd = openat(
+        &src.fd,
+        TARGET,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(stop_io)?;
+    let file = File::from(fd);
+    let stat = fstat(&file).map_err(stop_io)?;
+    Ok((file, stat))
 }
 
-fn target_holds(src: &Src, held: &File) -> Result<(), Stop> {
-    if same_file(src, TARGET, held)? {
-        let live = fstat(held).map_err(stop_io)?;
-        if FileType::from_raw_mode(live.st_mode).is_file() {
-            return Ok(());
-        }
+fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
+    let stat = fstat(held).map_err(stop_io)?;
+    if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_nlink != 0 {
+        return Err(Stop::Bound);
     }
-    Err(Stop::Bound)
+    let mut file = held.try_clone().map_err(|_| Stop::Bound)?;
+    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
+    let again = fstat(&file).map_err(stop_io)?;
+    if again.st_dev != stat.st_dev || again.st_ino != stat.st_ino || again.st_nlink != 0 {
+        return Err(Stop::Bound);
+    }
+    Ok(bytes)
 }
 
-fn place_held(src: &Src, prior: &File) -> Result<String, Stop> {
-    for index in 0..16 {
-        let name = format!(".land-n{index}");
-        if name_exists(src, &name)? {
-            continue;
-        }
-        match pin(src, prior, &name) {
-            Ok(()) => return Ok(name),
-            Err(Stop::Bound) if name_exists(src, &name)? => continue,
-            Err(stop) => return Err(stop),
-        }
+fn write_observed(src: &Src, gate: &Identity, original: &[u8], plan: &[u8]) -> Result<(), Stop> {
+    let fd = openat(
+        &src.fd,
+        TARGET,
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(stop_io)?;
+    let mut file = File::from(fd);
+    flock(&file, FlockOperation::LockExclusive).map_err(stop_io)?;
+    let stat = fstat(&file).map_err(stop_io)?;
+    if !FileType::from_raw_mode(stat.st_mode).is_file() {
+        return Err(Stop::Bound);
     }
-    Err(Stop::Bound)
+    if stat.st_nlink != 1 {
+        return Err(Stop::Alias);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
+    let same = stat.st_dev == gate.dev && stat.st_ino == gate.ino;
+    if !same {
+        if super::private_bytes(&bytes) {
+            return Err(Stop::Leak);
+        }
+        return Err(Stop::Bound);
+    }
+    if super::private_bytes(&bytes) {
+        return Err(Stop::Leak);
+    }
+    if bytes.as_slice() != original {
+        return Err(Stop::Bound);
+    }
+    if file.seek(SeekFrom::Start(0)).is_err()
+        || file.set_len(0).is_err()
+        || file.seek(SeekFrom::Start(0)).is_err()
+        || file.write_all(plan).is_err()
+    {
+        restore(&mut file, &bytes);
+        return Err(Stop::Bound);
+    }
+    let after = match fstat(&file) {
+        Ok(stat) => stat,
+        Err(err) => {
+            restore(&mut file, &bytes);
+            return Err(stop_io(err));
+        }
+    };
+    if after.st_dev != gate.dev || after.st_ino != gate.ino || after.st_nlink != 1 {
+        restore(&mut file, &bytes);
+        return Err(Stop::Bound);
+    }
+    Ok(())
 }
 
-fn name_exists(src: &Src, name: &str) -> Result<bool, Stop> {
-    match statat(&src.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(_) => Ok(true),
-        Err(Errno::NOENT) => Ok(false),
-        Err(err) => Err(stop_io(err)),
+fn restore(file: &mut File, prior: &[u8]) {
+    if file.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = file.set_len(0);
+        let _ = file.seek(SeekFrom::Start(0));
+        let _ = file.write_all(prior);
     }
 }
 

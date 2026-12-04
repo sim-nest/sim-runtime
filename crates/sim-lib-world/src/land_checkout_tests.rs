@@ -332,24 +332,37 @@ fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
     );
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    let gate = super::fd::target_gate(&src).expect("gate");
     let written = super::fd::write_partial(&src, b"A\nb\nC\n").expect("partial");
     assert!(!repo.join("src/.land-partial").exists());
     write(&repo, "src/.land-partial", b"replaced-bytes\n");
-    super::fd::publish(&src, &written, b"A\nb\nC\n").expect("publish");
+    super::fd::publish(&src, &written, &gate, b"A\nb\nc\n").expect("publish");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"replaced-bytes\n"
     );
     assert!(!repo.join("src/.land-drop").exists());
+    assert!(!repo.join("src/.land-publish").exists());
     write(&repo, "src/.land-publish", b"fake-publish\n");
     write(&repo, "src/a.txt", b"A\nb\nc\n");
+    let gate = super::fd::target_gate(&src).expect("gate");
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
-    super::fd::install(&src, &held).expect("repair");
+    super::fd::install(&src, &held, &gate, b"A\nb\nc\n").expect("repair");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(
         fs::read(repo.join("src/.land-publish")).unwrap(),
         b"fake-publish\n"
+    );
+    let gate = super::fd::target_gate(&src).expect("gate");
+    fs::remove_file(repo.join("src/a.txt")).unwrap();
+    write(&repo, "src/a.txt", b"private-material:swap\n");
+    let swapped = super::fd::unnamed(&src, b"A\nb\nC\n").expect("swap");
+    let refused = super::fd::install(&src, &swapped, &gate, b"A\nb\nC\n");
+    assert!(matches!(refused, Err(super::Stop::Leak)));
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
     );
     write(&repo, "src/.land-partial", b"safe-partial\n");
     super::fd::retain_existing(&src).expect("retain");
@@ -379,7 +392,8 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::fd::pin(&src, &held, ".land-publish").expect("publish");
     super::fd::pin(&src, &held, ".extra").expect("extra");
-    let restored = super::fd::install(&src, &held);
+    let gate = super::fd::target_gate(&src).expect("gate");
+    let restored = super::fd::install(&src, &held, &gate, b"A\nb\nc\n");
     assert!(matches!(restored, Err(super::Stop::Bound)));
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("src/.extra")).unwrap(), b"A\nb\nC\n");
@@ -395,15 +409,17 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
 }
 
 #[test]
-fn a_moved_single_link_is_published_at_the_target() {
+fn a_linked_inode_is_not_published_onto_the_target() {
     let repo = repo("moved");
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     let src = super::fd::open_src(&repo).expect("src");
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::fd::pin(&src, &held, ".kept").expect("kept");
     write(&repo, "src/.land-publish", b"fake-publish\n");
-    super::fd::install(&src, &held).expect("publish");
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    let gate = super::fd::target_gate(&src).expect("gate");
+    let published = super::fd::install(&src, &held, &gate, b"A\nb\nc\n");
+    assert!(matches!(published, Err(super::Stop::Bound)));
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("src/.kept")).unwrap(), b"A\nb\nC\n");
     assert_eq!(
         fs::read(repo.join("src/.land-publish")).unwrap(),
