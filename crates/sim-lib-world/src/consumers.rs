@@ -188,7 +188,10 @@ fn index_routes() -> Result<String, WorldError> {
     let explain_row = expect_route(&explain, EXPLAIN_ROUTE, true)?;
     let command = route(&doc, COMMAND_TASK);
     let command_row = expect_route(&command, COMMAND_ROUTE, false)?;
-    Ok(format!("{}\n{}", explain_row.id, command_row.id))
+    Ok(format!(
+        "{}\n{}\n{}",
+        explain_row.id, command_row.id, WORLD_RECIPE
+    ))
 }
 
 fn expect_route<'a>(
@@ -443,6 +446,7 @@ mod tests {
         assert!(loaded.compose.contains("checker owner is not live"));
         assert!(loaded.index.contains(EXPLAIN_ROUTE));
         assert!(loaded.index.contains(COMMAND_ROUTE));
+        assert!(loaded.index.contains(WORLD_RECIPE));
     }
 
     #[test]
@@ -471,3 +475,7 @@ mod closure;
 #[cfg(test)]
 #[path = "consumers_owner.rs"]
 mod owner;
+
+#[cfg(test)]
+#[path = "consumers_surface.rs"]
+mod surface;

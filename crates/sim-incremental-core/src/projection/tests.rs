@@ -608,3 +608,26 @@ fn duplicate_registration_is_refused_and_the_original_provider_survives() {
     let (loaded_identity, _provider) = registry.get(&kind).unwrap();
     assert_eq!(loaded_identity.code, code);
 }
+
+#[test]
+fn the_core_brochure_states_the_two_admission_routes() {
+    let brochure = include_str!("../../BROCHURE.md");
+    for heading in [
+        "# sim-incremental-core\n",
+        "In one line:",
+        "## What it gives you",
+        "## Why you will be glad",
+        "## Where it fits",
+    ] {
+        assert!(brochure.contains(heading), "{heading}");
+    }
+    assert!(brochure.contains("reviewed native source"));
+    assert!(brochure.contains("closed deterministic Wasm universe"));
+    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, &policy(&[], false)).unwrap();
+    assert!(
+        admitted
+            .qualify(&policy(&[], false))
+            .unwrap()
+            .is_closed_wasm()
+    );
+}
