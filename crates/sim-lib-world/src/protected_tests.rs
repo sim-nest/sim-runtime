@@ -402,3 +402,6 @@ fn the_receiver_refuses_purpose_and_credential_defects() {
 fn hex(bytes: &[u8]) -> String {
     super::hex(bytes)
 }
+
+#[path = "protected_frozen_tests.rs"]
+mod frozen_production;

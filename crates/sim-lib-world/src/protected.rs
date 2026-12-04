@@ -29,6 +29,8 @@ pub(crate) const DIAGNOSTIC_AUTHORITY: &str = "issuer/diagnostic";
 mod close;
 #[path = "protected_codegen.rs"]
 mod codegen;
+#[path = "protected_frozen.rs"]
+mod frozen;
 #[path = "protected_grant.rs"]
 mod grant;
 #[path = "protected_issue.rs"]
@@ -54,6 +56,7 @@ pub(crate) fn command(
     defect: &str,
 ) -> Result<Datum, WorldError> {
     let (facts, conclusions) = retained_graph(product)?;
+    frozen::classify(input)?;
     let request = match Receiver::prepare(defect) {
         Ok(request) => request,
         Err(reason) => {
@@ -262,11 +265,22 @@ fn production(face: ProductionFace) -> Datum {
         compared,
         closed,
     } = face;
+    let facts = if compared.graph_facts == 0 {
+        facts
+    } else {
+        compared.graph_facts
+    };
+    let conclusions = if compared.graph_conclusions.is_empty() {
+        conclusions
+    } else {
+        compared.graph_conclusions.clone()
+    };
     node(
         "protected-production-v1",
         vec![
             ("affected", strings(&compared.affected)),
             ("artifact", Datum::String(hex(&artifact.bytes))),
+            ("basis", count_u64(u64::from(compared.basis))),
             (
                 "baseline-digest",
                 Datum::String(hex(&compared.baseline.bytes)),
@@ -293,6 +307,7 @@ fn production(face: ProductionFace) -> Datum {
             ("graph-facts", count(facts)),
             ("issuer", Datum::String(hex(&issuer.bytes))),
             ("kind", Datum::String(compared.kind.clone())),
+            ("oracle", Datum::String(compared.oracle.clone())),
             (
                 "package",
                 Datum::String(env!("CARGO_PKG_VERSION").to_owned()),
@@ -304,8 +319,13 @@ fn production(face: ProductionFace) -> Datum {
             ("passes", count_u64(closed.passes)),
             ("performer-calls", count_u64(closed.calls)),
             ("projected", Datum::Bool(true)),
+            (
+                "provider-code",
+                Datum::String(compared.provider_code.clone()),
+            ),
             ("purpose", Datum::String(purpose.purpose)),
             ("purpose-grant", Datum::String(hex(&purpose.id.bytes))),
+            ("revision", count_u64(compared.revision)),
             (
                 "shape",
                 Datum::String(crate::provider::config_symbol().as_qualified_str()),

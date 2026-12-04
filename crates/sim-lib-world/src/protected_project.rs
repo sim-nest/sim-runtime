@@ -26,6 +26,12 @@ pub(crate) struct Compared {
     pub(crate) changed_facts: Vec<String>,
     pub(crate) affected: Vec<String>,
     pub(crate) explanations: Vec<String>,
+    pub(crate) revision: u64,
+    pub(crate) oracle: String,
+    pub(crate) provider_code: String,
+    pub(crate) graph_facts: usize,
+    pub(crate) graph_conclusions: Vec<String>,
+    pub(crate) basis: u16,
 }
 
 /// Resolves an export to the authenticated config Shape.
@@ -80,6 +86,9 @@ pub(crate) fn project_installed(
         ));
     }
     let kind = provider_kind(product, &shape)?;
+    if super::frozen::classify(&input)?.is_some() {
+        return super::frozen::project(&input);
+    }
     let before = project_one(product, &kind, &shape, super::PREVIOUS_OBSERVATION)?;
     let after = project_one(product, &kind, &shape, &input)?;
     let changed = before.result.digest != after.result.digest;
@@ -121,6 +130,12 @@ pub(crate) fn project_installed(
             .map(|conclusion| conclusion.as_str().to_owned())
             .collect(),
         explanations,
+        revision: 0,
+        oracle: String::new(),
+        provider_code: String::new(),
+        graph_facts: 0,
+        graph_conclusions: Vec::new(),
+        basis: 0,
     })
 }
 
