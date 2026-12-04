@@ -498,3 +498,6 @@ fn hex(bytes: &[u8]) -> String {
     }
     out
 }
+
+#[path = "protected.rs"]
+pub(crate) mod protected;
