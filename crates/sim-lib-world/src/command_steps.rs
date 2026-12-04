@@ -17,6 +17,59 @@ pub(crate) fn eval_error(error: WorldError) -> Error {
     Error::Eval(error.to_string())
 }
 
+/// Result of one retained-grant step on the loaded command.
+pub(crate) enum RetainedGrant {
+    /// The step refused and published no projection.
+    Refused {
+        /// Command name.
+        call: String,
+        /// Stable refusal reason.
+        reason: String,
+    },
+    /// The step produced a custody record.
+    Value(Datum),
+}
+
+/// Applies `replace`, `drop-owner`, or `reopen` to the retained grant.
+///
+/// # Errors
+/// Returns an error when the checker owner rejects the step.
+pub(crate) fn retained_grant(
+    grant: Option<&ModelDomainGrant>,
+    step: &str,
+) -> Result<RetainedGrant> {
+    let Some(grant) = grant else {
+        return Ok(RetainedGrant::Refused {
+            call: step.to_owned(),
+            reason: "model load is absent".to_owned(),
+        });
+    };
+    match step {
+        "replace" => {
+            grant.replace_generation().map_err(eval_error)?;
+            Ok(RetainedGrant::Refused {
+                call: step.to_owned(),
+                reason: "replaced".to_owned(),
+            })
+        }
+        "drop-owner" => {
+            grant.teardown();
+            Ok(RetainedGrant::Refused {
+                call: step.to_owned(),
+                reason: "checker owner is not live".to_owned(),
+            })
+        }
+        "reopen" => {
+            grant.reopen().map_err(eval_error)?;
+            Ok(RetainedGrant::Value(custody("reopen")))
+        }
+        _ => Ok(RetainedGrant::Refused {
+            call: step.to_owned(),
+            reason: "usage".to_owned(),
+        }),
+    }
+}
+
 pub(crate) fn compose(
     product: &WorldProduct,
     grant: &mut ModelDomainGrant,
@@ -146,7 +199,7 @@ fn use_record(
     }
 }
 
-fn custody(call: &str) -> Datum {
+pub(crate) fn custody(call: &str) -> Datum {
     Datum::Node {
         tag: Symbol::qualified("world", "custody-v1"),
         fields: vec![

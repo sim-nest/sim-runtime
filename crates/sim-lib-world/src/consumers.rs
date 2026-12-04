@@ -467,3 +467,7 @@ mod tests {
 #[cfg(test)]
 #[path = "consumers_closure.rs"]
 mod closure;
+
+#[cfg(test)]
+#[path = "consumers_owner.rs"]
+mod owner;

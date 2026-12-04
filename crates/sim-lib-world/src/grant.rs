@@ -11,6 +11,7 @@
 //! and owner teardown are the two ways that check refuses.
 
 use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard};
 
 use sim_conformance_core::{
     CheckArgument, CheckInputClosureId, CheckInvocation, CheckScopeId, CheckTemplate,
@@ -23,13 +24,17 @@ use sim_kernel::{Datum, Symbol};
 
 use crate::{ModelDomainLoad, WorldError};
 
-/// One generation of a model-domain load grant.
-pub(crate) struct ModelDomainGrant {
-    load: ModelDomainLoad,
+struct GrantBody {
     owner: Option<LiveCheckerOwner>,
     authority: LiveCheckerAuthority,
     receipt: LiveCheckerReceipt,
     invocation: CheckInvocation,
+}
+
+/// One generation of a model-domain load grant.
+pub(crate) struct ModelDomainGrant {
+    load: ModelDomainLoad,
+    body: Mutex<GrantBody>,
 }
 
 impl ModelDomainGrant {
@@ -72,11 +77,17 @@ impl ModelDomainGrant {
             .map_err(qualify)?;
         Ok(Self {
             load,
-            owner: Some(owner),
-            authority,
-            receipt,
-            invocation,
+            body: Mutex::new(GrantBody {
+                owner: Some(owner),
+                authority,
+                receipt,
+                invocation,
+            }),
         })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, GrantBody>, WorldError> {
+        self.body.lock().map_err(|_| owner_not_live())
     }
 
     /// The load this grant authorizes.
@@ -86,28 +97,82 @@ impl ModelDomainGrant {
 
     /// Refuses unless this receipt is still current for its live owner.
     pub(crate) fn admit(&self) -> Result<(), WorldError> {
-        self.receipt
-            .verify_current(&self.authority)
+        let body = self.lock()?;
+        body.receipt
+            .verify_current(&body.authority)
             .map(|_| ())
             .map_err(qualify)
     }
 
     /// Selects `Revoked` for this grant's exact invocation.
     pub(crate) fn revoke(&self) -> Result<(), WorldError> {
-        let owner = self.owner.as_ref().ok_or_else(owner_not_live)?;
-        owner.revoke(&self.invocation).map_err(qualify)
+        let body = self.lock()?;
+        let owner = body.owner.as_ref().ok_or_else(owner_not_live)?;
+        owner.revoke(&body.invocation).map_err(qualify)
     }
 
     /// Drops the owner. Later admission fails because the owner is not live.
-    pub(crate) fn teardown(&mut self) {
-        self.owner.take();
+    pub(crate) fn teardown(&self) {
+        if let Ok(mut body) = self.body.lock() {
+            body.owner.take();
+        }
+    }
+
+    /// Keeps this receipt and points it at a successor generation.
+    ///
+    /// The old receipt is not current for that generation.
+    pub(crate) fn replace_generation(&self) -> Result<(), WorldError> {
+        let successor = Self::issue(self.load.clone())?;
+        let (owner, authority) = {
+            let mut next = successor.lock()?;
+            (next.owner.take(), next.authority.clone())
+        };
+        let mut body = self.lock()?;
+        body.owner = owner;
+        body.authority = authority;
+        Ok(())
     }
 
     /// Replaces this generation with a new current grant for the same load.
-    pub(crate) fn reopen(&mut self) -> Result<(), WorldError> {
-        *self = Self::issue(self.load.clone())?;
+    pub(crate) fn reopen(&self) -> Result<(), WorldError> {
+        let successor = Self::issue(self.load.clone())?;
+        let moved = {
+            let mut next = successor.lock()?;
+            GrantBody {
+                owner: next.owner.take(),
+                authority: next.authority.clone(),
+                receipt: next.receipt.clone(),
+                invocation: next.invocation.clone(),
+            }
+        };
+        *self.lock()? = moved;
         Ok(())
     }
+}
+
+/// Refuses a model load that is not the qualified world installation.
+pub(crate) fn require_qualified_model_load(load: &ModelDomainLoad) -> Result<(), WorldError> {
+    for (name, value) in [
+        ("provider", load.provider.as_str()),
+        ("loader", load.loader.as_str()),
+        ("artifact", load.artifact.as_str()),
+    ] {
+        if value.is_empty() {
+            return Err(WorldError::Qualification(format!(
+                "model load {name} is empty"
+            )));
+        }
+    }
+    if load.artifact != "lib/world-command" {
+        return Err(WorldError::Qualification("wrong artifact".to_owned()));
+    }
+    if load.provider != "platform/site/model" {
+        return Err(WorldError::Qualification("wrong provider".to_owned()));
+    }
+    if load.loader != "loader/static-v1" {
+        return Err(WorldError::Qualification("wrong loader".to_owned()));
+    }
+    Ok(())
 }
 
 /// Text of a qualification failure, without the `WorldError` wrapper.
@@ -196,11 +261,24 @@ mod tests {
         let revoked = grant.admit().unwrap_err();
         assert_eq!(refusal_reason(&revoked), "RevocationUnknownOrActive");
 
-        let mut grant = ModelDomainGrant::issue(sample()).unwrap();
+        let grant = ModelDomainGrant::issue(sample()).unwrap();
         grant.teardown();
         let stale = grant.admit().unwrap_err();
         assert_eq!(refusal_reason(&stale), "checker owner is not live");
         grant.reopen().unwrap();
         grant.admit().unwrap();
+
+        let grant = ModelDomainGrant::issue(sample()).unwrap();
+        grant.replace_generation().unwrap();
+        let replaced = grant.admit().unwrap_err();
+        assert_eq!(
+            refusal_reason(&replaced),
+            "foreign checker-owner generation"
+        );
+        grant.reopen().unwrap();
+        grant.admit().unwrap();
+        grant.teardown();
+        let dead = grant.admit().unwrap_err();
+        assert_eq!(refusal_reason(&dead), "checker owner is not live");
     }
 }
