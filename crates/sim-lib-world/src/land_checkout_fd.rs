@@ -9,8 +9,10 @@
 //! rewrites, renames, and unlinks then use that file descriptor. A hard
 //! link is classified before its bytes are read. Bytes already stored on
 //! the opened partial are checked before truncation. Publication installs
-//! the held bytes, then repairs `a.txt` when a replaced name landed there.
-//! An interrupt reads the current partial before it unlinks.
+//! the held bytes. When that inode is not a single regular link at
+//! `a.txt`, the original bytes are renamed over it. An interrupt reads
+//! the current partial again before removing it, and a private
+//! replacement is left in place.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -18,8 +20,8 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, flock, fstat, linkat, open, openat, renameat,
-    statat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat, linkat, open,
+    openat, renameat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -27,6 +29,8 @@ use super::Stop;
 
 const PARTIAL: &str = ".land-partial";
 const PUBLISH: &str = ".land-publish";
+const RESTORE: &str = ".land-restore";
+const DROP: &str = ".land-drop";
 const TARGET: &str = "a.txt";
 
 pub(super) struct Src {
@@ -121,8 +125,8 @@ pub(super) fn write_partial(src: &Src, bytes: &[u8]) -> Result<Written, Stop> {
     }
 }
 
-pub(super) fn unlink_partial(src: &Src) -> Result<(), Stop> {
-    match unlinkat(&src.fd, PARTIAL, AtFlags::empty()) {
+fn unlink_name(src: &Src, name: &str) -> Result<(), Stop> {
+    match unlinkat(&src.fd, name, AtFlags::empty()) {
         Ok(()) => Ok(()),
         Err(Errno::NOENT) => Ok(()),
         Err(err) => Err(stop_io(err)),
@@ -131,30 +135,39 @@ pub(super) fn unlink_partial(src: &Src) -> Result<(), Stop> {
 
 pub(super) fn unlink_written(src: &Src, written: &Written) -> Result<(), Stop> {
     ensure_same(src, written)?;
-    unlink_partial(src)
+    release_admitted(
+        src,
+        Some(Gate {
+            dev: written.dev,
+            ino: written.ino,
+        }),
+    )
+}
+
+pub(super) struct Gate {
+    dev: u64,
+    ino: u64,
+}
+
+pub(super) fn admit_partial(src: &Src) -> Result<Option<Gate>, Stop> {
+    classify_partial(src)
 }
 
 pub(super) fn unlink_checked(src: &Src) -> Result<(), Stop> {
-    match lookup(src)? {
-        Node::Absent => Ok(()),
-        Node::Link => Err(Stop::Escape),
-        Node::Alias => Err(Stop::Alias),
-        Node::File => {
-            let (bytes, stat) = read_partial(src)?;
-            if super::private_bytes(&bytes) {
-                return Err(Stop::Leak);
-            }
-            let named = statat(&src.fd, PARTIAL, AtFlags::SYMLINK_NOFOLLOW).map_err(stop_io)?;
-            if named.st_dev != stat.st_dev || named.st_ino != stat.st_ino {
-                return Err(Stop::Bound);
-            }
-            match node(&named) {
-                Node::File => unlink_partial(src),
-                Node::Link => Err(Stop::Escape),
-                Node::Absent | Node::Alias => Err(Stop::Alias),
-            }
-        }
+    release_admitted(src, admit_partial(src)?)
+}
+
+pub(super) fn release_admitted(src: &Src, gate: Option<Gate>) -> Result<(), Stop> {
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    let Some(current) = classify_partial(src)? else {
+        return Ok(());
+    };
+    if current.dev != gate.dev || current.ino != gate.ino {
+        return Err(Stop::Bound);
     }
+    quarantine(src, current.dev, current.ino)
 }
 
 pub(super) fn publish(
@@ -164,11 +177,10 @@ pub(super) fn publish(
     original: &[u8],
 ) -> Result<(), Stop> {
     let held = unnamed(src, bytes)?;
-    match linkat(&held, "", &src.fd, PUBLISH, AtFlags::EMPTY_PATH) {
+    match pin(src, &held, PUBLISH) {
         Ok(()) => {}
-        Err(Errno::EXIST) if same_file(src, PUBLISH, &held)? => {}
-        Err(Errno::EXIST) => return Err(Stop::Bound),
-        Err(err) => return Err(stop_io(err)),
+        Err(Stop::Bound) if same_file(src, PUBLISH, &held)? => {}
+        Err(stop) => return Err(stop),
     }
     if !same_file(src, PUBLISH, &held)? {
         return Err(Stop::Bound);
@@ -191,17 +203,23 @@ pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
     Ok(file)
 }
 
+pub(super) fn pin(src: &Src, file: &File, name: &str) -> Result<(), Stop> {
+    linkat(file, "", &src.fd, name, AtFlags::EMPTY_PATH).map_err(stop_io)
+}
+
 pub(super) fn install(src: &Src, held: &File, original: &[u8]) -> Result<(), Stop> {
     renameat(&src.fd, PUBLISH, &src.fd, TARGET).map_err(stop_io)?;
-    if same_file(src, TARGET, held)? && regular_one(held)? {
+    if published(src, held)? {
         return Ok(());
     }
-    match unlinkat(&src.fd, TARGET, AtFlags::empty()) {
-        Ok(()) | Err(Errno::NOENT) => {}
-        Err(err) => return Err(stop_io(err)),
+    if same_file(src, TARGET, held)? {
+        return restore_original(src, original);
+    }
+    if unlink_name(src, TARGET).is_err() {
+        return restore_original(src, original);
     }
     match linkat(held, "", &src.fd, TARGET, AtFlags::EMPTY_PATH) {
-        Ok(()) if same_file(src, TARGET, held)? && regular_one(held)? => Ok(()),
+        Ok(()) if published(src, held)? => Ok(()),
         _ => restore_original(src, original),
     }
 }
@@ -257,9 +275,13 @@ fn identity(stat: &rustix::fs::Stat) -> Identity {
 }
 
 fn read_partial(src: &Src) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
+    read_at(src, PARTIAL)
+}
+
+fn read_at(src: &Src, name: &str) -> Result<(Vec<u8>, rustix::fs::Stat), Stop> {
     let fd = openat(
         &src.fd,
-        PARTIAL,
+        name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
@@ -329,20 +351,101 @@ fn regular_one(file: &File) -> Result<bool, Stop> {
     Ok(matches!(classify(&stat), Kind::File))
 }
 
-fn unlink_if_same(src: &Src, name: &str, dev: u64, ino: u64) {
-    let Ok(named) = statat(&src.fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
-        return;
-    };
-    if named.st_dev == dev && named.st_ino == ino {
-        let _ = unlinkat(&src.fd, name, AtFlags::empty());
-    }
+fn unlink_if_same(src: &Src, _name: &str, dev: u64, ino: u64) {
+    let _ = release_admitted(src, Some(Gate { dev, ino }));
 }
 
 fn restore_original(src: &Src, original: &[u8]) -> Result<(), Stop> {
-    let held = unnamed(src, original)?;
-    match linkat(&held, "", &src.fd, TARGET, AtFlags::EMPTY_PATH) {
-        Ok(()) if same_file(src, TARGET, &held)? => Err(Stop::Bound),
-        _ => Err(Stop::Bound),
+    let prior = unnamed(src, original)?;
+    place_restore(src, &prior)?;
+    renameat(&src.fd, RESTORE, &src.fd, TARGET).map_err(stop_io)?;
+    if !same_file(src, TARGET, &prior)? && unlink_name(src, TARGET).is_ok() {
+        let _ = pin(src, &prior, TARGET);
+    }
+    Err(Stop::Bound)
+}
+
+fn published(src: &Src, held: &File) -> Result<bool, Stop> {
+    Ok(same_file(src, TARGET, held)? && regular_one(held)?)
+}
+
+fn classify_partial(src: &Src) -> Result<Option<Gate>, Stop> {
+    match lookup(src)? {
+        Node::Absent => Ok(None),
+        Node::Link => Err(Stop::Escape),
+        Node::Alias => Err(Stop::Alias),
+        Node::File => {
+            let (bytes, stat) = read_partial(src)?;
+            if super::private_bytes(&bytes) {
+                return Err(Stop::Leak);
+            }
+            match classify(&stat) {
+                Kind::File => Ok(Some(Gate {
+                    dev: stat.st_dev,
+                    ino: stat.st_ino,
+                })),
+                Kind::Link => Err(Stop::Escape),
+                Kind::Alias => Err(Stop::Alias),
+                Kind::Other => Err(Stop::Bound),
+            }
+        }
+    }
+}
+
+fn quarantine(src: &Src, dev: u64, ino: u64) -> Result<(), Stop> {
+    if name_exists(src, DROP)? {
+        return Err(Stop::Bound);
+    }
+    match renameat(&src.fd, PARTIAL, &src.fd, DROP) {
+        Ok(()) => {}
+        Err(Errno::NOENT) => return Ok(()),
+        Err(err) => return Err(stop_io(err)),
+    }
+    let named = match statat(&src.fd, DROP, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(Errno::NOENT) => return Err(Stop::Bound),
+        Err(err) => return Err(stop_io(err)),
+    };
+    if named.st_dev != dev || named.st_ino != ino {
+        put_back(src)?;
+        return Err(Stop::Bound);
+    }
+    let (bytes, again) = read_at(src, DROP)?;
+    if super::private_bytes(&bytes) || again.st_dev != dev || again.st_ino != ino {
+        put_back(src)?;
+        return Err(Stop::Leak);
+    }
+    if !matches!(classify(&again), Kind::File) {
+        put_back(src)?;
+        return Err(Stop::Alias);
+    }
+    unlink_name(src, DROP)
+}
+
+fn place_restore(src: &Src, prior: &File) -> Result<(), Stop> {
+    match pin(src, prior, RESTORE) {
+        Ok(()) => Ok(()),
+        Err(Stop::Bound) if same_file(src, RESTORE, prior)? => Ok(()),
+        Err(Stop::Bound) if !name_exists(src, DROP)? => {
+            renameat(&src.fd, RESTORE, &src.fd, DROP).map_err(stop_io)?;
+            pin(src, prior, RESTORE)
+        }
+        Err(stop) => Err(stop),
+    }
+}
+
+fn put_back(src: &Src) -> Result<(), Stop> {
+    match renameat_with(&src.fd, DROP, &src.fd, PARTIAL, RenameFlags::NOREPLACE) {
+        Ok(()) | Err(Errno::EXIST) | Err(Errno::NOENT) => Ok(()),
+        Err(err) => Err(stop_io(err)),
+    }
+}
+
+fn name_exists(src: &Src, name: &str) -> Result<bool, Stop> {
+    match statat(&src.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(err) => Err(stop_io(err)),
     }
 }
 
