@@ -7,7 +7,8 @@
 //!
 //! The process reads the program, the sealed program, and one body from
 //! the input directory. It evaluates both programs and exits 0 when the
-//! decks match.
+//! decks match and every projected text is present. An empty projected
+//! text is a missing claim.
 
 #[path = "prove_eval.rs"]
 mod eval;
@@ -29,7 +30,8 @@ fn main() {
     if wrote.and_then(|()| stdout.flush()).is_err() {
         exit(9);
     }
-    exit(if actual == expected { 0 } else { 9 });
+    let claims_present = projected.iter().all(|text| !text.is_empty());
+    exit(if actual == expected && claims_present { 0 } else { 9 });
 }
 
 fn read(path: &str) -> String {
