@@ -4,6 +4,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 use std::thread;
 
@@ -68,7 +69,7 @@ fn a_same_inode_private_replacement_stays() {
     let gate = super::super::fd::target_gate(&src).expect("gate");
     let held = super::super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::write(&repo, "src/a.txt", b"private-material:swap\n");
-    let refused = super::super::fd::install(&src, &held, &gate, b"A\nb\nc\n");
+    let refused = super::super::fd::install(&src, &held, &gate, b"A\nb\nc\n", &repo);
     assert!(matches!(refused, Err(super::super::Stop::Leak)));
     assert_eq!(
         fs::read(repo.join("src/a.txt")).unwrap(),
@@ -85,14 +86,14 @@ fn a_changed_target_is_left_when_publication_is_refused() {
     let gate = super::super::fd::target_gate(&src).expect("gate");
     let held = super::super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::write(&repo, "src/a.txt", b"changed\n");
-    let refused = super::super::fd::install(&src, &held, &gate, b"A\nb\nc\n");
+    let refused = super::super::fd::install(&src, &held, &gate, b"A\nb\nc\n", &repo);
     assert!(matches!(refused, Err(super::super::Stop::Bound)));
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
     let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_failed_extension_leaves_the_destination() {
+fn a_partial_write_restores_the_prior_bytes() {
     if std::env::var_os("LC07_RLIMIT_CHILD").is_some() {
         rlimit_child();
         return;
@@ -122,16 +123,95 @@ fn rlimit_child() {
     let src = super::super::fd::open_src(&repo).expect("src");
     let gate = super::super::fd::target_gate(&src).expect("gate");
     let held = super::super::fd::unnamed(&src, b"plan-exceeds-limit\n").expect("held");
+    let original = b"A\nb\nc\n";
+    let plan = b"plan-exceeds-limit\n";
+    assert!(plan.len() > original.len());
+    assert_ne!(&plan[..original.len()], &original[..]);
+    let cap = u64::try_from(original.len()).expect("limit");
     let limit = rustix::process::Rlimit {
-        current: Some(0),
-        maximum: Some(0),
+        current: Some(cap),
+        maximum: Some(cap),
     };
     rustix::process::setrlimit(rustix::process::Resource::Fsize, limit).expect("limit");
-    let refused = super::super::fd::install(&src, &held, &gate, b"A\nb\nc\n");
+    let refused = super::super::fd::install(&src, &held, &gate, original, &repo);
     assert!(
         matches!(refused, Err(super::super::Stop::Bound)),
         "{refused:?}"
     );
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+struct Armed;
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        super::super::fd::clear_interval();
+    }
+}
+
+fn arm(when: super::super::fd::Interval, hook: fn(&Path)) -> Armed {
+    super::super::fd::arm_interval(when, hook);
+    Armed
+}
+
+fn link_dirt(root: &Path) {
+    let target = root.join("src/a.txt");
+    let dirt = root.join("dirt.txt");
+    fs::remove_file(&dirt).unwrap();
+    fs::hard_link(target, dirt).unwrap();
+}
+
+fn write_private(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"private-material:swap\n").unwrap();
+}
+
+fn link_side(root: &Path) {
+    fs::hard_link(root.join("src/a.txt"), root.join("src/a-link.txt")).unwrap();
+}
+
+#[test]
+fn a_link_added_after_observation_is_escape() {
+    let repo = super::repo("late-link");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeClass, link_dirt);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_private_edit_before_the_store_is_not_published() {
+    let repo = super::repo("late-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeStore, write_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_link_added_after_the_write_is_restored_and_escape() {
+    let repo = super::repo("after-link");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::AfterStore, link_side);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("src/a-link.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }

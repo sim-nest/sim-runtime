@@ -10,11 +10,15 @@
 //! descriptor this operation holds. An existing directory name stays,
 //! including a private replacement. Publication copies bytes from that
 //! unnamed inode through a descriptor for the observed target. The observed
-//! descriptor stays open, so that inode identity cannot be reused. An inode
-//! that already has a directory link is not published. A failed publication
-//! restores the prior bytes and reads them back before it returns. Reads
-//! beneath the worktree reject a symlink at every component.
+//! descriptor stays open, so that inode identity cannot be reused. The store
+//! reads that descriptor again immediately before it writes. An inode that
+//! already has a directory link is not published. A hard link discovered
+//! before or after the write is restored and reported as an alias. A failed
+//! or partial publication restores the prior bytes and reads them back before
+//! it returns. Reads beneath the worktree reject a symlink at every component.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, OwnedFd};
@@ -235,12 +239,13 @@ pub(super) fn publish(
     written: &Written,
     pin: &File,
     original: &[u8],
+    root: &Path,
 ) -> Result<(), Stop> {
     let live = fstat(&written.file).map_err(stop_io)?;
     if live.st_dev != written.dev || live.st_ino != written.ino || live.st_nlink != 0 {
         return Err(Stop::Bound);
     }
-    install(src, &written.file, pin, original)
+    install(src, &written.file, pin, original, root)
 }
 
 pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
@@ -261,9 +266,15 @@ pub(super) fn pin(src: &Src, file: &File, name: &str) -> Result<(), Stop> {
     linkat(file, "", &src.fd, name, AtFlags::EMPTY_PATH).map_err(stop_io)
 }
 
-pub(super) fn install(src: &Src, held: &File, pin: &File, original: &[u8]) -> Result<(), Stop> {
+pub(super) fn install(
+    src: &Src,
+    held: &File,
+    pin: &File,
+    original: &[u8],
+    root: &Path,
+) -> Result<(), Stop> {
     let plan = held_plan(held)?;
-    write_observed(src, pin, original, &plan)
+    write_observed(src, pin, original, &plan, root)
 }
 
 enum Kind {
@@ -371,26 +382,87 @@ fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
     Ok(bytes)
 }
 
-fn write_observed(src: &Src, pin: &File, original: &[u8], plan: &[u8]) -> Result<(), Stop> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Interval {
+    BeforeClass,
+    BeforeStore,
+    AfterStore,
+}
+
+#[cfg(test)]
+type Armed = (Interval, fn(&Path));
+
+#[cfg(test)]
+thread_local! {
+    static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
+}
+
+#[cfg(test)]
+pub(super) fn arm_interval(when: Interval, hook: fn(&Path)) {
+    INTERVAL.with(|slot| slot.set(Some((when, hook))));
+}
+
+#[cfg(test)]
+pub(super) fn clear_interval() {
+    INTERVAL.with(|slot| slot.set(None));
+}
+
+fn fire(root: &Path, when: Interval) {
+    #[cfg(test)]
+    INTERVAL.with(|slot| {
+        if let Some((active, hook)) = slot.get()
+            && active == when
+        {
+            slot.set(None);
+            hook(root);
+        }
+    });
+    #[cfg(not(test))]
+    {
+        let _ = (root, when);
+    }
+}
+
+fn write_observed(
+    src: &Src,
+    pin: &File,
+    original: &[u8],
+    plan: &[u8],
+    root: &Path,
+) -> Result<(), Stop> {
     let gate = fstat(pin).map_err(stop_io)?;
     if !FileType::from_raw_mode(gate.st_mode).is_file() {
         return Err(Stop::Bound);
     }
     let mut file = open_named(&src.fd, TARGET, OFlags::RDWR)?;
     flock(&file, FlockOperation::LockExclusive).map_err(stop_io)?;
+    fire(root, Interval::BeforeClass);
+    decide_target(&mut file, &gate, original)?;
+    fire(root, Interval::BeforeStore);
     let decision = decide_target(&mut file, &gate, original)?;
     if store_plan(&mut file, plan).is_err() {
-        return leave_prior(&mut file, &decision);
+        leave_prior(&mut file, &decision)?;
+        return Err(Stop::Bound);
     }
+    fire(root, Interval::AfterStore);
     let after = match fstat(&file) {
         Ok(stat) => stat,
-        Err(_) => return leave_prior(&mut file, &decision),
+        Err(_) => {
+            leave_prior(&mut file, &decision)?;
+            return Err(Stop::Bound);
+        }
     };
-    if after.st_dev != gate.st_dev || after.st_ino != gate.st_ino || after.st_nlink != 1 {
-        return leave_prior(&mut file, &decision);
+    if after.st_dev != gate.st_dev || after.st_ino != gate.st_ino {
+        leave_prior(&mut file, &decision)?;
+        return Err(Stop::Bound);
+    }
+    if after.st_nlink != 1 {
+        leave_prior(&mut file, &decision)?;
+        return Err(Stop::Alias);
     }
     if confirmed(&mut file, plan).is_err() {
-        return leave_prior(&mut file, &decision);
+        leave_prior(&mut file, &decision)?;
+        return Err(Stop::Bound);
     }
     Ok(())
 }
@@ -407,6 +479,7 @@ fn decide_target(
     if stat.st_nlink != 1 {
         return Err(Stop::Alias);
     }
+    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|_| Stop::Bound)?;
     let again = fstat(&*file).map_err(stop_io)?;
@@ -463,7 +536,7 @@ fn leave_prior(file: &mut File, prior: &[u8]) -> Result<(), Stop> {
     {
         return Err(Stop::Bound);
     }
-    Err(Stop::Bound)
+    Ok(())
 }
 
 fn stop_io(err: Errno) -> Stop {

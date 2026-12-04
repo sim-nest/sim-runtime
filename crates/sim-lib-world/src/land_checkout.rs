@@ -15,9 +15,11 @@
 //! including when those bytes carry a private marker or when another name
 //! shares that inode. An existing partial is classified and left in place.
 //! Publication copies the held unnamed inode through a descriptor for the
-//! pinned target. An inode that already has a link is not published. A failed
-//! publication restores the prior bytes. A private replacement stays. A read
-//! beneath the worktree rejects a symlink at every component.
+//! pinned target. An inode that already has a link is not published. A hard
+//! link that appears after observation stays a hard-link escape. A private
+//! edit before the store is left in place. A failed publication restores the
+//! prior bytes. A private replacement stays. A read beneath the worktree
+//! rejects a symlink at every component.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -110,7 +112,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         Stop::Absent
     } else if seen.current == FOREIGN {
         match seen.pin.as_ref() {
-            Some(pin) => match write_postimage(&seen.src, postimage, pin, &seen.current) {
+            Some(pin) => match write_postimage(&seen.src, postimage, pin, &seen.current, root) {
                 Ok(()) => Stop::Landed,
                 Err(stop) => stop,
             },
@@ -119,6 +121,9 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     } else {
         Stop::Bound
     };
+    if matches!(outcome, Stop::Alias | Stop::Escape | Stop::Leak) {
+        return report(seen, postimage, outcome);
+    }
     if head_of(root).as_deref() != Some(seen.head.as_str()) {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
@@ -127,6 +132,10 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
+    report(seen, postimage, outcome)
+}
+
+fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, WorldError> {
     let writes = u64::from(matches!(outcome, Stop::Landed));
     match outcome {
         Stop::Landed => success(seen, postimage, "landed", writes),
@@ -219,9 +228,10 @@ fn write_postimage(
     bytes: &[u8],
     pin: &std::fs::File,
     original: &[u8],
+    root: &Path,
 ) -> Result<(), Stop> {
     let written = fd::write_partial(src, bytes)?;
-    fd::publish(src, &written, pin, original)
+    fd::publish(src, &written, pin, original, root)
 }
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
