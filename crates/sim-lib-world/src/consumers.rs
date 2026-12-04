@@ -6,8 +6,10 @@
 //! Portable consumers of the loaded world entry.
 //!
 //! Project, diff, why, read-only, and the revocation sequence run through
-//! `cli/main/world` on a loader session. A direct dispatch result is not
-//! that entry. The index lookup is the same route query the index entry renders.
+//! `cli/main/world` on a loader session. One session keeps that admission
+//! after the compose script closes its own grant. A direct dispatch result
+//! is not that entry. The index lookup is the same route query the index
+//! entry renders.
 
 use std::ffi::OsString;
 
@@ -330,30 +332,8 @@ struct CapturedEntry {
 }
 
 fn capture_entry(args: &[&str]) -> Result<CapturedEntry, WorldError> {
-    let boot = CliBoot {
-        payload: Payload {
-            args: args.iter().copied().map(OsString::from).collect(),
-            ..Payload::default()
-        },
-        ..CliBoot::default()
-    };
-    let codec = session_codec_key();
-    let mut session =
-        LoadSession::with_cache_root(std::env::temp_dir().join("sim-lib-world-consumers"))
-            .with_host_factory(codec.clone(), || Box::new(SessionBootHost))
-            .with_host_factory("lib/world-command", || {
-                Box::new(
-                    WorldCommandLib::for_model_load(model_load())
-                        .expect("model load fields are present"),
-                )
-            })
-            .with_default_verb_sources(
-                "world",
-                vec![
-                    LibSourceSpec::Host(codec),
-                    LibSourceSpec::Host("lib/world-command".to_owned()),
-                ],
-            );
+    let mut session = open_session();
+    let boot = cli_boot(args);
     let (result, text) = recorded_lines(|| session.run_loaded_boot(&boot));
     let (code, entry_exported) = match result {
         Ok(code) => (code, entry_exported(&session)),
@@ -366,6 +346,73 @@ fn capture_entry(args: &[&str]) -> Result<CapturedEntry, WorldError> {
         text,
         entry_exported,
     })
+}
+
+fn open_session() -> LoadSession {
+    let codec = session_codec_key();
+    LoadSession::with_cache_root(std::env::temp_dir().join("sim-lib-world-consumers"))
+        .with_host_factory(codec.clone(), || Box::new(SessionBootHost))
+        .with_host_factory("lib/world-command", || {
+            Box::new(
+                WorldCommandLib::for_model_load(model_load())
+                    .expect("model load fields are present"),
+            )
+        })
+        .with_default_verb_sources(
+            "world",
+            vec![
+                LibSourceSpec::Host(codec),
+                LibSourceSpec::Host("lib/world-command".to_owned()),
+            ],
+        )
+}
+
+fn cli_boot(args: &[&str]) -> CliBoot {
+    CliBoot {
+        payload: Payload {
+            args: args.iter().copied().map(OsString::from).collect(),
+            ..Payload::default()
+        },
+        ..CliBoot::default()
+    }
+}
+
+#[cfg(test)]
+struct Handoff {
+    ok: bool,
+    detail: String,
+    text: String,
+}
+
+#[cfg(test)]
+fn load_once(session: &mut LoadSession, args: &[&str]) -> Result<(), WorldError> {
+    session
+        .load_boot(&cli_boot(args))
+        .map_err(|error| WorldError::Qualification(error.to_string()))?;
+    if entry_exported(session) {
+        Ok(())
+    } else {
+        Err(WorldError::Qualification(
+            "world entry was not loaded".to_owned(),
+        ))
+    }
+}
+
+#[cfg(test)]
+fn handoff(session: &mut LoadSession, args: &[&str]) -> Result<Handoff, WorldError> {
+    let (result, text) = recorded_lines(|| session.run_loaded_handoff(&cli_boot(args).envelope()));
+    match result {
+        Ok(code) => Ok(Handoff {
+            ok: code == 0,
+            detail: code.to_string(),
+            text,
+        }),
+        Err(error) => Ok(Handoff {
+            ok: false,
+            detail: error.to_string(),
+            text,
+        }),
+    }
 }
 
 fn entry_exported(session: &LoadSession) -> bool {
@@ -416,3 +463,7 @@ mod tests {
         unknown_fact_is_refused().expect("unknown fact refused");
     }
 }
+
+#[cfg(test)]
+#[path = "consumers_closure.rs"]
+mod closure;
