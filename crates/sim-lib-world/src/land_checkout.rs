@@ -12,6 +12,8 @@
 //! the original bytes. A symlink is not followed.
 
 use std::fs;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,6 +31,9 @@ const REL_FILE: &str = "src/a.txt";
 const DIRT: &str = "dirt.txt";
 const GENERATED: &str = "generated/out.txt";
 const PARTIAL: &str = "src/.land-partial";
+// Linux O_NOFOLLOW. Opening a symlink at the final component returns ELOOP.
+const OPEN_NOFOLLOW: i32 = 0o400_000;
+const ELOOP: i32 = 40;
 const MARKERS: &[&str] = &[
     "bo-private",
     "docs/private",
@@ -139,8 +144,8 @@ fn rollback(root: &Path, original: &[u8]) -> Stop {
         Ok(path) => path,
         Err(stop) => return stop,
     };
-    if fs::write(&partial, original).is_err() {
-        return Stop::Bound;
+    if let Err(stop) = write_nofollow(&partial, original) {
+        return stop;
     }
     clear_partial(root);
     match read_file(root, REL_FILE) {
@@ -152,8 +157,32 @@ fn rollback(root: &Path, original: &[u8]) -> Stop {
 fn write_postimage(root: &Path, bytes: &[u8]) -> Result<(), Stop> {
     let path = contained(root, REL_FILE)?;
     let partial = contained(root, PARTIAL)?;
-    fs::write(&partial, bytes).map_err(|_| Stop::Bound)?;
+    write_nofollow(&partial, bytes)?;
     fs::rename(&partial, &path).map_err(|_| Stop::Bound)?;
+    Ok(())
+}
+
+fn write_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
+    if path
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(Stop::Escape);
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(OPEN_NOFOLLOW)
+        .open(path)
+        .map_err(|error| {
+            if error.raw_os_error() == Some(ELOOP) {
+                Stop::Escape
+            } else {
+                Stop::Bound
+            }
+        })?;
+    file.write_all(bytes).map_err(|_| Stop::Bound)?;
     Ok(())
 }
 

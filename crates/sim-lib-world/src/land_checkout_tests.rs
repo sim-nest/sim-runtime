@@ -92,12 +92,31 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     std::os::unix::fs::symlink(&repo, &linked).unwrap();
     let through = land(&linked);
     assert_eq!(text(&through, "reason"), "symlink-escape");
+    let outside_partial = repo.parent().unwrap().join("outside-partial.txt");
+    fs::write(&outside_partial, b"partial-target\n").unwrap();
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    std::os::unix::fs::symlink(&outside_partial, repo.join("src/.land-partial")).unwrap();
+    let partial_link = land(&repo);
+    assert_eq!(text(&partial_link, "reason"), "symlink-escape");
+    assert_eq!(number(&partial_link, "writes"), 0);
+    assert_eq!(fs::read(&outside_partial).unwrap(), b"partial-target\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    std::os::unix::fs::symlink(&outside_partial, repo.join("src/.land-partial")).unwrap();
+    write(&repo, "rollback", b"1\n");
+    let rollback_link = land(&repo);
+    assert_eq!(text(&rollback_link, "reason"), "symlink-escape");
+    assert_eq!(fs::read(&outside_partial).unwrap(), b"partial-target\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::remove_file(repo.join("rollback")).unwrap();
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
     let model = dispatch(&["sim", "land", "foreign"]);
     assert_eq!(tag(&model), "world/land-v1");
     assert_eq!(number(&model, "effects"), 0);
     assert_eq!(number(&model, "subprocesses"), 0);
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_file(&outside);
+    let _ = fs::remove_file(&outside_partial);
     let _ = fs::remove_file(&linked);
 }
 
