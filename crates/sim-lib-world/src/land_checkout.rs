@@ -9,11 +9,13 @@
 //! writes that postimage into the worktree and does not create a git commit.
 //! A second call writes nothing. An interrupt removes a partial file and
 //! leaves the worktree bytes. Rollback writes a partial file and restores
-//! the original bytes. A symlink is not followed.
+//! the original bytes. A symlink is not followed, including a symlink root
+//! written with a trailing slash. A hard-linked partial file is not truncated.
 
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -56,6 +58,7 @@ enum Stop {
     Interrupted,
     RolledBack,
     Escape,
+    Alias,
     Leak,
     Bound,
 }
@@ -110,6 +113,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         Stop::Interrupted => gap(&seen.head, "interrupted", &seen.head, writes),
         Stop::RolledBack => gap(&seen.head, "rolled-back", &seen.head, writes),
         Stop::Escape => gap(&seen.head, "symlink-escape", &seen.head, writes),
+        Stop::Alias => gap(&seen.head, "hardlink-escape", &seen.head, writes),
         Stop::Leak => gap(&seen.head, "private-leakage", &seen.head, writes),
         Stop::Bound => gap(&seen.head, "bound", &seen.head, writes),
     }
@@ -170,9 +174,9 @@ fn write_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
         return Err(Stop::Escape);
     }
     let mut file = fs::OpenOptions::new()
+        .read(true)
         .write(true)
         .create(true)
-        .truncate(true)
         .custom_flags(OPEN_NOFOLLOW)
         .open(path)
         .map_err(|error| {
@@ -182,8 +186,34 @@ fn write_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Stop> {
                 Stop::Bound
             }
         })?;
-    file.write_all(bytes).map_err(|_| Stop::Bound)?;
+    let meta = file.metadata().map_err(|_| Stop::Bound)?;
+    if meta.file_type().is_symlink() {
+        return Err(Stop::Escape);
+    }
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(Stop::Alias);
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|_| Stop::Bound)?;
+    let mut prior = Vec::new();
+    file.read_to_end(&mut prior).map_err(|_| Stop::Bound)?;
+    file.set_len(0).map_err(|_| Stop::Bound)?;
+    if file.write_all(bytes).is_err() {
+        restore(&mut file, &prior);
+        return Err(Stop::Bound);
+    }
+    let again = file.metadata().map_err(|_| Stop::Bound)?;
+    if again.nlink() != 1 {
+        restore(&mut file, &prior);
+        return Err(Stop::Alias);
+    }
     Ok(())
+}
+
+fn restore(file: &mut fs::File, prior: &[u8]) {
+    if file.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = file.set_len(0);
+        let _ = file.write_all(prior);
+    }
 }
 
 fn clear_partial(root: &Path) {
@@ -201,11 +231,35 @@ fn unchanged(root: &Path, rel: &str, before: &Option<Vec<u8>>) -> bool {
 }
 
 fn real_dir(root: &Path) -> Result<PathBuf, Stop> {
-    let meta = fs::symlink_metadata(root).map_err(|_| Stop::Bound)?;
-    if !meta.file_type().is_dir() {
+    let probe = directory_probe(root);
+    if probe.as_os_str().is_empty() {
+        return Err(Stop::Bound);
+    }
+    let meta = fs::symlink_metadata(&probe).map_err(|_| Stop::Bound)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(Stop::Escape);
     }
-    root.canonicalize().map_err(|_| Stop::Bound)
+    probe.canonicalize().map_err(|_| Stop::Bound)
+}
+
+/// Removes a trailing slash and a trailing `/.` before `lstat`.
+///
+/// Linux follows a symlink when the caller wrote `root/`. The probe keeps
+/// every earlier component, including `..`, and does not follow the final name.
+fn directory_probe(root: &Path) -> PathBuf {
+    let mut bytes = root.as_os_str().as_bytes().to_vec();
+    loop {
+        if bytes.last() == Some(&b'/') {
+            bytes.pop();
+            continue;
+        }
+        if bytes.ends_with(b"/.") {
+            bytes.truncate(bytes.len() - 2);
+            continue;
+        }
+        break;
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
 }
 
 fn real_git(root: &Path) -> Result<(), Stop> {
