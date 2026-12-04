@@ -13,8 +13,9 @@
 //! descriptor stays open, so that inode identity cannot be reused. The store
 //! reads that descriptor again immediately before it writes. Another
 //! descriptor this process holds for that inode blocks the write. A missing
-//! listing of this process's descriptors, or an unreadable flag word, also
-//! stops the write. An inode
+//! listing, an unreadable directory entry, or an unreadable flag word also
+//! stops the write. A descriptor that disappears before its identity is read
+//! cannot write, so that descriptor is skipped. An inode
 //! that already has a directory link is not published. A hard link discovered
 //! before or after the write is restored and reported as an alias. A failed
 //! or partial publication restores the prior bytes and reads them back before
@@ -602,9 +603,12 @@ fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
     let own = file.as_raw_fd();
     let pinned = pin.as_raw_fd();
     let entries = fs::read_dir(holder_dir()).map_err(|_| Stop::Bound)?;
-    let numbers = entries
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
-        .collect::<Vec<_>>();
+    let mut numbers = Vec::new();
+    for entry in entries {
+        let name = entry.map_err(|_| Stop::Bound)?.file_name();
+        let text = name.to_str().ok_or(Stop::Bound)?;
+        numbers.push(text.parse::<i32>().map_err(|_| Stop::Bound)?);
+    }
     for number in numbers {
         if number == own || number == pinned {
             continue;
