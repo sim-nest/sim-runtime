@@ -372,11 +372,11 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
     let repo = repo("twolink");
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     let src = super::fd::open_src(&repo).expect("src");
+    write(&repo, "src/.land-restore", b"keep-restore\n");
+    write(&repo, "src/.land-drop", b"keep-drop\n");
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::fd::pin(&src, &held, ".land-publish").expect("publish");
     super::fd::pin(&src, &held, ".extra").expect("extra");
-    write(&repo, "src/.land-restore", b"keep-restore\n");
-    write(&repo, "src/.land-drop", b"keep-drop\n");
     let restored = super::fd::install(&src, &held, b"A\nb\nc\n");
     assert!(matches!(restored, Err(super::Stop::Bound)));
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
