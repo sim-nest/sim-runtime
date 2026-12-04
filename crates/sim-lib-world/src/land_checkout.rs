@@ -16,10 +16,13 @@
 //! shares that inode. An existing partial is classified and left in place.
 //! Publication copies the held unnamed inode through a descriptor for the
 //! pinned target. An inode that already has a link is not published. A hard
-//! link that appears after observation stays a hard-link escape. A private
-//! edit before the store is left in place. A failed publication restores the
-//! prior bytes. A private replacement stays. A read beneath the worktree
-//! rejects a symlink at every component.
+//! link that appears after observation stays a hard-link escape, including
+//! when the target already holds the postimage. A private edit before the
+//! store is left in place. A descriptor this process still holds for that
+//! inode blocks the store. A failed publication restores the prior bytes. A
+//! stat failure after the write returns that restore result. A private
+//! replacement stays. A read beneath the worktree rejects a symlink at every
+//! component.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -93,6 +96,19 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     let root = &seen.root;
+    fd::fire(root, fd::Interval::BeforeApply);
+    if let Some(pin) = seen.pin.as_ref() {
+        match fd::class_pin(pin) {
+            Ok(fd::PinClass::Aliased) => {
+                if head_of(root).as_deref() != Some(seen.head.as_str()) {
+                    return gap(&seen.head, "bound", &seen.head, 0);
+                }
+                return gap(&seen.head, "hardlink-escape", &seen.head, 0);
+            }
+            Ok(fd::PinClass::Single) => {}
+            Err(_) => return gap(&seen.head, "bound", &seen.head, 0),
+        }
+    }
     if seen.alias {
         if head_of(root).as_deref() != Some(seen.head.as_str()) {
             return gap(&seen.head, "bound", &seen.head, 0);

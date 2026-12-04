@@ -11,17 +11,19 @@
 //! including a private replacement. Publication copies bytes from that
 //! unnamed inode through a descriptor for the observed target. The observed
 //! descriptor stays open, so that inode identity cannot be reused. The store
-//! reads that descriptor again immediately before it writes. An inode that
-//! already has a directory link is not published. A hard link discovered
+//! reads that descriptor again immediately before it writes. Another
+//! descriptor this process holds for that inode blocks the write. An inode
+//! that already has a directory link is not published. A hard link discovered
 //! before or after the write is restored and reported as an alias. A failed
 //! or partial publication restores the prior bytes and reads them back before
-//! it returns. Reads beneath the worktree reject a symlink at every component.
+//! it returns. A stat failure after the write returns that restore result.
+//! Reads beneath the worktree reject a symlink at every component.
 
 #[cfg(test)]
 use std::cell::Cell;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::Path;
 
 #[cfg(test)]
@@ -384,9 +386,27 @@ fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Interval {
+    BeforeApply,
     BeforeClass,
     BeforeStore,
+    AfterRead,
     AfterStore,
+}
+
+pub(super) enum PinClass {
+    Single,
+    Aliased,
+}
+
+pub(super) fn class_pin(pin: &File) -> Result<PinClass, Stop> {
+    let stat = fstat(pin).map_err(stop_io)?;
+    if stat.st_nlink == 1 {
+        Ok(PinClass::Single)
+    } else if stat.st_nlink > 1 {
+        Ok(PinClass::Aliased)
+    } else {
+        Err(Stop::Bound)
+    }
 }
 
 #[cfg(test)]
@@ -395,6 +415,7 @@ type Armed = (Interval, fn(&Path));
 #[cfg(test)]
 thread_local! {
     static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
+    static FAIL_AFTER_FSTAT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -405,9 +426,15 @@ pub(super) fn arm_interval(when: Interval, hook: fn(&Path)) {
 #[cfg(test)]
 pub(super) fn clear_interval() {
     INTERVAL.with(|slot| slot.set(None));
+    FAIL_AFTER_FSTAT.with(|slot| slot.set(false));
 }
 
-fn fire(root: &Path, when: Interval) {
+#[cfg(test)]
+pub(super) fn arm_fstat_failure() {
+    FAIL_AFTER_FSTAT.with(|slot| slot.set(true));
+}
+
+pub(super) fn fire(root: &Path, when: Interval) {
     #[cfg(test)]
     INTERVAL.with(|slot| {
         if let Some((active, hook)) = slot.get()
@@ -440,16 +467,22 @@ fn write_observed(
     decide_target(&mut file, &gate, original)?;
     fire(root, Interval::BeforeStore);
     let decision = decide_target(&mut file, &gate, original)?;
+    fire(root, Interval::AfterRead);
+    if other_holder(&file, pin)? {
+        return Err(Stop::Leak);
+    }
     if store_plan(&mut file, plan).is_err() {
         leave_prior(&mut file, &decision)?;
         return Err(Stop::Bound);
     }
     fire(root, Interval::AfterStore);
-    let after = match fstat(&file) {
+    let after = match fstat_after_store(&file) {
         Ok(stat) => stat,
         Err(_) => {
-            leave_prior(&mut file, &decision)?;
-            return Err(Stop::Bound);
+            return match leave_prior(&mut file, &decision) {
+                Ok(()) => Err(Stop::RolledBack),
+                Err(stop) => Err(stop),
+            };
         }
     };
     if after.st_dev != gate.st_dev || after.st_ino != gate.st_ino {
@@ -506,6 +539,53 @@ fn decide_target(
         return Err(Stop::Bound);
     }
     Ok(bytes)
+}
+
+fn fstat_after_store(file: &File) -> Result<rustix::fs::Stat, Errno> {
+    #[cfg(test)]
+    if FAIL_AFTER_FSTAT.with(|slot| slot.replace(false)) {
+        return Err(Errno::IO);
+    }
+    fstat(file)
+}
+
+fn writable(number: i32) -> bool {
+    let Ok(text) = fs::read_to_string(format!("/proc/self/fdinfo/{number}")) else {
+        return false;
+    };
+    let Some(line) = text.lines().find(|line| line.starts_with("flags:")) else {
+        return false;
+    };
+    let Some(flags) = u32::from_str_radix(line.trim_start_matches("flags:").trim(), 8).ok() else {
+        return false;
+    };
+    let access = flags & 0o3;
+    access == 1 || access == 2
+}
+
+fn other_holder(file: &File, pin: &File) -> Result<bool, Stop> {
+    let gate = fstat(file).map_err(stop_io)?;
+    let own = file.as_raw_fd();
+    let pinned = pin.as_raw_fd();
+    let entries = match fs::read_dir("/proc/self/fd") {
+        Ok(entries) => entries,
+        Err(_) => return Ok(false),
+    };
+    let numbers = entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        .collect::<Vec<_>>();
+    for number in numbers {
+        if number == own || number == pinned {
+            continue;
+        }
+        let Ok(stat) = rustix::fs::stat(format!("/proc/self/fd/{number}")) else {
+            continue;
+        };
+        if stat.st_dev == gate.st_dev && stat.st_ino == gate.st_ino && writable(number) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn store_plan(file: &mut File, plan: &[u8]) -> Result<(), Stop> {

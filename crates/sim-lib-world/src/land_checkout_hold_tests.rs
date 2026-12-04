@@ -3,10 +3,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::fs;
+use std::cell::RefCell;
+use std::fs::{self, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 use std::thread;
+
+thread_local! {
+    static HELD_EDIT: RefCell<Option<fs::File>> = const { RefCell::new(None) };
+}
 
 #[test]
 fn a_hard_linked_target_is_escape_before_its_bytes_are_scanned() {
@@ -147,6 +153,9 @@ struct Armed;
 impl Drop for Armed {
     fn drop(&mut self) {
         super::super::fd::clear_interval();
+        HELD_EDIT.with(|slot| {
+            slot.borrow_mut().take();
+        });
     }
 }
 
@@ -168,6 +177,19 @@ fn write_private(root: &Path) {
 
 fn link_side(root: &Path) {
     fs::hard_link(root.join("src/a.txt"), root.join("src/a-link.txt")).unwrap();
+}
+
+fn hold_private(root: &Path) {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join("src/a.txt"))
+        .unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(b"private-material:swap\n").unwrap();
+    HELD_EDIT.with(|slot| {
+        *slot.borrow_mut() = Some(file);
+    });
 }
 
 #[test]
@@ -212,6 +234,54 @@ fn a_link_added_after_the_write_is_restored_and_escape() {
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("src/a-link.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_link_on_an_already_landed_target_is_escape() {
+    let repo = super::repo("already-link");
+    super::write(&repo, "src/a.txt", b"A\nb\nC\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeApply, link_dirt);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"A\nb\nC\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+fn keep_bytes(_: &Path) {}
+
+#[test]
+fn a_post_write_stat_failure_returns_the_restore() {
+    let repo = super::repo("stat-fail");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    super::super::fd::arm_fstat_failure();
+    let _guard = arm(super::super::fd::Interval::AfterStore, keep_bytes);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "rolled-back");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_descriptor_edit_after_the_read_is_not_published() {
+    let repo = super::repo("held-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }
