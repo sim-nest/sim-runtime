@@ -6,35 +6,41 @@
 //! Protected production from the retained world graph through M5 closure.
 //!
 //! The issuer qualification and the product-purpose grant are different
-//! objects. A model-canary or model-domain purpose is refused at the
-//! receiver. The installed export resolves to the admitted provider and
-//! Shape, and changed facts come from that provider's projection of the
-//! stored input. The operation lifecycle closes on that projection.
+//! objects. The grant binds its authority. The component image is a generated
+//! dispatch, and the final artifact is the M5 identity of executing that
+//! dispatch. Changed facts propagate through the retained closure.
 
 use sha2::{Digest, Sha256};
 use sim_incremental_core::projection::FactId;
 use sim_kernel::{ContentId, Datum, Symbol};
 
 use super::{SOURCE_FACT, WorldError, WorldProduct};
-use crate::provider::{PROVIDER_SOURCE, config_symbol};
-use crate::query;
 
-const PRODUCT_PURPOSE: &str = "world/product-use-v1";
-pub(crate) const PREVIOUS_OBSERVATION: &str = "retained-baseline";
-const MODEL_CANARY: &str = "world/model-canary";
-const MODEL_DOMAIN: &str = "world/model-domain-use-v1";
-const INPUT_BUDGET: usize = 65_536;
 const TOOLCHAIN: &str = include_str!("../../../rust-toolchain.toml");
+
+pub(crate) const PRODUCT_PURPOSE: &str = "world/product-use-v1";
+pub(crate) const PREVIOUS_OBSERVATION: &str = "retained-baseline";
+pub(crate) const MODEL_CANARY: &str = "world/model-canary";
+pub(crate) const MODEL_DOMAIN: &str = "world/model-domain-use-v1";
+pub(crate) const PURPOSE_AUTHORITY: &str = "issuer/product-purpose";
+pub(crate) const DIAGNOSTIC_AUTHORITY: &str = "issuer/diagnostic";
 
 #[path = "protected_close.rs"]
 mod close;
+#[path = "protected_codegen.rs"]
+mod codegen;
+#[path = "protected_grant.rs"]
+mod grant;
 #[path = "protected_issue.rs"]
 mod issue;
 #[path = "protected_project.rs"]
 mod project;
 
+pub(crate) use codegen::component_image;
+pub(crate) use grant::ProductPurposeGrant;
+
 fn provider_source() -> &'static str {
-    PROVIDER_SOURCE
+    crate::provider::PROVIDER_SOURCE
 }
 
 /// Runs one protected production from the loaded world command.
@@ -51,23 +57,56 @@ pub(crate) fn command(
     let request = match Receiver::prepare(defect) {
         Ok(request) => request,
         Err(reason) => {
-            return Ok(refusal(reason, &conclusions, facts, Datum::Nil, false));
+            return Ok(refusal(
+                reason,
+                &conclusions,
+                facts,
+                Datum::Nil,
+                Datum::Nil,
+                false,
+            ));
         }
     };
-    if let Err(reason) = request.admit_purpose() {
-        return Ok(refusal(reason, &conclusions, facts, Datum::Nil, false));
+    if request.purpose.is_empty() {
+        return Ok(refusal(
+            "missing-purpose",
+            &conclusions,
+            facts,
+            Datum::Nil,
+            Datum::Nil,
+            false,
+        ));
+    }
+    let purpose = ProductPurposeGrant::issue(&request)?;
+    let grant_id = Datum::String(hex(&purpose.id.bytes));
+    if let Err(WorldError::Qualification(reason)) = purpose.authorize() {
+        return Ok(refusal(
+            &reason,
+            &conclusions,
+            facts,
+            Datum::Nil,
+            grant_id,
+            false,
+        ));
     }
     let image = match component_image(input) {
         Ok(image) => image,
         Err(WorldError::Qualification(reason))
             if reason == "missing-input" || reason == "input budget exceeded" =>
         {
-            return Ok(refusal(&reason, &conclusions, facts, Datum::Nil, false));
+            return Ok(refusal(
+                &reason,
+                &conclusions,
+                facts,
+                Datum::Nil,
+                grant_id,
+                false,
+            ));
         }
         Err(error) => return Err(error),
     };
     let issued = issue::qualify(&image)?;
-    let purpose = ProductPurposeGrant::issue(&request)?;
+    let component = Datum::String(hex(&issued.artifact.bytes));
     let installed = match issue::install(&issued, &purpose, &request) {
         Ok(installed) => installed,
         Err(WorldError::Qualification(reason)) => {
@@ -75,7 +114,8 @@ pub(crate) fn command(
                 &reason,
                 &conclusions,
                 facts,
-                Datum::String(hex(&issued.artifact.bytes)),
+                component,
+                grant_id,
                 false,
             ));
         }
@@ -87,7 +127,8 @@ pub(crate) fn command(
             reason,
             &conclusions,
             facts,
-            Datum::String(hex(&issued.artifact.bytes)),
+            component,
+            grant_id,
             false,
         ));
     }
@@ -97,7 +138,8 @@ pub(crate) fn command(
             "confinement-absent",
             &conclusions,
             facts,
-            Datum::String(hex(&issued.artifact.bytes)),
+            component,
+            grant_id,
             false,
         ));
     }
@@ -112,7 +154,8 @@ pub(crate) fn command(
         facts,
         conclusions,
         source: issued.source,
-        artifact: issued.artifact,
+        component: issued.artifact,
+        artifact: closed.artifact.clone(),
         issuer: issued.qualification,
         purpose,
         credential: installed.credential,
@@ -121,52 +164,9 @@ pub(crate) fn command(
     }))
 }
 
-/// Generates the component image from the provider source and the input bytes.
-///
-/// # Errors
-/// Returns an error when the input is empty, over the budget, or the provider
-/// source no longer contains the config constructor and Shape token.
-pub(crate) fn component_image(input: &str) -> Result<Vec<u8>, WorldError> {
-    if input.is_empty() {
-        return Err(WorldError::Qualification("missing-input".to_owned()));
-    }
-    if input.len() > INPUT_BUDGET {
-        return Err(WorldError::Qualification(
-            "input budget exceeded".to_owned(),
-        ));
-    }
-    if !PROVIDER_SOURCE.contains("fn config(") || !PROVIDER_SOURCE.contains("\"config-v1\"") {
-        return Err(WorldError::Qualification(
-            "provider source cannot generate a component".to_owned(),
-        ));
-    }
-    let mut image = Vec::new();
-    image.extend_from_slice(b"sim-protected-component-v1\n");
-    write_section(&mut image, "source", PROVIDER_SOURCE.as_bytes());
-    write_section(&mut image, "input", input.as_bytes());
-    let export = format!("project {}\n", config_symbol().as_qualified_str());
-    write_section(&mut image, "export", export.as_bytes());
-    Ok(image)
-}
-
-struct ProductPurposeGrant {
-    id: ContentId,
-    purpose: String,
-}
-
-impl ProductPurposeGrant {
-    fn issue(request: &Receiver) -> Result<Self, WorldError> {
-        let purpose = request.purpose.clone();
-        let id = identify(Datum::Node {
-            tag: Symbol::qualified("world", "product-purpose-v1"),
-            fields: vec![(Symbol::new("purpose"), Datum::String(purpose.clone()))],
-        })?;
-        Ok(Self { id, purpose })
-    }
-}
-
 struct Receiver {
     purpose: String,
+    authority: String,
     purpose_revoked: bool,
     purpose_expires: u64,
     credential_revoked: bool,
@@ -180,6 +180,7 @@ impl Receiver {
     fn prepare(defect: &str) -> Result<Self, &'static str> {
         let mut receiver = Self {
             purpose: PRODUCT_PURPOSE.to_owned(),
+            authority: PURPOSE_AUTHORITY.to_owned(),
             purpose_revoked: false,
             purpose_expires: 100,
             credential_revoked: false,
@@ -192,8 +193,15 @@ impl Receiver {
             "" => {}
             "missing-purpose" => receiver.purpose.clear(),
             "wrong-purpose" => receiver.purpose = "world/other".to_owned(),
-            "diagnostic-canary" => receiver.purpose = MODEL_CANARY.to_owned(),
-            "diagnostic-domain" => receiver.purpose = MODEL_DOMAIN.to_owned(),
+            "wrong-authority" => receiver.authority = "issuer/private-component".to_owned(),
+            "diagnostic-canary" => {
+                receiver.purpose = MODEL_CANARY.to_owned();
+                receiver.authority = DIAGNOSTIC_AUTHORITY.to_owned();
+            }
+            "diagnostic-domain" => {
+                receiver.purpose = MODEL_DOMAIN.to_owned();
+                receiver.authority = DIAGNOSTIC_AUTHORITY.to_owned();
+            }
             "revoked-purpose" => receiver.purpose_revoked = true,
             "expired-purpose" => receiver.now = 100,
             "missing-credential" => receiver.presented_kind = Presented::Missing,
@@ -220,25 +228,6 @@ impl Receiver {
             Presented::Wrong => Ok(Some(artifact.clone())),
         }
     }
-
-    fn admit_purpose(&self) -> Result<(), &'static str> {
-        if self.purpose.is_empty() {
-            return Err("missing-purpose");
-        }
-        if self.purpose == MODEL_CANARY || self.purpose == MODEL_DOMAIN {
-            return Err("diagnostic-purpose");
-        }
-        if self.purpose != PRODUCT_PURPOSE {
-            return Err("wrong-purpose");
-        }
-        if self.purpose_revoked {
-            return Err("revoked-purpose");
-        }
-        if self.now >= self.purpose_expires {
-            return Err("expired-purpose");
-        }
-        Ok(())
-    }
 }
 
 enum Presented {
@@ -251,6 +240,7 @@ struct ProductionFace {
     facts: usize,
     conclusions: Vec<String>,
     source: ContentId,
+    component: ContentId,
     artifact: ContentId,
     issuer: ContentId,
     purpose: ProductPurposeGrant,
@@ -264,6 +254,7 @@ fn production(face: ProductionFace) -> Datum {
         facts,
         conclusions,
         source,
+        component,
         artifact,
         issuer,
         purpose,
@@ -291,12 +282,12 @@ fn production(face: ProductionFace) -> Datum {
                 Datum::String("performer/protected-producer".to_owned()),
             ),
             ("closure", Datum::String(closed.class.to_owned())),
+            ("component", Datum::String(hex(&component.bytes))),
             ("conclusions", strings(&conclusions)),
             ("confinement", Datum::String("not-required".to_owned())),
             ("credential", Datum::String(hex(&credential.bytes))),
             ("digest", Datum::String(hex(&compared.digest.bytes))),
-            ("witness", Datum::String(hex(&compared.digest.bytes))),
-            ("effects", query::count_datum(0)),
+            ("effects", query_count(0)),
             ("explanations", strings(&compared.explanations)),
             ("graph-conclusions", count(conclusions.len())),
             ("graph-facts", count(facts)),
@@ -315,12 +306,16 @@ fn production(face: ProductionFace) -> Datum {
             ("projected", Datum::Bool(true)),
             ("purpose", Datum::String(purpose.purpose)),
             ("purpose-grant", Datum::String(hex(&purpose.id.bytes))),
-            ("shape", Datum::String(config_symbol().as_qualified_str())),
+            (
+                "shape",
+                Datum::String(crate::provider::config_symbol().as_qualified_str()),
+            ),
             ("source", Datum::String(hex(&source.bytes))),
             (
                 "toolchain",
                 Datum::String(hex(Sha256::digest(TOOLCHAIN.as_bytes()).as_slice())),
             ),
+            ("witness", Datum::String(hex(&compared.digest.bytes))),
         ],
     )
 }
@@ -330,6 +325,7 @@ fn refusal(
     conclusions: &[String],
     facts: usize,
     artifact: Datum,
+    purpose_grant: Datum,
     projected: bool,
 ) -> Datum {
     node(
@@ -340,6 +336,7 @@ fn refusal(
             ("graph-conclusions", count(conclusions.len())),
             ("graph-facts", count(facts)),
             ("projected", Datum::Bool(projected)),
+            ("purpose-grant", purpose_grant),
             ("reason", Datum::String(reason.to_owned())),
         ],
     )
@@ -361,15 +358,6 @@ fn retained_graph(product: &WorldProduct) -> Result<(usize, Vec<String>), WorldE
     Ok((facts, conclusions))
 }
 
-fn write_section(image: &mut Vec<u8>, name: &str, body: &[u8]) {
-    image.extend_from_slice(name.as_bytes());
-    image.push(b'\n');
-    image.extend_from_slice(body.len().to_string().as_bytes());
-    image.push(b'\n');
-    image.extend_from_slice(body);
-    image.push(b'\n');
-}
-
 fn node(name: &str, fields: Vec<(&str, Datum)>) -> Datum {
     Datum::Node {
         tag: Symbol::qualified("world", name),
@@ -385,11 +373,15 @@ fn strings(values: &[String]) -> Datum {
 }
 
 fn count(value: usize) -> Datum {
-    query::count_datum(u64::try_from(value).unwrap_or(u64::MAX))
+    query_count(u64::try_from(value).unwrap_or(u64::MAX))
 }
 
 fn count_u64(value: u64) -> Datum {
-    query::count_datum(value)
+    query_count(value)
+}
+
+fn query_count(value: u64) -> Datum {
+    crate::query::count_datum(value)
 }
 
 fn identify(value: Datum) -> Result<ContentId, WorldError> {

@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use sha2::{Digest, Sha256};
+use sim_incremental_core::projection::FactId;
 use sim_kernel::Datum;
 
 use crate::command::WorldCommandLib;
@@ -101,12 +102,58 @@ fn the_loaded_production_uses_the_projector_and_closes() {
     assert_ne!(text(&record, "digest"), hex(&bare.result.digest.0.bytes));
     assert_eq!(text(&record, "kind"), compared.kind);
     assert!(flag(&record, "changed"));
+    let changed_facts = list(&record, "changed-facts");
     assert_eq!(
-        list(&record, "changed-facts")
+        changed_facts.iter().cloned().collect::<BTreeSet<_>>(),
+        compared
+            .changed_facts
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+    );
+    let changed_ids = changed_facts
+        .iter()
+        .map(|fact| FactId::new(fact.clone()).expect("fact"))
+        .collect::<Vec<_>>();
+    let affected = product
+        .state
+        .closure
+        .affected(changed_ids.iter().cloned())
+        .into_iter()
+        .map(|conclusion| conclusion.as_str().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        list(&record, "affected")
             .into_iter()
             .collect::<BTreeSet<_>>(),
-        compared.changed_facts.into_iter().collect::<BTreeSet<_>>()
+        affected
     );
+    assert!(!affected.is_empty());
+    assert!(affected.len() < number(&record, "graph-conclusions") as usize);
+    let mut expected_explanations = BTreeSet::new();
+    for conclusion in product.state.closure.affected(changed_ids.iter().cloned()) {
+        for fact in &changed_ids {
+            if let Ok(explanation) = product.state.closure.explain(&conclusion, fact) {
+                expected_explanations.insert(format!(
+                    "{} {}",
+                    explanation.conclusion.as_str(),
+                    explanation.fact.as_str()
+                ));
+            }
+        }
+    }
+    let explanations = list(&record, "explanations");
+    assert_eq!(
+        explanations.iter().cloned().collect::<BTreeSet<_>>(),
+        expected_explanations
+    );
+    for explanation in &explanations {
+        let fact = explanation
+            .rsplit_once(' ')
+            .map(|(_, fact)| fact)
+            .expect("explanation");
+        assert!(changed_facts.iter().any(|changed| changed == fact));
+    }
     assert!(list(&record, "conclusions").contains(&SOURCE_CONCLUSION.to_owned()));
     assert!(number(&record, "graph-facts") > 0);
     assert_eq!(number(&record, "effects"), 0);
@@ -123,16 +170,50 @@ fn the_loaded_production_uses_the_projector_and_closes() {
     );
     assert!(
         image
-            .windows(PROVIDER_MARK.len())
-            .any(|window| window == PROVIDER_MARK)
+            .windows(GENERATED_MARK.len())
+            .any(|window| window == GENERATED_MARK)
     );
-    let artifact = super::identify(Datum::Bytes(image.clone())).expect("artifact");
+    assert!(
+        !image
+            .windows(SOURCE_MARK.len())
+            .any(|window| window == SOURCE_MARK)
+    );
+    let (executed_shape, executed_input) =
+        super::codegen::execute(&qualified_generated(&image)).expect("execute");
+    assert_eq!(executed_shape, "world/config-v1");
+    assert_eq!(executed_input, input);
+    let component = super::identify(Datum::Bytes(image.clone())).expect("component");
     let qualified = super::issue::qualify(&image).expect("qualify");
     let credential = super::issue::installation_id(&qualified, 100, false).expect("installation");
-    assert_eq!(text(&record, "artifact"), hex(&artifact.bytes));
+    let m5 = super::project::m5_artifact(&component, &compared.digest).expect("m5");
+    assert_eq!(text(&record, "component"), hex(&component.bytes));
+    assert_eq!(text(&record, "artifact"), hex(&m5.bytes));
+    assert_ne!(text(&record, "artifact"), text(&record, "component"));
     assert_eq!(text(&record, "issuer"), hex(&qualified.qualification.bytes));
     assert_eq!(text(&record, "credential"), hex(&credential.bytes));
     assert_ne!(text(&record, "credential"), text(&record, "artifact"));
+    assert_ne!(text(&record, "artifact"), text(&record, "digest"));
+    let purpose_only = super::identify(super::node(
+        "product-purpose-v1",
+        vec![("purpose", Datum::String(super::PRODUCT_PURPOSE.to_owned()))],
+    ))
+    .expect("purpose-only");
+    let bound = super::identify(super::node(
+        "product-purpose-v1",
+        vec![
+            (
+                "authority",
+                Datum::String(super::PURPOSE_AUTHORITY.to_owned()),
+            ),
+            ("expires", Datum::String("100".to_owned())),
+            ("now", Datum::String("1".to_owned())),
+            ("purpose", Datum::String(super::PRODUCT_PURPOSE.to_owned())),
+            ("revoked", Datum::Bool(false)),
+        ],
+    ))
+    .expect("bound");
+    assert_eq!(text(&record, "purpose-grant"), hex(&bound.bytes));
+    assert_ne!(text(&record, "purpose-grant"), hex(&purpose_only.bytes));
     assert!(
         super::project::accepted_projection(
             &product,
@@ -157,6 +238,14 @@ fn the_loaded_production_uses_the_projector_and_closes() {
         )
         .is_none()
     );
+    assert!(
+        super::project::accepted_projection(
+            &product,
+            &Datum::String(text(&record, "component")),
+            &text(&record, "credential"),
+        )
+        .is_none()
+    );
     let source = include_str!("provider.rs");
     let source_id = super::identify(Datum::String(source.to_owned())).expect("source");
     assert_eq!(text(&record, "source"), hex(&source_id.bytes));
@@ -168,7 +257,12 @@ fn the_loaded_production_uses_the_projector_and_closes() {
     assert!(flag(&record, "projected"));
 }
 
-const PROVIDER_MARK: &[u8] = b"fn config(";
+const GENERATED_MARK: &[u8] = b"sim-generated-dispatch-v1";
+const SOURCE_MARK: &[u8] = b"include_str!(\"provider.rs\")";
+
+fn qualified_generated(image: &[u8]) -> Vec<u8> {
+    super::issue::qualify(image).expect("qualify").generated
+}
 
 #[test]
 fn an_unchanged_semantic_input_has_no_changed_facts() {
@@ -186,6 +280,8 @@ fn an_unchanged_semantic_input_has_no_changed_facts() {
         .expect("bare");
     assert!(!flag(&record, "changed"));
     assert!(list(&record, "changed-facts").is_empty());
+    assert!(list(&record, "affected").is_empty());
+    assert!(list(&record, "explanations").is_empty());
     assert_eq!(text(&record, "digest"), hex(&compared.digest.bytes));
     assert_eq!(text(&record, "digest"), text(&record, "baseline-digest"));
     assert_ne!(text(&record, "digest"), hex(&bare.result.digest.0.bytes));
@@ -204,6 +300,22 @@ fn a_substring_export_does_not_resolve() {
     tampered[at..at + b"inspect".len()].copy_from_slice(b"inspect");
     assert!(super::issue::qualify(&tampered).is_err());
     assert!(super::issue::qualify(&image).is_ok());
+    let source = include_str!("provider.rs").as_bytes();
+    let mut pasted = Vec::new();
+    pasted.extend_from_slice(b"sim-protected-component-v1\n");
+    write_section(&mut pasted, "generated", source);
+    write_section(&mut pasted, "input", b"alpha-production");
+    write_section(&mut pasted, "export", b"project world/config-v1\n");
+    assert!(super::issue::qualify(&pasted).is_err());
+}
+
+fn write_section(image: &mut Vec<u8>, name: &str, body: &[u8]) {
+    image.extend_from_slice(name.as_bytes());
+    image.push(b'\n');
+    image.extend_from_slice(body.len().to_string().as_bytes());
+    image.push(b'\n');
+    image.extend_from_slice(body);
+    image.push(b'\n');
 }
 
 #[test]
@@ -223,6 +335,7 @@ fn the_receiver_refuses_purpose_and_credential_defects() {
         ("", "missing-input"),
         ("beta", "missing-purpose"),
         ("beta", "wrong-purpose"),
+        ("beta", "wrong-authority"),
         ("beta", "diagnostic-canary"),
         ("beta", "diagnostic-domain"),
         ("beta", "revoked-purpose"),
@@ -258,6 +371,7 @@ fn the_receiver_refuses_purpose_and_credential_defects() {
             defect,
             "missing-purpose"
                 | "wrong-purpose"
+                | "wrong-authority"
                 | "diagnostic-canary"
                 | "diagnostic-domain"
                 | "revoked-purpose"
@@ -266,6 +380,21 @@ fn the_receiver_refuses_purpose_and_credential_defects() {
                 | "missing-input"
         ) {
             assert!(matches!(field(&record, "artifact"), Datum::Nil), "{defect}");
+        }
+        if defect == "missing-purpose" || defect == "unknown-defect" {
+            assert!(
+                matches!(field(&record, "purpose-grant"), Datum::Nil),
+                "{defect}"
+            );
+        } else {
+            let grant = text(&record, "purpose-grant");
+            assert!(!grant.is_empty(), "{defect}");
+            let purpose_only = super::identify(super::node(
+                "product-purpose-v1",
+                vec![("purpose", Datum::String(super::PRODUCT_PURPOSE.to_owned()))],
+            ))
+            .expect("purpose-only");
+            assert_ne!(grant, hex(&purpose_only.bytes), "{defect}");
         }
     }
 }

@@ -13,7 +13,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sim_kernel::{CapabilityName, Datum};
+use sim_kernel::{CapabilityName, ContentId, Datum};
 use sim_lib_journal::MemoryBackend;
 use sim_lib_operation_gate::{
     FencedDispatch, LeaseWindow, LifecyclePerformer, LifecyclePerformerResponse, OperationError,
@@ -50,6 +50,7 @@ pub(crate) struct Closed {
     pub(crate) class: &'static str,
     pub(crate) calls: u64,
     pub(crate) passes: u64,
+    pub(crate) artifact: ContentId,
     pub(crate) compared: super::project::Compared,
 }
 
@@ -125,10 +126,12 @@ pub(crate) fn close_m5(
         .ok_or_else(|| {
             WorldError::Qualification("installed provider did not project".to_owned())
         })?;
+    let artifact = super::project::m5_artifact(&qualified.artifact, &compared.digest)?;
     Ok(Closed {
         class,
         calls: u64::try_from(session.calls.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
         passes: u64::try_from(session.passes.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
+        artifact,
         compared,
     })
 }

@@ -5,16 +5,16 @@
 
 //! Private issuance and the installation store for one component image.
 //!
-//! Installation stores the image only after the issuer qualification and the
-//! product-purpose grant both check. The installation credential is the
-//! content identity of that store record. It is not the artifact identity.
+//! Installation stores the image only after issuer qualification and the
+//! product-purpose grant authorize it. The installation credential is the
+//! content identity of that store record. It is not the component identity.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use sim_kernel::{ContentId, Datum};
 
-use super::{PRODUCT_PURPOSE, ProductPurposeGrant, Receiver, WorldError};
+use super::{ProductPurposeGrant, Receiver, WorldError};
 
 const AUTHORITY: &str = "issuer/private-component";
 
@@ -29,6 +29,7 @@ struct Record {
 #[derive(Clone)]
 pub(crate) struct Qualified {
     pub(crate) image: Vec<u8>,
+    pub(crate) generated: Vec<u8>,
     pub(crate) input: String,
     pub(crate) export_shape: String,
     pub(crate) qualification: ContentId,
@@ -42,23 +43,32 @@ pub(crate) struct Installed {
 
 /// Qualifies one generated image.
 ///
+/// The generated section must be the dispatch the generator emits for this
+/// source and input. A packaged copy of the provider source does not qualify.
+///
 /// # Errors
-/// Returns an error when the image sections are not the provider source, the
-/// caller input, and the config export.
+/// Returns an error when the image sections are not that dispatch, the caller
+/// input, and the config export.
 pub(crate) fn qualify(image: &[u8]) -> Result<Qualified, WorldError> {
     let parsed = parse(image)?;
-    if parsed.source != super::provider_source().as_bytes() {
-        return Err(WorldError::Qualification(
-            "issuer refused the provider source".to_owned(),
-        ));
-    }
     let input = std::str::from_utf8(parsed.input)
         .map_err(|_| WorldError::Qualification("issuer refused the input".to_owned()))?;
     if input.is_empty() {
         return Err(WorldError::Qualification("missing-input".to_owned()));
     }
+    let expected = super::codegen::generate(input)?;
+    if parsed.generated != expected.body.as_slice() {
+        return Err(WorldError::Qualification(
+            "issuer refused the generated dispatch".to_owned(),
+        ));
+    }
     let export = std::str::from_utf8(parsed.export)
         .map_err(|_| WorldError::Qualification("issuer refused the export".to_owned()))?;
+    if parsed.export != expected.export.as_bytes() {
+        return Err(WorldError::Qualification(
+            "issuer refused the export".to_owned(),
+        ));
+    }
     let export_shape = super::project::resolve_export(export)?;
     let artifact = super::identify(Datum::Bytes(image.to_vec()))?;
     let source = super::identify(Datum::String(super::provider_source().to_owned()))?;
@@ -67,11 +77,13 @@ pub(crate) fn qualify(image: &[u8]) -> Result<Qualified, WorldError> {
         vec![
             ("artifact", Datum::String(super::hex(&artifact.bytes))),
             ("authority", Datum::String(AUTHORITY.to_owned())),
+            ("dispatch", Datum::String(super::hex(&expected.body))),
             ("source", Datum::String(super::hex(&source.bytes))),
         ],
     ))?;
     Ok(Qualified {
         image: image.to_vec(),
+        generated: expected.body,
         input: input.to_owned(),
         export_shape,
         qualification,
@@ -109,16 +121,14 @@ pub(crate) fn installation_id(
 /// Stores a qualified image when the product-purpose grant authorizes it.
 ///
 /// # Errors
-/// Returns an error when the grant is not the product purpose or the image
-/// no longer qualifies.
+/// Returns an error when the grant authority refuses or the image no longer
+/// qualifies.
 pub(crate) fn install(
     qualified: &Qualified,
     grant: &ProductPurposeGrant,
     request: &Receiver,
 ) -> Result<Installed, WorldError> {
-    if grant.purpose != PRODUCT_PURPOSE {
-        return Err(WorldError::Qualification("wrong-purpose".to_owned()));
-    }
+    grant.authorize()?;
     let again = qualify(&qualified.image)?;
     if again.qualification != qualified.qualification {
         return Err(WorldError::Qualification(
@@ -194,7 +204,7 @@ pub(crate) fn load(credential: &ContentId) -> Result<Qualified, WorldError> {
 }
 
 struct Parsed<'a> {
-    source: &'a [u8],
+    generated: &'a [u8],
     input: &'a [u8],
     export: &'a [u8],
 }
@@ -203,7 +213,7 @@ fn parse(image: &[u8]) -> Result<Parsed<'_>, WorldError> {
     let rest = image
         .strip_prefix(b"sim-protected-component-v1\n")
         .ok_or_else(|| WorldError::Qualification("issuer refused the image".to_owned()))?;
-    let (source, rest) = section(rest, "source")?;
+    let (generated, rest) = section(rest, "generated")?;
     let (input, rest) = section(rest, "input")?;
     let (export, rest) = section(rest, "export")?;
     if !rest.is_empty() {
@@ -212,7 +222,7 @@ fn parse(image: &[u8]) -> Result<Parsed<'_>, WorldError> {
         ));
     }
     Ok(Parsed {
-        source,
+        generated,
         input,
         export,
     })

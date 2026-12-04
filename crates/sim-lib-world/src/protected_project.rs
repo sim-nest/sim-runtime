@@ -5,12 +5,13 @@
 
 //! Dispatch of one installed protected export.
 //!
-//! The export is the exact `project` line for `world/config-v1`. Resolving
-//! it authenticates that Shape, selects the admitted provider whose config
-//! Shape matches, and projects the stored input bound to the export. The
-//! resulting digest is the only receipt that authorizes closure.
+//! The performer executes the generated dispatch, then resolves the export
+//! line for `world/config-v1`. That resolution authenticates the Shape,
+//! selects the admitted provider, and projects the bound input. Changed
+//! facts propagate through the retained closure. The resulting digest is
+//! the only receipt that authorizes closure.
 
-use sim_incremental_core::projection::{ConfigShapeVerifier, ProjectionKindRef};
+use sim_incremental_core::projection::{ConfigShapeVerifier, FactId, ProjectionKindRef};
 use sim_kernel::{ContentId, Datum};
 
 use super::super::{SOURCE_FACT, WorldError, WorldProduct};
@@ -67,43 +68,77 @@ pub(crate) fn project_installed(
     image: &[u8],
 ) -> Result<Compared, WorldError> {
     let qualified = super::issue::qualify(image)?;
-    let shape = qualified.export_shape.clone();
+    let (shape, input) = super::codegen::execute(&qualified.generated)?;
+    if shape != qualified.export_shape {
+        return Err(WorldError::Qualification(
+            "generated dispatch missed the export".to_owned(),
+        ));
+    }
+    if input != qualified.input {
+        return Err(WorldError::Qualification(
+            "generated dispatch missed the input".to_owned(),
+        ));
+    }
     let kind = provider_kind(product, &shape)?;
     let before = project_one(product, &kind, &shape, super::PREVIOUS_OBSERVATION)?;
-    let after = project_one(product, &kind, &shape, &qualified.input)?;
+    let after = project_one(product, &kind, &shape, &input)?;
     let changed = before.result.digest != after.result.digest;
-    let changed_facts = if changed {
+    let changed_ids: Vec<FactId> = if changed {
         after
             .result
             .mediated_access
             .accessed
             .iter()
-            .map(|fact| fact.as_str().to_owned())
+            .cloned()
             .collect()
     } else {
         Vec::new()
     };
-    let affected = after
-        .result
-        .affected
-        .iter()
-        .map(|conclusion| conclusion.as_str().to_owned())
-        .collect();
-    let explanations = after
-        .result
-        .explanations
-        .iter()
-        .map(|explanation| format!("{} {}", explanation.conclusion, explanation.fact))
-        .collect();
+    let affected_ids = product.state.closure.affected(changed_ids.iter().cloned());
+    let mut explanations = Vec::new();
+    for conclusion in &affected_ids {
+        for fact in &changed_ids {
+            if let Ok(explanation) = product.state.closure.explain(conclusion, fact) {
+                explanations.push(format!(
+                    "{} {}",
+                    explanation.conclusion.as_str(),
+                    explanation.fact.as_str()
+                ));
+            }
+        }
+    }
     Ok(Compared {
         kind,
         digest: after.result.digest.0,
         baseline: before.result.digest.0,
         changed,
-        changed_facts,
-        affected,
+        changed_facts: changed_ids
+            .iter()
+            .map(|fact| fact.as_str().to_owned())
+            .collect(),
+        affected: affected_ids
+            .iter()
+            .map(|conclusion| conclusion.as_str().to_owned())
+            .collect(),
         explanations,
     })
+}
+
+/// Identifies the M5 artifact produced by executing one generated component.
+///
+/// # Errors
+/// Returns an error when the artifact datum has no content identity.
+pub(crate) fn m5_artifact(
+    component: &ContentId,
+    digest: &ContentId,
+) -> Result<ContentId, WorldError> {
+    super::identify(super::node(
+        "m5-artifact-v1",
+        vec![
+            ("component", Datum::String(super::hex(&component.bytes))),
+            ("digest", Datum::String(super::hex(&digest.bytes))),
+        ],
+    ))
 }
 
 /// Returns the installed projection when `raw` is that projection's digest.
