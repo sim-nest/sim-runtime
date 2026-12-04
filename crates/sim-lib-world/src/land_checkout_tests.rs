@@ -552,3 +552,6 @@ fn number(value: &Datum, name: &str) -> u64 {
     };
     number.canonical.parse().expect(name)
 }
+
+#[path = "land_checkout_hold_tests.rs"]
+mod hold;

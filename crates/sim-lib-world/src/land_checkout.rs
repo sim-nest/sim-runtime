@@ -12,14 +12,15 @@
 //! bytes in place. A symlink is not followed, including a symlink root
 //! written with a trailing slash or a symlink at `src`. Writes use the opened
 //! source directory. A hard link is classified before its bytes are scanned,
-//! including when those bytes carry a private marker. An existing partial is
-//! classified and left in place. Publication copies the held unnamed inode
-//! through a descriptor for the observed target. An inode that already has a
-//! link is not published. A private replacement stays.
+//! including when those bytes carry a private marker or when another name
+//! shares that inode. An existing partial is classified and left in place.
+//! Publication copies the held unnamed inode through a descriptor for the
+//! pinned target. An inode that already has a link is not published. A failed
+//! publication restores the prior bytes. A private replacement stays. A read
+//! beneath the worktree rejects a symlink at every component.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -36,7 +37,6 @@ mod fd;
 
 const BASE: &[u8] = b"a\nb\nc\n";
 const FOREIGN: &[u8] = b"A\nb\nc\n";
-const REL_FILE: &str = "src/a.txt";
 const DIRT: &str = "dirt.txt";
 const GENERATED: &str = "generated/out.txt";
 const MARKERS: &[&str] = &[
@@ -52,9 +52,10 @@ struct Observed {
     dirt: Option<Vec<u8>>,
     generated: Option<Vec<u8>>,
     current: Vec<u8>,
-    target: fd::Identity,
+    pin: Option<std::fs::File>,
     alias: bool,
     src: fd::Src,
+    tree: fd::Root,
 }
 
 #[derive(Debug)]
@@ -82,6 +83,7 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
     match observe(Path::new(root)) {
         Ok(seen) => apply(&seen, &postimage),
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
+        Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
         Err(_) => gap("", "bound", "", 0),
     }
@@ -89,23 +91,30 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     let root = &seen.root;
-    let outcome = if seen.alias {
-        Stop::Alias
-    } else if marker(root, "interrupt") {
+    if seen.alias {
+        if head_of(root).as_deref() != Some(seen.head.as_str()) {
+            return gap(&seen.head, "bound", &seen.head, 0);
+        }
+        return gap(&seen.head, "hardlink-escape", &seen.head, 0);
+    }
+    let outcome = if marker(root, "interrupt") {
         match clear_partial(&seen.src) {
             Ok(()) => Stop::Interrupted,
             Err(stop) => stop,
         }
     } else if marker(root, "rollback") {
-        rollback(root, &seen.src, &seen.current)
+        rollback(&seen.src, &seen.current)
     } else if seen.current == postimage {
         Stop::Already
     } else if seen.current == BASE {
         Stop::Absent
     } else if seen.current == FOREIGN {
-        match write_postimage(&seen.src, postimage, seen.target, &seen.current) {
-            Ok(()) => Stop::Landed,
-            Err(stop) => stop,
+        match seen.pin.as_ref() {
+            Some(pin) => match write_postimage(&seen.src, postimage, pin, &seen.current) {
+                Ok(()) => Stop::Landed,
+                Err(stop) => stop,
+            },
+            None => Stop::Bound,
         }
     } else {
         Stop::Bound
@@ -113,7 +122,9 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     if head_of(root).as_deref() != Some(seen.head.as_str()) {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
-    if !unchanged(root, DIRT, &seen.dirt) || !unchanged(root, GENERATED, &seen.generated) {
+    if !unchanged(&seen.tree, DIRT, &seen.dirt)
+        || !unchanged(&seen.tree, GENERATED, &seen.generated)
+    {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
     let writes = u64::from(matches!(outcome, Stop::Landed));
@@ -138,25 +149,39 @@ fn observe(root: &Path) -> Result<Observed, Stop> {
     if committed != BASE {
         return Err(Stop::Bound);
     }
-    let (src, skip) = partial_hold(&root)?;
-    if leaked_file(&root, DIRT, skip.as_ref())? || leaked_file(&root, GENERATED, skip.as_ref())? {
+    let tree = fd::open_root(&root)?;
+    let (src, partial) = partial_hold(&root)?;
+    let mut skip = Vec::new();
+    if let Some(id) = partial {
+        skip.push(id);
+    }
+    let (current, pin, target_alias) = match fd::class_target(&src)? {
+        fd::Target::Alias(id) => {
+            skip.push(id);
+            (Vec::new(), None, true)
+        }
+        fd::Target::File { bytes, pin } => {
+            if private_bytes(&bytes) {
+                return Err(Stop::Leak);
+            }
+            (bytes, Some(pin), false)
+        }
+    };
+    let dirt = fd::read_rel(&tree, DIRT, &skip)?;
+    let generated = fd::read_rel(&tree, GENERATED, &skip)?;
+    if private_rel(&dirt) || private_rel(&generated) {
         return Err(Stop::Leak);
     }
-    let (current, target) = fd::read_target(&src)?;
-    if private_bytes(&current) {
-        return Err(Stop::Leak);
-    }
-    let dirt = read_file(&root, DIRT)?;
-    let generated = read_file(&root, GENERATED)?;
     Ok(Observed {
         root,
         head,
-        dirt,
-        generated,
+        dirt: snapshot(dirt),
+        generated: snapshot(generated),
         current,
-        target,
-        alias: skip.is_some(),
+        pin,
+        alias: partial.is_some() || target_alias,
         src,
+        tree,
     })
 }
 
@@ -172,15 +197,19 @@ fn partial_hold(root: &Path) -> Result<(fd::Src, Option<fd::Identity>), Stop> {
     Ok((src, skip))
 }
 
-fn rollback(root: &Path, src: &fd::Src, original: &[u8]) -> Stop {
+fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
     if let Err(stop) = fd::retain_existing(src) {
         return stop;
     }
     if fd::hold_closed(src, original).is_err() {
         return Stop::Bound;
     }
-    match read_file(root, REL_FILE) {
-        Ok(Some(bytes)) if bytes == original => Stop::RolledBack,
+    match fd::read_name(src, "a.txt") {
+        Ok(bytes) if bytes == original => Stop::RolledBack,
+        Ok(bytes) if private_bytes(&bytes) => Stop::Leak,
+        Err(Stop::Escape) => Stop::Escape,
+        Err(Stop::Alias) => Stop::Alias,
+        Err(Stop::Leak) => Stop::Leak,
         _ => Stop::Bound,
     }
 }
@@ -188,22 +217,36 @@ fn rollback(root: &Path, src: &fd::Src, original: &[u8]) -> Stop {
 fn write_postimage(
     src: &fd::Src,
     bytes: &[u8],
-    target: fd::Identity,
+    pin: &std::fs::File,
     original: &[u8],
 ) -> Result<(), Stop> {
     let written = fd::write_partial(src, bytes)?;
-    fd::publish(src, &written, &target, original)
+    fd::publish(src, &written, pin, original)
 }
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
     fd::retain_existing(src)
 }
 
-fn unchanged(root: &Path, rel: &str, before: &Option<Vec<u8>>) -> bool {
-    match (before, read_file(root, rel)) {
-        (None, Ok(None)) => true,
-        (Some(left), Ok(Some(right))) => left == &right,
+fn unchanged(tree: &fd::Root, rel: &str, before: &Option<Vec<u8>>) -> bool {
+    match (before, fd::read_rel(tree, rel, &[])) {
+        (None, Ok(fd::Rel::Missing)) => true,
+        (Some(left), Ok(fd::Rel::Bytes(right))) => left == &right,
         _ => false,
+    }
+}
+
+fn private_rel(rel: &fd::Rel) -> bool {
+    match rel {
+        fd::Rel::Bytes(bytes) => private_bytes(bytes),
+        fd::Rel::Missing | fd::Rel::Skipped => false,
+    }
+}
+
+fn snapshot(rel: fd::Rel) -> Option<Vec<u8>> {
+    match rel {
+        fd::Rel::Bytes(bytes) => Some(bytes),
+        fd::Rel::Missing | fd::Rel::Skipped => None,
     }
 }
 
@@ -278,37 +321,6 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     }
 }
 
-fn read_file(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, Stop> {
-    let Some(path) = located(root, rel)? else {
-        return Ok(None);
-    };
-    fd::read_nofollow(&path)
-}
-
-fn leaked_file(root: &Path, rel: &str, skip: Option<&fd::Identity>) -> Result<bool, Stop> {
-    let Some(path) = located(root, rel)? else {
-        return Ok(false);
-    };
-    if let Some(id) = skip
-        && same_file(&path, id)?
-    {
-        return Ok(false);
-    }
-    match read_file(root, rel)? {
-        Some(bytes) => Ok(private_bytes(&bytes)),
-        None => Ok(false),
-    }
-}
-
-fn same_file(path: &Path, id: &fd::Identity) -> Result<bool, Stop> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(Stop::Escape),
-        Ok(meta) if meta.is_file() => Ok(meta.dev() == id.dev && meta.ino() == id.ino),
-        Ok(_) => Err(Stop::Bound),
-        Err(_) => Ok(false),
-    }
-}
-
 fn private_bytes(bytes: &[u8]) -> bool {
     MARKERS
         .iter()
@@ -317,35 +329,6 @@ fn private_bytes(bytes: &[u8]) -> bool {
 
 fn contains_bytes(bytes: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle)
-}
-
-fn located(root: &Path, rel: &str) -> Result<Option<PathBuf>, Stop> {
-    let parts: Vec<&str> = rel.split('/').collect();
-    if parts
-        .iter()
-        .any(|part| part.is_empty() || *part == "." || *part == "..")
-    {
-        return Err(Stop::Escape);
-    }
-    let mut path = root.to_path_buf();
-    for (index, part) in parts.iter().enumerate() {
-        path.push(part);
-        let last = index + 1 == parts.len();
-        match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(Stop::Escape),
-            Ok(meta) if !last && !meta.is_dir() => return Err(Stop::Bound),
-            Ok(_) => {}
-            Err(_) if last => return Ok(Some(path)),
-            Err(_) => return Ok(None),
-        }
-    }
-    let parent = path.parent().ok_or(Stop::Escape)?;
-    let canon = parent.canonicalize().map_err(|_| Stop::Bound)?;
-    if canon.starts_with(root) {
-        Ok(Some(path))
-    } else {
-        Err(Stop::Escape)
-    }
 }
 
 fn marker(root: &Path, name: &str) -> bool {
