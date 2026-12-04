@@ -11,11 +11,14 @@
 //! leaves the worktree bytes. Rollback writes a partial file and restores
 //! the original bytes. A symlink is not followed, including a symlink root
 //! written with a trailing slash or a symlink at `src`. Writes use the opened
-//! source directory. A hard link is refused before a write open. A partial
-//! that carries private material is not overwritten.
+//! source directory. A hard link is classified before its bytes are scanned,
+//! including when those bytes carry a private marker. Bytes on the opened
+//! partial are checked before truncation. Rename publishes that partial only
+//! when the directory entry still names the written inode.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -35,7 +38,6 @@ const FOREIGN: &[u8] = b"A\nb\nc\n";
 const REL_FILE: &str = "src/a.txt";
 const DIRT: &str = "dirt.txt";
 const GENERATED: &str = "generated/out.txt";
-const PARTIAL: &str = "src/.land-partial";
 const MARKERS: &[&str] = &[
     "bo-private",
     "docs/private",
@@ -49,8 +51,10 @@ struct Observed {
     dirt: Option<Vec<u8>>,
     generated: Option<Vec<u8>>,
     current: Vec<u8>,
+    alias: bool,
 }
 
+#[derive(Debug)]
 enum Stop {
     Landed,
     Already,
@@ -82,7 +86,9 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     let root = &seen.root;
-    let outcome = if marker(root, "interrupt") {
+    let outcome = if seen.alias {
+        Stop::Alias
+    } else if marker(root, "interrupt") {
         match clear_partial(root) {
             Ok(()) => Stop::Interrupted,
             Err(stop) => stop,
@@ -129,10 +135,10 @@ fn observe(root: &Path) -> Result<Observed, Stop> {
     if committed != BASE {
         return Err(Stop::Bound);
     }
-    if leaked_file(&root, REL_FILE)?
-        || leaked_file(&root, DIRT)?
-        || leaked_file(&root, GENERATED)?
-        || leaked_file(&root, PARTIAL)?
+    let skip = partial_hold(&root)?;
+    if leaked_file(&root, REL_FILE, skip.as_ref())?
+        || leaked_file(&root, DIRT, skip.as_ref())?
+        || leaked_file(&root, GENERATED, skip.as_ref())?
     {
         return Err(Stop::Leak);
     }
@@ -145,7 +151,19 @@ fn observe(root: &Path) -> Result<Observed, Stop> {
         dirt,
         generated,
         current,
+        alias: skip.is_some(),
     })
+}
+
+fn partial_hold(root: &Path) -> Result<Option<fd::Identity>, Stop> {
+    let src = fd::open_src(root)?;
+    match fd::class_partial(&src)? {
+        fd::Class::Link => Err(Stop::Escape),
+        fd::Class::Alias(id) => Ok(Some(id)),
+        fd::Class::Absent => Ok(None),
+        fd::Class::File(bytes) if private_bytes(&bytes) => Err(Stop::Leak),
+        fd::Class::File(_) => Ok(None),
+    }
 }
 
 fn rollback(root: &Path, original: &[u8]) -> Stop {
@@ -153,10 +171,11 @@ fn rollback(root: &Path, original: &[u8]) -> Stop {
         Ok(src) => src,
         Err(stop) => return stop,
     };
-    if let Err(stop) = fd::write_partial(&src, original) {
-        return stop;
-    }
-    if let Err(stop) = fd::unlink_partial(&src) {
+    let written = match fd::write_partial(&src, original) {
+        Ok(written) => written,
+        Err(stop) => return stop,
+    };
+    if let Err(stop) = fd::unlink_written(&src, &written) {
         return stop;
     }
     match read_file(root, REL_FILE) {
@@ -167,8 +186,8 @@ fn rollback(root: &Path, original: &[u8]) -> Stop {
 
 fn write_postimage(root: &Path, bytes: &[u8]) -> Result<(), Stop> {
     let src = fd::open_src(root)?;
-    fd::write_partial(&src, bytes)?;
-    fd::rename_partial(&src)
+    let written = fd::write_partial(&src, bytes)?;
+    fd::rename_partial(&src, &written)
 }
 
 fn clear_partial(root: &Path) -> Result<(), Stop> {
@@ -267,14 +286,35 @@ fn read_file(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, Stop> {
     }
 }
 
-fn leaked_file(root: &Path, rel: &str) -> Result<bool, Stop> {
+fn leaked_file(root: &Path, rel: &str, skip: Option<&fd::Identity>) -> Result<bool, Stop> {
+    let Some(path) = located(root, rel)? else {
+        return Ok(false);
+    };
+    if let Some(id) = skip
+        && same_file(&path, id)?
+    {
+        return Ok(false);
+    }
     match read_file(root, rel)? {
-        Some(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => Ok(MARKERS.iter().any(|marker| text.contains(marker))),
-            Err(_) => Ok(false),
-        },
+        Some(bytes) => Ok(private_bytes(&bytes)),
         None => Ok(false),
     }
+}
+
+fn same_file(path: &Path, id: &fd::Identity) -> Result<bool, Stop> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(Stop::Escape),
+        Ok(meta) if meta.is_file() => Ok(meta.dev() == id.dev && meta.ino() == id.ino),
+        Ok(_) => Err(Stop::Bound),
+        Err(_) => Ok(false),
+    }
+}
+
+fn private_bytes(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    MARKERS.iter().any(|marker| text.contains(marker))
 }
 
 fn located(root: &Path, rel: &str) -> Result<Option<PathBuf>, Stop> {

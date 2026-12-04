@@ -53,7 +53,7 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
 #[test]
 fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let repo = repo("guards");
-    let outside = repo.parent().unwrap().join("outside.txt");
+    let outside = repo.with_extension("outside");
     fs::write(&outside, b"outside\n").unwrap();
     fs::remove_file(repo.join("src/a.txt")).unwrap();
     std::os::unix::fs::symlink(&outside, repo.join("src/a.txt")).unwrap();
@@ -89,7 +89,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let linked = repo.parent().unwrap().join("linked-root");
+    let linked = repo.with_extension("linked");
     std::os::unix::fs::symlink(&repo, &linked).unwrap();
     let through = land(&linked);
     assert_eq!(text(&through, "reason"), "symlink-escape");
@@ -103,7 +103,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let outside_partial = repo.parent().unwrap().join("outside-partial.txt");
+    let outside_partial = repo.with_extension("partial");
     fs::write(&outside_partial, b"partial-target\n").unwrap();
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     std::os::unix::fs::symlink(&outside_partial, repo.join("src/.land-partial")).unwrap();
@@ -239,6 +239,92 @@ fn a_readonly_alias_and_a_private_partial_stay_unwritten() {
     assert_eq!(tag(&model), "world/land-v1");
     assert_eq!(number(&model, "effects"), 0);
     assert_eq!(number(&model, "subprocesses"), 0);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_private_hard_link_stays_hardlink_escape_and_another_file_still_leaks() {
+    let repo = repo("private-alias");
+    fs::create_dir_all(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"private-material:token\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    fs::hard_link(
+        repo.join("generated/out.txt"),
+        repo.join("src/.land-partial"),
+    )
+    .unwrap();
+    fs::set_permissions(
+        repo.join("generated/out.txt"),
+        fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    let aliased = land(&repo);
+    assert_eq!(text(&aliased, "reason"), "hardlink-escape");
+    assert_eq!(number(&aliased, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("generated/out.txt")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    write(&repo, "rollback", b"1\n");
+    let rolled = land(&repo);
+    assert_eq!(text(&rolled, "reason"), "hardlink-escape");
+    assert_eq!(number(&rolled, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("generated/out.txt")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::remove_file(repo.join("rollback")).unwrap();
+    fs::set_permissions(
+        repo.join("generated/out.txt"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    write(&repo, "dirt.txt", b"private-material:token\n");
+    fs::hard_link(
+        repo.join("generated/out.txt"),
+        repo.join("src/.land-partial"),
+    )
+    .unwrap();
+    let leaked = land(&repo);
+    assert_eq!(text(&leaked, "reason"), "private-leakage");
+    assert_eq!(number(&leaked, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("dirt.txt")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
+    let repo = repo("inode");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    write(&repo, "src/.land-partial", b"private-material:token\n");
+    let src = super::fd::open_src(&repo).expect("src");
+    let refused = super::fd::write_partial(&src, b"A\nb\nC\n");
+    assert!(matches!(refused, Err(super::Stop::Leak)));
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    let written = super::fd::write_partial(&src, b"A\nb\nC\n").expect("partial");
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    write(&repo, "src/.land-partial", b"replaced-bytes\n");
+    assert!(super::fd::rename_partial(&src, &written).is_err());
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"replaced-bytes\n"
+    );
     let _ = fs::remove_dir_all(&repo);
 }
 
