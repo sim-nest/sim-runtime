@@ -9,10 +9,9 @@
 //! rewrites, renames, and unlinks then use that file descriptor. A hard
 //! link is classified before its bytes are read. Bytes already stored on
 //! the opened partial are checked before truncation. Publication installs
-//! the held bytes. When that inode is not a single regular link at
-//! `a.txt`, the original bytes are renamed over it. An interrupt reads
-//! the current partial again before removing it, and a private
-//! replacement is left in place.
+//! the held bytes. An inode with another link is not renamed onto
+//! `a.txt`. An interrupt reads the moved partial again before removing
+//! it, and a private replacement is left in place.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -29,7 +28,6 @@ use super::Stop;
 
 const PARTIAL: &str = ".land-partial";
 const PUBLISH: &str = ".land-publish";
-const RESTORE: &str = ".land-restore";
 const DROP: &str = ".land-drop";
 const TARGET: &str = "a.txt";
 
@@ -167,7 +165,50 @@ pub(super) fn release_admitted(src: &Src, gate: Option<Gate>) -> Result<(), Stop
     if current.dev != gate.dev || current.ino != gate.ino {
         return Err(Stop::Bound);
     }
-    quarantine(src, current.dev, current.ino)
+    match stage_drop(src)? {
+        Some(seen) => commit_drop(src, seen),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn stage_drop(src: &Src) -> Result<Option<Gate>, Stop> {
+    let Some(gate) = classify_partial(src)? else {
+        return Ok(None);
+    };
+    if name_exists(src, DROP)? {
+        return Err(Stop::Bound);
+    }
+    match renameat(&src.fd, PARTIAL, &src.fd, DROP) {
+        Ok(()) => {}
+        Err(Errno::NOENT) => return Ok(None),
+        Err(err) => return Err(stop_io(err)),
+    }
+    let (bytes, stat) = read_at(src, DROP)?;
+    if super::private_bytes(&bytes) || stat.st_dev != gate.dev || stat.st_ino != gate.ino {
+        put_back(src)?;
+        return Err(Stop::Leak);
+    }
+    if !matches!(classify(&stat), Kind::File) {
+        put_back(src)?;
+        return Err(Stop::Alias);
+    }
+    Ok(Some(Gate {
+        dev: stat.st_dev,
+        ino: stat.st_ino,
+    }))
+}
+
+pub(super) fn commit_drop(src: &Src, gate: Gate) -> Result<(), Stop> {
+    let (bytes, stat) = read_at(src, DROP)?;
+    if super::private_bytes(&bytes) || stat.st_dev != gate.dev || stat.st_ino != gate.ino {
+        put_back(src)?;
+        return Err(Stop::Leak);
+    }
+    if !matches!(classify(&stat), Kind::File) {
+        put_back(src)?;
+        return Err(Stop::Alias);
+    }
+    unlink_name(src, DROP)
 }
 
 pub(super) fn publish(
@@ -208,6 +249,10 @@ pub(super) fn pin(src: &Src, file: &File, name: &str) -> Result<(), Stop> {
 }
 
 pub(super) fn install(src: &Src, held: &File, original: &[u8]) -> Result<(), Stop> {
+    let stat = fstat(held).map_err(stop_io)?;
+    if stat.st_nlink > 1 {
+        return Err(Stop::Bound);
+    }
     renameat(&src.fd, PUBLISH, &src.fd, TARGET).map_err(stop_io)?;
     if published(src, held)? {
         return Ok(());
@@ -357,8 +402,8 @@ fn unlink_if_same(src: &Src, _name: &str, dev: u64, ino: u64) {
 
 fn restore_original(src: &Src, original: &[u8]) -> Result<(), Stop> {
     let prior = unnamed(src, original)?;
-    place_restore(src, &prior)?;
-    renameat(&src.fd, RESTORE, &src.fd, TARGET).map_err(stop_io)?;
+    let name = place_restore(src, &prior)?;
+    renameat(&src.fd, name.as_str(), &src.fd, TARGET).map_err(stop_io)?;
     if !same_file(src, TARGET, &prior)? && unlink_name(src, TARGET).is_ok() {
         let _ = pin(src, &prior, TARGET);
     }
@@ -392,46 +437,19 @@ fn classify_partial(src: &Src) -> Result<Option<Gate>, Stop> {
     }
 }
 
-fn quarantine(src: &Src, dev: u64, ino: u64) -> Result<(), Stop> {
-    if name_exists(src, DROP)? {
-        return Err(Stop::Bound);
-    }
-    match renameat(&src.fd, PARTIAL, &src.fd, DROP) {
-        Ok(()) => {}
-        Err(Errno::NOENT) => return Ok(()),
-        Err(err) => return Err(stop_io(err)),
-    }
-    let named = match statat(&src.fd, DROP, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => stat,
-        Err(Errno::NOENT) => return Err(Stop::Bound),
-        Err(err) => return Err(stop_io(err)),
-    };
-    if named.st_dev != dev || named.st_ino != ino {
-        put_back(src)?;
-        return Err(Stop::Bound);
-    }
-    let (bytes, again) = read_at(src, DROP)?;
-    if super::private_bytes(&bytes) || again.st_dev != dev || again.st_ino != ino {
-        put_back(src)?;
-        return Err(Stop::Leak);
-    }
-    if !matches!(classify(&again), Kind::File) {
-        put_back(src)?;
-        return Err(Stop::Alias);
-    }
-    unlink_name(src, DROP)
-}
-
-fn place_restore(src: &Src, prior: &File) -> Result<(), Stop> {
-    match pin(src, prior, RESTORE) {
-        Ok(()) => Ok(()),
-        Err(Stop::Bound) if same_file(src, RESTORE, prior)? => Ok(()),
-        Err(Stop::Bound) if !name_exists(src, DROP)? => {
-            renameat(&src.fd, RESTORE, &src.fd, DROP).map_err(stop_io)?;
-            pin(src, prior, RESTORE)
+fn place_restore(src: &Src, prior: &File) -> Result<String, Stop> {
+    for index in 0..16 {
+        let name = format!(".land-n{index}");
+        if name_exists(src, &name)? {
+            continue;
         }
-        Err(stop) => Err(stop),
+        match pin(src, prior, &name) {
+            Ok(()) => return Ok(name),
+            Err(Stop::Bound) if name_exists(src, &name)? => continue,
+            Err(stop) => return Err(stop),
+        }
     }
+    Err(Stop::Bound)
 }
 
 fn put_back(src: &Src) -> Result<(), Stop> {

@@ -351,6 +351,19 @@ fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"private-material:after\n"
     );
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    write(&repo, "src/.land-partial", b"safe-partial\n");
+    let staged = super::fd::stage_drop(&src).expect("stage").expect("drop");
+    fs::remove_file(repo.join("src/.land-drop")).unwrap();
+    write(&repo, "src/.land-drop", b"private-material:drop\n");
+    let dropped = super::fd::commit_drop(&src, staged);
+    assert!(matches!(dropped, Err(super::Stop::Leak)));
+    let kept = if repo.join("src/.land-partial").exists() {
+        fs::read(repo.join("src/.land-partial")).unwrap()
+    } else {
+        fs::read(repo.join("src/.land-drop")).unwrap()
+    };
+    assert_eq!(kept, b"private-material:drop\n");
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -362,10 +375,20 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::fd::pin(&src, &held, ".land-publish").expect("publish");
     super::fd::pin(&src, &held, ".extra").expect("extra");
+    write(&repo, "src/.land-restore", b"keep-restore\n");
+    write(&repo, "src/.land-drop", b"keep-drop\n");
     let restored = super::fd::install(&src, &held, b"A\nb\nc\n");
     assert!(matches!(restored, Err(super::Stop::Bound)));
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("src/.extra")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-restore")).unwrap(),
+        b"keep-restore\n"
+    );
+    assert_eq!(
+        fs::read(repo.join("src/.land-drop")).unwrap(),
+        b"keep-drop\n"
+    );
     let _ = fs::remove_dir_all(&repo);
 }
 

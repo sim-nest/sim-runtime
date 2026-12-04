@@ -14,9 +14,9 @@
 //! source directory. A hard link is classified before its bytes are scanned,
 //! including when those bytes carry a private marker. Bytes on the opened
 //! partial are checked before truncation. Publication installs the held
-//! bytes. When that inode is not a single regular link at `a.txt`, the
-//! original bytes are renamed over it. An interrupt reads the current
-//! partial again before removing it, and a private replacement stays.
+//! bytes. An inode with another link is not renamed onto `a.txt`. An
+//! interrupt reads the moved partial again before removing it, and a
+//! private replacement stays.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
