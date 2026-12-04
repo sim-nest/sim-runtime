@@ -10,19 +10,9 @@
 //! receiver. Changed facts come from the projection digest comparison.
 //! The operation lifecycle is the final artifact closure.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
 use sha2::{Digest, Sha256};
 use sim_incremental_core::projection::FactId;
-use sim_kernel::{CapabilityName, ContentId, Datum, Symbol};
-use sim_lib_journal::MemoryBackend;
-use sim_lib_operation_gate::{
-    FencedDispatch, LeaseWindow, LifecyclePerformer, LifecyclePerformerResponse, OperationError,
-    OperationGrant, OperationIntent, OperationLifecycle, OperationOutcome, PostconditionObserver,
-    PostconditionRequest, PostconditionResponse, ReplayPolicy,
-};
+use sim_kernel::{ContentId, Datum, Symbol};
 
 use super::{SOURCE_FACT, SOURCE_KIND, WorldError, WorldProduct};
 use crate::provider::{PROVIDER_SOURCE, config_symbol};
@@ -34,6 +24,19 @@ const MODEL_CANARY: &str = "world/model-canary";
 const MODEL_DOMAIN: &str = "world/model-domain-use-v1";
 const INPUT_BUDGET: usize = 65_536;
 const TOOLCHAIN: &str = include_str!("../../../rust-toolchain.toml");
+
+#[path = "protected_close.rs"]
+mod close;
+#[path = "protected_issue.rs"]
+mod issue;
+
+fn provider_source() -> &'static str {
+    PROVIDER_SOURCE
+}
+
+fn config_export() -> String {
+    config_symbol().as_qualified_str()
+}
 
 /// Runs one protected production from the loaded world command.
 ///
@@ -64,18 +67,28 @@ pub(crate) fn command(
         }
         Err(error) => return Err(error),
     };
-    let artifact = identify(Datum::Bytes(image.clone()))?;
-    let source = identify(Datum::String(PROVIDER_SOURCE.to_owned()))?;
-    let issuer = IssuerQualification::issue(&source, &artifact)?;
+    let issued = issue::qualify(&image)?;
     let purpose = ProductPurposeGrant::issue(&request)?;
-    let presented = request.presented(&artifact)?;
-    let credential = InstalledCredential::bind(&artifact, &request);
-    if let Err(reason) = credential.admit(presented.as_ref(), request.now) {
+    let installed = match issue::install(&issued, &purpose, &request) {
+        Ok(installed) => installed,
+        Err(WorldError::Qualification(reason)) => {
+            return Ok(refusal(
+                &reason,
+                &conclusions,
+                facts,
+                Datum::String(hex(&issued.artifact.bytes)),
+                false,
+            ));
+        }
+        Err(error) => return Err(error),
+    };
+    let presented = request.presented(&installed.credential, &issued.artifact)?;
+    if let Err(reason) = issue::admit(&installed, presented.as_ref(), request.now) {
         return Ok(refusal(
             reason,
             &conclusions,
             facts,
-            Datum::String(hex(&artifact.bytes)),
+            Datum::String(hex(&issued.artifact.bytes)),
             false,
         ));
     }
@@ -85,20 +98,26 @@ pub(crate) fn command(
             "confinement-absent",
             &conclusions,
             facts,
-            Datum::String(hex(&artifact.bytes)),
+            Datum::String(hex(&issued.artifact.bytes)),
             false,
         ));
     }
-    let compared = compare(product, input)?;
-    let closed = close_m5(&source, &artifact, input)?;
+    let used = issue::load(&installed.credential)?;
+    if used.qualification != issued.qualification {
+        return Err(WorldError::Qualification(
+            "installed image failed issuer qualification".to_owned(),
+        ));
+    }
+    let compared = compare(product, &used.input)?;
+    let closed = close::close_m5(&issued, &installed)?;
     Ok(production(ProductionFace {
         facts,
         conclusions,
-        source,
-        artifact,
-        issuer,
+        source: issued.source,
+        artifact: issued.artifact,
+        issuer: issued.qualification,
         purpose,
-        credential,
+        credential: installed.credential,
         compared,
         closed,
     }))
@@ -132,23 +151,6 @@ pub(crate) fn component_image(input: &str) -> Result<Vec<u8>, WorldError> {
     Ok(image)
 }
 
-struct IssuerQualification {
-    id: ContentId,
-}
-
-impl IssuerQualification {
-    fn issue(source: &ContentId, artifact: &ContentId) -> Result<Self, WorldError> {
-        let id = identify(Datum::Node {
-            tag: Symbol::qualified("world", "private-issuer-v1"),
-            fields: vec![
-                (Symbol::new("source"), Datum::String(hex(&source.bytes))),
-                (Symbol::new("artifact"), Datum::String(hex(&artifact.bytes))),
-            ],
-        })?;
-        Ok(Self { id })
-    }
-}
-
 struct ProductPurposeGrant {
     id: ContentId,
     purpose: String,
@@ -162,38 +164,6 @@ impl ProductPurposeGrant {
             fields: vec![(Symbol::new("purpose"), Datum::String(purpose.clone()))],
         })?;
         Ok(Self { id, purpose })
-    }
-}
-
-struct InstalledCredential {
-    id: ContentId,
-    revoked: bool,
-    expires_at: u64,
-}
-
-impl InstalledCredential {
-    fn bind(artifact: &ContentId, request: &Receiver) -> Self {
-        Self {
-            id: artifact.clone(),
-            revoked: request.credential_revoked,
-            expires_at: request.credential_expires,
-        }
-    }
-
-    fn admit(&self, presented: Option<&ContentId>, now: u64) -> Result<(), &'static str> {
-        let Some(presented) = presented else {
-            return Err("missing-credential");
-        };
-        if presented != &self.id {
-            return Err("wrong-credential");
-        }
-        if self.revoked {
-            return Err("revoked-credential");
-        }
-        if now >= self.expires_at {
-            return Err("expired-credential");
-        }
-        Ok(())
     }
 }
 
@@ -241,11 +211,15 @@ impl Receiver {
         Ok(receiver)
     }
 
-    fn presented(&self, artifact: &ContentId) -> Result<Option<ContentId>, WorldError> {
+    fn presented(
+        &self,
+        credential: &ContentId,
+        artifact: &ContentId,
+    ) -> Result<Option<ContentId>, WorldError> {
         match self.presented_kind {
-            Presented::Installed => Ok(Some(artifact.clone())),
+            Presented::Installed => Ok(Some(credential.clone())),
             Presented::Missing => Ok(None),
-            Presented::Wrong => Ok(Some(identify(Datum::String("wrong".to_owned()))?)),
+            Presented::Wrong => Ok(Some(artifact.clone())),
         }
     }
 
@@ -331,174 +305,16 @@ fn compare(product: &WorldProduct, input: &str) -> Result<Compared, WorldError> 
     })
 }
 
-struct Closed {
-    class: &'static str,
-    calls: u64,
-    passes: u64,
-}
-
-fn close_m5(source: &ContentId, artifact: &ContentId, input: &str) -> Result<Closed, WorldError> {
-    let session = session_for(&hex(&artifact.bytes));
-    let pass = session.passes.fetch_add(1, Ordering::SeqCst);
-    let acquired = 1 + u64::try_from(pass).unwrap_or(u64::MAX).saturating_mul(100);
-    let expires = acquired.saturating_add(99);
-    let source_hex = hex(&source.bytes);
-    let artifact_hex = hex(&artifact.bytes);
-    let intent = OperationIntent::new(
-        "world/protected-produce",
-        Datum::String(source_hex),
-        Datum::String(artifact_hex.clone()),
-        ReplayPolicy::ExactlyOnce,
-    )
-    .map_err(operation_error)?;
-    let grant = OperationGrant::new(
-        intent.id().clone(),
-        CapabilityName::new("world/protected-produce"),
-        Datum::String("issuer/private-component".to_owned()),
-    )
-    .map_err(operation_error)?;
-    let mut performer = Producer {
-        calls: Arc::clone(&session.calls),
-        input: input.to_owned(),
-        artifact: artifact_hex.clone(),
-    };
-    let mut checker = Checker {
-        input: input.to_owned(),
-        expected: artifact_hex,
-    };
-    let outcome = OperationLifecycle::from_shared(Arc::clone(&session.backend))
-        .run(
-            &intent,
-            &grant,
-            LeaseWindow::new(
-                Datum::String("holder/protected-parent".to_owned()),
-                acquired,
-                expires,
-            )
-            .map_err(operation_error)?,
-            &mut performer,
-            &mut checker,
-        )
-        .map_err(operation_error)?;
-    let class = match outcome {
-        OperationOutcome::Verified { .. } => "verified",
-        OperationOutcome::AlreadyTrue { .. } => "already-true",
-        OperationOutcome::Diverged { .. } => "diverged",
-        OperationOutcome::Uncertain { .. } => "uncertain",
-    };
-    if class != "verified" {
-        return Err(WorldError::Qualification(format!(
-            "protected production closed {class}"
-        )));
-    }
-    Ok(Closed {
-        class,
-        calls: u64::try_from(session.calls.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
-        passes: u64::try_from(session.passes.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
-    })
-}
-
-struct Session {
-    backend: Arc<MemoryBackend>,
-    calls: Arc<AtomicUsize>,
-    passes: Arc<AtomicUsize>,
-}
-
-impl Clone for Session {
-    fn clone(&self) -> Self {
-        Self {
-            backend: Arc::clone(&self.backend),
-            calls: Arc::clone(&self.calls),
-            passes: Arc::clone(&self.passes),
-        }
-    }
-}
-
-fn session_for(key: &str) -> Session {
-    let mut sessions = SESSIONS.lock().unwrap_or_else(|error| error.into_inner());
-    sessions
-        .entry(key.to_owned())
-        .or_insert_with(|| Session {
-            backend: Arc::new(MemoryBackend::new()),
-            calls: Arc::new(AtomicUsize::new(0)),
-            passes: Arc::new(AtomicUsize::new(0)),
-        })
-        .clone()
-}
-
-static SESSIONS: Mutex<BTreeMap<String, Session>> = Mutex::new(BTreeMap::new());
-
-struct Producer {
-    calls: Arc<AtomicUsize>,
-    input: String,
-    artifact: String,
-}
-
-impl LifecyclePerformer for Producer {
-    fn identity(&self) -> Datum {
-        Datum::String("performer/protected-producer".to_owned())
-    }
-
-    fn perform(&mut self, _dispatch: &FencedDispatch) -> LifecyclePerformerResponse {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let bound = component_image(&self.input)
-            .ok()
-            .and_then(|image| identify(Datum::Bytes(image)).ok());
-        let receipt = bound
-            .filter(|id| hex(&id.bytes) == self.artifact)
-            .map(|_| Datum::String(self.artifact.clone()))
-            .unwrap_or_else(|| Datum::String("unbound".to_owned()));
-        LifecyclePerformerResponse::Receipt(receipt)
-    }
-}
-
-struct Checker {
-    input: String,
-    expected: String,
-}
-
-impl PostconditionObserver for Checker {
-    fn identity(&self) -> Datum {
-        Datum::String("observer/protected-checker".to_owned())
-    }
-
-    fn observe(&mut self, request: &PostconditionRequest) -> PostconditionResponse {
-        if request.receipt().is_none() {
-            return PostconditionResponse::NotSatisfied {
-                observed: Datum::String("absent".to_owned()),
-                evidence: Datum::String("checker/before-receipt".to_owned()),
-            };
-        }
-        let recomputed = component_image(&self.input)
-            .ok()
-            .and_then(|image| identify(Datum::Bytes(image)).ok());
-        let expected = Datum::String(self.expected.clone());
-        let matches = recomputed.is_some_and(|id| hex(&id.bytes) == self.expected)
-            && request.expected() == &expected;
-        if matches {
-            PostconditionResponse::Satisfied {
-                observed: Datum::String(self.expected.clone()),
-                evidence: Datum::String("checker/protected-artifact".to_owned()),
-            }
-        } else {
-            PostconditionResponse::NotSatisfied {
-                observed: Datum::String("mismatch".to_owned()),
-                evidence: Datum::String("checker/mismatch".to_owned()),
-            }
-        }
-    }
-}
-
 struct ProductionFace {
     facts: usize,
     conclusions: Vec<String>,
     source: ContentId,
     artifact: ContentId,
-    issuer: IssuerQualification,
+    issuer: ContentId,
     purpose: ProductPurposeGrant,
-    credential: InstalledCredential,
+    credential: ContentId,
     compared: Compared,
-    closed: Closed,
+    closed: close::Closed,
 }
 
 fn production(face: ProductionFace) -> Datum {
@@ -535,13 +351,13 @@ fn production(face: ProductionFace) -> Datum {
             ("closure", Datum::String(closed.class.to_owned())),
             ("conclusions", strings(&conclusions)),
             ("confinement", Datum::String("not-required".to_owned())),
-            ("credential", Datum::String(hex(&credential.id.bytes))),
+            ("credential", Datum::String(hex(&credential.bytes))),
             ("digest", Datum::String(hex(&compared.digest.bytes))),
             ("effects", query::count_datum(0)),
             ("explanations", strings(&compared.explanations)),
             ("graph-conclusions", count(conclusions.len())),
             ("graph-facts", count(facts)),
-            ("issuer", Datum::String(hex(&issuer.id.bytes))),
+            ("issuer", Datum::String(hex(&issuer.bytes))),
             ("kind", Datum::String(SOURCE_KIND.to_owned())),
             (
                 "package",
@@ -637,10 +453,6 @@ fn identify(value: Datum) -> Result<ContentId, WorldError> {
     value
         .content_id()
         .map_err(|error| WorldError::Qualification(error.to_string()))
-}
-
-fn operation_error(error: OperationError) -> WorldError {
-    WorldError::Qualification(error.to_string())
 }
 
 fn hex(bytes: &[u8]) -> String {

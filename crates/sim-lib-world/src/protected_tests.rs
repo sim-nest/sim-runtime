@@ -136,9 +136,21 @@ fn the_loaded_production_uses_the_projector_and_closes() {
             .windows(PROVIDER_MARK.len())
             .any(|window| window == PROVIDER_MARK)
     );
-    let artifact = super::identify(Datum::Bytes(image)).expect("artifact");
+    let artifact = super::identify(Datum::Bytes(image.clone())).expect("artifact");
+    let qualified = super::issue::qualify(&image).expect("qualify");
+    let credential = super::issue::installation_id(&qualified, 100, false).expect("installation");
     assert_eq!(text(&record, "artifact"), hex(&artifact.bytes));
-    assert_eq!(text(&record, "credential"), hex(&artifact.bytes));
+    assert_eq!(text(&record, "issuer"), hex(&qualified.qualification.bytes));
+    assert_eq!(text(&record, "credential"), hex(&credential.bytes));
+    assert_ne!(text(&record, "credential"), text(&record, "artifact"));
+    assert!(super::issue::receipt_authorizes(
+        &Datum::String(text(&record, "credential")),
+        &text(&record, "credential"),
+    ));
+    assert!(!super::issue::receipt_authorizes(
+        &Datum::String(text(&record, "artifact")),
+        &text(&record, "credential"),
+    ));
     let source = include_str!("provider.rs");
     let source_id = super::identify(Datum::String(source.to_owned())).expect("source");
     assert_eq!(text(&record, "source"), hex(&source_id.bytes));
