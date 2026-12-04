@@ -25,7 +25,11 @@
 //! the write returns that restore result. When the pinned inode has no
 //! remaining directory link, the name that stands there is classified and
 //! left in place: private bytes are leakage, and any other replacement is
-//! bound. A read beneath the worktree rejects a symlink at every component.
+//! bound. The same classification applies when that link count reaches zero
+//! while the store descriptor is open. An identity lookup that fails for a
+//! reason other than a missing descriptor number returns bound and does not
+//! write. A missing number is closed. A read beneath the worktree rejects a
+//! symlink at every component.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -76,6 +80,7 @@ enum Stop {
     Escape,
     Alias,
     Leak,
+    Unlinked,
     Bound,
 }
 
@@ -184,6 +189,7 @@ fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, Wor
         Stop::Escape => gap(&seen.head, "symlink-escape", &seen.head, writes),
         Stop::Alias => gap(&seen.head, "hardlink-escape", &seen.head, writes),
         Stop::Leak => gap(&seen.head, "private-leakage", &seen.head, writes),
+        Stop::Unlinked => gap(&seen.head, "bound", &seen.head, writes),
         Stop::Bound => gap(&seen.head, "bound", &seen.head, writes),
     }
 }
