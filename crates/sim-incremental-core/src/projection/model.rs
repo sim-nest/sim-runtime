@@ -277,19 +277,18 @@ pub struct QualifiedRuntime {
     pub semantics: ExecutionSemantics,
 }
 
-/// One of the two projector admission routes allowed by the roadmap.
+/// One of the two projector admission routes.
 ///
 /// This is a wrapper around a crate-private variant enum, not a public enum
 /// itself: `ProjectorQualificationKind` cannot be named from outside
 /// `sim-incremental-core`, so no external caller can write a
 /// `ProjectorQualification` struct literal or match into its variants.
-/// The only way to obtain one is through this crate's own admission logic
-/// (`admission::trusted_native`/`closed_wasm`, both `pub(crate)`, reached
-/// only from inside `ProjectionEngine::project` itself, at the moment of
-/// dispatch). A caller can hold this value (it appears in
-/// [`ProjectionResult::projector_qualification`]) and clone it, but never
-/// assemble one from its own claimed evidence, and never pass one back in:
-/// `project` does not accept a qualification argument.
+/// Trusted native qualifications are re-read at dispatch by
+/// `ProjectionRegistry::qualification_for`. Closed wasm qualifications are
+/// re-read by `ClosedWasmAdmission::qualify` from the parsed module bytes.
+/// A caller can hold either returned value and clone it, but cannot assemble
+/// one from claimed evidence. `ProjectionEngine::project` does not accept a
+/// qualification argument and does not instantiate a wasm module.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectorQualification(pub(crate) ProjectorQualificationKind);
 
@@ -302,11 +301,7 @@ pub(crate) enum ProjectorQualificationKind {
         /// Policy identity reviewed with that source.
         policy: ContentId,
     },
-    /// Closed wasm module with verified imports and runtime behavior.
-    ///
-    /// Unconstructed by any real caller yet; see `admission::closed_wasm`'s
-    /// doc comment for why this is a tracked deferral, not dead code.
-    #[allow(dead_code)]
+    /// Closed wasm module admitted from parsed imports, start, and budgets.
     ClosedWasm {
         /// Exact semantic module identity.
         module: ContentId,
@@ -339,6 +334,11 @@ impl ProjectorQualification {
     #[cfg(test)]
     pub(crate) const fn is_trusted_native(&self) -> bool {
         matches!(self.0, ProjectorQualificationKind::TrustedNative { .. })
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn is_closed_wasm(&self) -> bool {
+        matches!(self.0, ProjectorQualificationKind::ClosedWasm { .. })
     }
 }
 

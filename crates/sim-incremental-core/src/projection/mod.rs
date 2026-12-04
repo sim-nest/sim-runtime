@@ -18,15 +18,18 @@ mod builtin;
 mod engine;
 mod graph;
 mod model;
+mod wasm_module;
 
 // NativeSourceEvidence, ProjectorQualificationVerifier, and
 // bootstrap_native_source are `pub(crate)`, deliberately not re-exported: no
-// downstream crate can construct evidence, call the verifier, or mint a
-// bootstrap receipt. The only route to a ProjectorQualification is
-// `ProjectionRegistry::qualification_for`. See admission.rs's module docs.
-pub use admission::{ClosedWasmEvidence, QualificationError};
+// downstream crate can construct native evidence, call the native verifier,
+// or mint a bootstrap receipt. Trusted native qualification is re-read by
+// `ProjectionRegistry::qualification_for`. Closed wasm qualification is
+// re-read by `ClosedWasmAdmission::qualify` from the module bytes that
+// admission parsed.
+pub use admission::QualificationError;
 #[cfg(test)]
-use admission::{ProjectorQualificationVerifier, bootstrap_native_source};
+use admission::bootstrap_native_source;
 pub use assay::{
     AssayContract, AssayError, AssayOutcome, ControlledDelta, ControlledDeltaClass,
     ExpectedClosure, ExpectedClosureSet, ExpectedClosureViolation, PredictedClosureAssay,
@@ -49,6 +52,7 @@ pub use model::{
     ProjectionKindRef, ProjectionOutput, ProjectionProvider, ProjectionResult, ProjectionSpec,
     ProjectorPolicy, ProjectorQualification, QualifiedRuntime, QualifiedSourceClosure,
 };
+pub use wasm_module::ClosedWasmAdmission;
 // ProjectorQualificationKind is `pub(crate)`: only this crate's own admission
 // logic constructs a ProjectorQualification's contents. Not re-exported.
 use model::ProjectorQualificationKind;

@@ -38,23 +38,27 @@ pub(crate) struct NativeSourceEvidence {
     pub(crate) receipt: LiveCheckerReceipt,
 }
 
-/// Evidence needed to admit a closed wasm projector.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClosedWasmEvidence {
-    /// Exact semantic module identity.
-    pub module: ContentId,
-    /// Complete imports discovered from the module.
-    pub imports: DeterministicImportManifest,
-    /// Exact qualified runtime.
-    pub runtime: QualifiedRuntime,
-    /// Admission evidence identity.
-    pub admission: ContentId,
-    /// Import discovery covered the complete transitive module.
-    pub import_manifest_complete: bool,
-    /// Start behavior was checked before instantiation.
-    pub start_behavior_checked: bool,
-    /// Fuel and memory limits are enforced by the runtime.
-    pub budgets_enforced: bool,
+/// Evidence measured from a closed wasm module before its receipt is checked.
+///
+/// The import set, start section, and fuel and memory ceilings come from the
+/// parser and the policy this crate read. There is no boolean a caller can
+/// set to claim those checks happened.
+#[derive(Clone, Debug)]
+pub(crate) struct ClosedWasmEvidence {
+    /// Content identity of the module bytes that were parsed.
+    pub(crate) module: ContentId,
+    /// Imports read from the module import section.
+    pub(crate) imports: DeterministicImportManifest,
+    /// Runtime whose semantics were inspected before the receipt.
+    pub(crate) runtime: QualifiedRuntime,
+    /// Start function index, or `None` when the module has no start section.
+    pub(crate) start: Option<u32>,
+    /// Fuel ceiling recorded from the policy.
+    pub(crate) fuel: u64,
+    /// Memory ceiling recorded from the policy.
+    pub(crate) memory: usize,
+    /// Receipt whose subject is those measured fields.
+    pub(crate) receipt: LiveCheckerReceipt,
 }
 
 /// Distinct projector-admission refusal.
@@ -97,14 +101,15 @@ impl fmt::Display for QualificationError {
 
 impl Error for QualificationError {}
 
-/// Verifies the two and only two projector admission routes.
+/// Verifies the two projector admission routes.
 ///
 /// Both entry points are `pub(crate)`: nothing outside `sim-incremental-core`
 /// can call them directly, or construct the evidence types they require.
-/// The only route a downstream crate has to a [`ProjectorQualification`] is
-/// [`super::ProjectionRegistry::qualification_for`], which calls these using
-/// state this crate's own registration logic established, never state a
-/// caller supplied.
+/// Trusted native qualification is re-read by
+/// [`super::ProjectionRegistry::qualification_for`] from the receipt stored
+/// at registration. Closed wasm qualification is re-read by
+/// [`super::ClosedWasmAdmission::qualify`] from the module bytes this crate
+/// parsed. Neither route accepts a caller-built qualification.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ProjectorQualificationVerifier;
 
@@ -149,51 +154,68 @@ impl ProjectorQualificationVerifier {
         ))
     }
 
-    /// Qualifies a closed wasm module and deterministic runtime.
+    /// Qualifies a closed wasm module from a receipt over measured fields.
     ///
-    /// Unexercised by any real caller yet -- no wasm projector exists in this
-    /// codebase -- but required by the roadmap's own text ("the closed wasm
-    /// route with verified deterministic imports") as the second of the two
-    /// admission routes. Kept, not deleted: a deferral tracked here, not a
-    /// silent good-enough. Its own `ClosedWasmEvidence` still trusts
-    /// self-reported booleans exactly like the old `trusted_native` did --
-    /// out of scope for this pass (no real caller means no real exploit
-    /// surface yet), but a real fix needs the same receipt-backed treatment
-    /// before anything calls this for real.
-    #[allow(dead_code)]
+    /// # Errors
+    /// Refuses a forbidden import, a policy import list that differs from the
+    /// parsed module, unqualified runtime semantics, a fuel or memory ceiling
+    /// that is missing or different from the measured policy, or a receipt
+    /// that is not current for those measured fields.
     pub(crate) fn closed_wasm(
         policy: &ProjectorPolicy,
-        evidence: ClosedWasmEvidence,
+        evidence: &ClosedWasmEvidence,
+        authority: &LiveCheckerAuthority,
     ) -> Result<ProjectorQualification, QualificationError> {
-        if !evidence.import_manifest_complete {
-            return Err(QualificationError::IncompleteImportManifest);
-        }
-        if evidence.imports != policy.imports {
-            return Err(QualificationError::ImportManifestMismatch);
-        }
         for import in &evidence.imports.imports {
             if is_forbidden_import(import) {
                 return Err(QualificationError::ForbiddenImport(import.clone()));
             }
         }
-        if !evidence.start_behavior_checked {
-            return Err(QualificationError::StartBehaviorUnchecked);
+        if evidence.imports != policy.imports {
+            return Err(QualificationError::ImportManifestMismatch);
         }
         let semantics = &evidence.runtime.semantics;
         if !semantics.canonical_nan || !semantics.canonical_collections || !semantics.fresh_instance
         {
             return Err(QualificationError::RuntimeSemanticsUnqualified);
         }
-        if !evidence.budgets_enforced {
+        if evidence.fuel == 0
+            || evidence.memory == 0
+            || policy.budgets.max_fuel != evidence.fuel
+            || policy.budgets.max_memory_bytes != evidence.memory
+        {
             return Err(QualificationError::RuntimeBudgetsUnenforced);
+        }
+        evidence
+            .receipt
+            .verify_current(authority)
+            .map_err(|error| QualificationError::CheckerUnavailable(error.to_string()))?;
+        let receipt = evidence.receipt.receipt();
+        if receipt.scope() != &wasm_review_scope()? {
+            return Err(QualificationError::WrongCheckerScope);
+        }
+        if receipt.subject()
+            != &wasm_subject(
+                &evidence.module,
+                &evidence.imports,
+                &evidence.runtime,
+                evidence.start,
+                evidence.fuel,
+                evidence.memory,
+            )?
+        {
+            return Err(QualificationError::WrongCheckerSubject);
+        }
+        if receipt.grade() < EvidenceGrade::Bootstrap {
+            return Err(QualificationError::InsufficientEvidenceGrade);
         }
         Ok(ProjectorQualification(
             ProjectorQualificationKind::ClosedWasm {
-                module: evidence.module,
+                module: evidence.module.clone(),
                 policy: policy_id(policy)?,
-                runtime: evidence.runtime,
-                imports: evidence.imports,
-                admission: evidence.admission,
+                runtime: evidence.runtime.clone(),
+                imports: evidence.imports.clone(),
+                admission: receipt.id().content_id().clone(),
             },
         ))
     }
@@ -205,6 +227,53 @@ impl ProjectorQualificationVerifier {
 /// Returns an error only if the fixed scope text itself cannot be canonicalized.
 fn native_source_review_scope() -> Result<CheckScopeId, QualificationError> {
     CheckScopeId::from_text("projection/native-source-review-v1").map_err(checker_error)
+}
+
+pub(crate) fn wasm_review_scope() -> Result<CheckScopeId, QualificationError> {
+    CheckScopeId::from_text("projection/closed-wasm-review-v1").map_err(checker_error)
+}
+
+pub(crate) fn wasm_subject(
+    module: &ContentId,
+    imports: &DeterministicImportManifest,
+    runtime: &QualifiedRuntime,
+    start: Option<u32>,
+    fuel: u64,
+    memory: usize,
+) -> Result<CheckedSubjectId, QualificationError> {
+    let import_names = imports.imports.iter().cloned().map(Datum::String).collect();
+    let semantics = &runtime.semantics;
+    CheckedSubjectId::from_fields(vec![
+        (Symbol::new("module"), content_id_datum(module)),
+        (Symbol::new("imports"), Datum::Vector(import_names)),
+        (Symbol::new("runtime"), content_id_datum(&runtime.code)),
+        (
+            Symbol::new("semantics-id"),
+            Datum::String(semantics.id.clone()),
+        ),
+        (
+            Symbol::new("canonical-nan"),
+            Datum::Bool(semantics.canonical_nan),
+        ),
+        (
+            Symbol::new("canonical-collections"),
+            Datum::Bool(semantics.canonical_collections),
+        ),
+        (
+            Symbol::new("fresh-instance"),
+            Datum::Bool(semantics.fresh_instance),
+        ),
+        (
+            Symbol::new("start"),
+            Datum::String(match start {
+                Some(index) => index.to_string(),
+                None => "absent".to_owned(),
+            }),
+        ),
+        (Symbol::new("fuel"), number_datum(fuel)),
+        (Symbol::new("memory"), number_datum(memory as u64)),
+    ])
+    .map_err(checker_error)
 }
 
 /// Boots a fresh checker owner and issues the native-source receipt that
@@ -430,9 +499,7 @@ fn number_datum(value: u64) -> Datum {
     })
 }
 
-// Only called from `closed_wasm`, itself currently unexercised; see its doc comment.
-#[allow(dead_code)]
-fn is_forbidden_import(import: &str) -> bool {
+pub(crate) fn is_forbidden_import(import: &str) -> bool {
     const FORBIDDEN: &[&str] = &[
         "wasi",
         "filesystem",

@@ -187,6 +187,7 @@ fn loaded_provider_needs_no_central_kind_enum_and_explains_exact_closure() {
     let result = ProjectionEngine::new(&registry, &ExactShape(shape.clone()), &closure)
         .project(&world, &spec(shape, code.clone()), &policy, None)
         .unwrap();
+    assert!(result.projector_qualification.is_trusted_native());
     assert_eq!(result.projection, Datum::String("alpha".to_owned()));
     assert_eq!(
         result.affected,
@@ -300,51 +301,225 @@ fn never_admitted_and_forged_loaded_identity_are_both_refused() {
     );
 }
 
-#[test]
-fn wasm_clock_random_and_unqualified_semantics_are_refused() {
-    let mut policy = policy(&["fact/a"], false);
-    policy.imports.imports = BTreeSet::from(["wasi:clocks/wall-clock.now".to_owned()]);
-    let runtime = QualifiedRuntime {
-        code: datum_id("wasmi"),
+const WASM_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+fn wasm_import(module: &str, name: &str) -> Vec<u8> {
+    let mut payload = vec![1];
+    payload.push(u8::try_from(module.len()).unwrap());
+    payload.extend(module.as_bytes());
+    payload.push(u8::try_from(name.len()).unwrap());
+    payload.extend(name.as_bytes());
+    payload.extend_from_slice(&[0x00, 0x00]);
+    let mut bytes = WASM_HEADER.to_vec();
+    bytes.push(0x02);
+    bytes.push(u8::try_from(payload.len()).unwrap());
+    bytes.extend(payload);
+    bytes
+}
+
+fn wasm_runtime(canonical_collections: bool, fresh_instance: bool) -> QualifiedRuntime {
+    QualifiedRuntime {
+        code: datum_id("wasm-runtime"),
         semantics: ExecutionSemantics {
-            id: "wasmi/projection-v1".to_owned(),
+            id: "projection/wasm-v1".to_owned(),
             canonical_nan: true,
-            canonical_collections: true,
-            fresh_instance: true,
+            canonical_collections,
+            fresh_instance,
         },
+    }
+}
+
+fn datum_has_string(datum: &Datum, needle: &str) -> bool {
+    match datum {
+        Datum::String(value) => value == needle,
+        Datum::Vector(items) => items.iter().any(|item| datum_has_string(item, needle)),
+        Datum::Node { fields, .. } => fields
+            .iter()
+            .any(|(_, value)| datum_has_string(value, needle)),
+        _ => false,
+    }
+}
+
+#[test]
+fn the_baseline_installer_projects_through_the_trusted_native_route() {
+    let shape = datum_id("baseline-shape");
+    let mut registry = ProjectionRegistry::new();
+    let registered = install_baseline_providers(
+        &mut registry,
+        shape.clone(),
+        PackageIdentity {
+            name: "sim-incremental-core".to_owned(),
+            version: "0.5.3".to_owned(),
+            code: datum_id("caller-claim"),
+        },
+    )
+    .unwrap();
+    assert_ne!(registered.code, datum_id("caller-claim"));
+    let closure = FederatedClosure::seal(
+        [
+            FactId::new("fact/a").unwrap(),
+            FactId::new("fact/b").unwrap(),
+        ],
+        [OwnerProjectionGraph::new(
+            "owner/a",
+            [(
+                ConclusionId::new("conclusion/a").unwrap(),
+                BTreeSet::from([
+                    FactId::new("fact/a").unwrap(),
+                    FactId::new("fact/b").unwrap(),
+                ]),
+            )],
+        )
+        .unwrap()],
+    )
+    .unwrap();
+    let world = ObservedWorld::new([
+        (FactId::new("fact/a").unwrap(), fact("alpha", "mount")),
+        (FactId::new("fact/b").unwrap(), fact("beta", "mount")),
+        (
+            FactId::new("fact/mount").unwrap(),
+            fact("hidden", "declared-mount"),
+        ),
+    ])
+    .unwrap();
+    let reversed = ObservedWorld::new([
+        (
+            FactId::new("fact/mount").unwrap(),
+            fact("hidden", "declared-mount"),
+        ),
+        (FactId::new("fact/b").unwrap(), fact("beta", "mount")),
+        (FactId::new("fact/a").unwrap(), fact("alpha", "mount")),
+    ])
+    .unwrap();
+    let confined = policy(&["fact/a", "fact/b"], true);
+    let spec = ProjectionSpec {
+        id: datum_id("baseline-request"),
+        kind: ProjectionKindRef::new("world/public-api-v1").unwrap(),
+        config: Datum::String("checked".to_owned()),
+        config_shape: shape.clone(),
+        provider: registered.clone(),
     };
-    let evidence = ClosedWasmEvidence {
-        module: datum_id("module"),
-        imports: policy.imports.clone(),
-        runtime: runtime.clone(),
-        admission: datum_id("admission"),
-        import_manifest_complete: true,
-        start_behavior_checked: true,
-        budgets_enforced: true,
-    };
+    let shapes = ExactShape(shape);
+    let engine = ProjectionEngine::new(&registry, &shapes, &closure);
+    let live = Some(ConfinementEvidence {
+        membrane: "bwrap".to_owned(),
+        policy: datum_id("bwrap-policy"),
+        live: true,
+    });
+    let result = engine
+        .project(&world, &spec, &confined, live.clone())
+        .unwrap();
+    assert!(result.projector_qualification.is_trusted_native());
+    assert!(datum_has_string(&result.projection, "fact/a"));
+    assert!(datum_has_string(&result.projection, "fact/b"));
+    assert!(!datum_has_string(&result.projection, "fact/mount"));
+    let reversed_result = engine
+        .project(&reversed, &spec, &confined, live.clone())
+        .unwrap();
+    assert_eq!(result.digest, reversed_result.digest);
+    let mut forged = spec;
+    forged.provider.code = datum_id("caller-claim");
+    assert_eq!(
+        engine.project(&world, &forged, &confined, live),
+        Err(ProjectionError::CodeIdentityMismatch)
+    );
+}
+
+#[test]
+fn closed_wasm_admission_parses_the_module_and_refuses_ambient_imports() {
+    let mut policy = policy(&[], false);
+    let runtime = wasm_runtime(true, true);
+    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, runtime.clone(), &policy).unwrap();
+    assert!(admitted.qualify(&policy).unwrap().is_closed_wasm());
+
+    let clock = wasm_import("wasi_snapshot_preview1", "clock_time_get");
+    policy.imports.imports = BTreeSet::from(["wasi_snapshot_preview1/clock_time_get".to_owned()]);
     assert!(matches!(
-        ProjectorQualificationVerifier::closed_wasm(&policy, evidence),
+        ClosedWasmAdmission::issue(&clock, runtime.clone(), &policy),
         Err(QualificationError::ForbiddenImport(_))
     ));
+    for (module, name) in [
+        ("wasi_snapshot_preview1", "random_get"),
+        ("wasi_snapshot_preview1", "proc_exit"),
+        ("wasi_snapshot_preview1", "fd_read"),
+        ("env", "filesystem_read"),
+        ("env", "path_open"),
+        ("env", "environment_get"),
+        ("env", "socket_open"),
+        ("env", "network_send"),
+        ("env", "thread_spawn"),
+        ("env", "shared-memory"),
+    ] {
+        let bytes = wasm_import(module, name);
+        policy.imports.imports = BTreeSet::from([format!("{module}/{name}")]);
+        assert!(
+            matches!(
+                ClosedWasmAdmission::issue(&bytes, runtime.clone(), &policy),
+                Err(QualificationError::ForbiddenImport(_))
+            ),
+            "{module}/{name}"
+        );
+    }
+
+    policy.imports.imports = BTreeSet::from(["sim/input".to_owned()]);
+    let declared = wasm_import("sim", "input");
+    let admitted = ClosedWasmAdmission::issue(&declared, runtime.clone(), &policy).unwrap();
+    assert!(admitted.qualify(&policy).unwrap().is_closed_wasm());
+    policy.imports.imports.clear();
+    assert_eq!(
+        admitted.qualify(&policy).unwrap_err(),
+        QualificationError::ImportManifestMismatch
+    );
 
     policy.imports.imports.clear();
-    let mut unqualified = runtime;
+    let mut unqualified = runtime.clone();
     unqualified.semantics.fresh_instance = false;
     assert_eq!(
-        ProjectorQualificationVerifier::closed_wasm(
-            &policy,
-            ClosedWasmEvidence {
-                module: datum_id("module"),
-                imports: policy.imports.clone(),
-                runtime: unqualified,
-                admission: datum_id("admission"),
-                import_manifest_complete: true,
-                start_behavior_checked: true,
-                budgets_enforced: true,
-            },
-        ),
-        Err(QualificationError::RuntimeSemanticsUnqualified)
+        ClosedWasmAdmission::issue(&WASM_HEADER, unqualified, &policy).unwrap_err(),
+        QualificationError::RuntimeSemanticsUnqualified
     );
+    let unordered = wasm_runtime(false, true);
+    assert_eq!(
+        ClosedWasmAdmission::issue(&WASM_HEADER, unordered, &policy).unwrap_err(),
+        QualificationError::RuntimeSemanticsUnqualified
+    );
+
+    policy.budgets.max_fuel = 0;
+    assert_eq!(
+        ClosedWasmAdmission::issue(&WASM_HEADER, runtime.clone(), &policy).unwrap_err(),
+        QualificationError::RuntimeBudgetsUnenforced
+    );
+    policy.budgets.max_fuel = 1_000_000;
+    let admitted = ClosedWasmAdmission::issue(&WASM_HEADER, runtime, &policy).unwrap();
+    policy.budgets.max_memory_bytes = 1;
+    assert_eq!(
+        admitted.qualify(&policy).unwrap_err(),
+        QualificationError::RuntimeBudgetsUnenforced
+    );
+
+    assert_eq!(
+        ClosedWasmAdmission::issue(&[0x00, 0x61, 0x73], wasm_runtime(true, true), &policy)
+            .unwrap_err(),
+        QualificationError::IncompleteImportManifest
+    );
+    let mut truncated_start = WASM_HEADER.to_vec();
+    truncated_start.extend_from_slice(&[0x08, 0x01]);
+    assert_eq!(
+        ClosedWasmAdmission::issue(&truncated_start, wasm_runtime(true, true), &policy)
+            .unwrap_err(),
+        QualificationError::StartBehaviorUnchecked
+    );
+
+    policy.budgets.max_memory_bytes = 1024 * 1024;
+    let mut admitted =
+        ClosedWasmAdmission::issue(&WASM_HEADER, wasm_runtime(true, true), &policy).unwrap();
+    admitted.drop_owner();
+    match admitted.qualify(&policy) {
+        Err(QualificationError::CheckerUnavailable(detail)) => {
+            assert!(detail.contains("checker owner is not live"), "{detail}");
+        }
+        other => panic!("dropped owner must refuse, got {other:?}"),
+    }
 }
 
 #[test]

@@ -200,12 +200,13 @@ impl<'a> ProjectionEngine<'a> {
 
     /// Runs one qualified projection without acquiring observation or effects.
     ///
-    /// Qualification is not a caller-suppliable parameter: it is fetched
-    /// from this engine's own bound registry, for this exact registered
-    /// provider instance, at the moment of dispatch. A caller cannot obtain
-    /// a qualification once and replay it later, against this registry
-    /// after the provider changed, or against a different registry
-    /// entirely -- there is no value of that shape for it to hold or pass.
+    /// Trusted native qualification is not a caller-suppliable parameter: it
+    /// is fetched from this engine's own bound registry, for this exact
+    /// registered provider instance, at the moment of dispatch. A caller
+    /// cannot replay a qualification against this registry after the
+    /// provider changed, or against a different registry. This dispatch
+    /// does not instantiate a wasm module; closed wasm admission is
+    /// [`super::ClosedWasmAdmission`].
     ///
     /// # Errors
     /// Returns [`ProjectionError::UnqualifiedProjector`] if `spec.kind` was
