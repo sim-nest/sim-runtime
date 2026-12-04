@@ -69,14 +69,20 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let interrupted = land(&repo);
     assert_eq!(text(&interrupted, "reason"), "interrupted");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    assert!(!repo.join("src/.land-partial").exists());
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"partial\n"
+    );
     fs::remove_file(repo.join("interrupt")).unwrap();
     write(&repo, "rollback", b"1\n");
     let rolled = land(&repo);
     assert_eq!(text(&rolled, "reason"), "rolled-back");
     assert_eq!(number(&rolled, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    assert!(!repo.join("src/.land-partial").exists());
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"partial\n"
+    );
     fs::remove_file(repo.join("rollback")).unwrap();
     write(&repo, "src/a.txt", b"a\nb\nc\n");
     let absent = land(&repo);
@@ -106,6 +112,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let outside_partial = repo.with_extension("partial");
     fs::write(&outside_partial, b"partial-target\n").unwrap();
     write(&repo, "src/a.txt", b"A\nb\nc\n");
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
     std::os::unix::fs::symlink(&outside_partial, repo.join("src/.land-partial")).unwrap();
     let partial_link = land(&repo);
     assert_eq!(text(&partial_link, "reason"), "symlink-escape");
@@ -149,9 +156,18 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     assert_eq!(text(&replaced, "reason"), "landed");
     assert_eq!(number(&replaced, "writes"), 1);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"partial-prefix-not-plan\n"
+    );
     let replaced_again = land(&repo);
     assert_eq!(text(&replaced_again, "reason"), "already-landed");
     assert_eq!(number(&replaced_again, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"partial-prefix-not-plan\n"
+    );
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
     fs::rename(repo.join("src"), repo.join("inside")).unwrap();
     std::os::unix::fs::symlink("inside", repo.join("src")).unwrap();
     write(&repo, "inside/a.txt", b"A\nb\nc\n");
@@ -317,53 +333,39 @@ fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
     let written = super::fd::write_partial(&src, b"A\nb\nC\n").expect("partial");
-    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    assert!(!repo.join("src/.land-partial").exists());
     write(&repo, "src/.land-partial", b"replaced-bytes\n");
-    super::fd::publish(&src, &written, b"A\nb\nC\n", b"A\nb\nc\n").expect("publish");
+    super::fd::publish(&src, &written, b"A\nb\nC\n").expect("publish");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"replaced-bytes\n"
     );
+    assert!(!repo.join("src/.land-drop").exists());
     write(&repo, "src/.land-publish", b"fake-publish\n");
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
-    super::fd::install(&src, &held, b"A\nb\nc\n").expect("repair");
+    super::fd::install(&src, &held).expect("repair");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
-    assert_ne!(fs::read(repo.join("src/a.txt")).unwrap(), b"fake-publish\n");
-    write(&repo, "src/.land-partial", b"private-material:later\n");
-    let refused = super::fd::unlink_checked(&src);
-    assert!(matches!(refused, Err(super::Stop::Leak)));
+    assert_eq!(
+        fs::read(repo.join("src/.land-publish")).unwrap(),
+        b"fake-publish\n"
+    );
+    write(&repo, "src/.land-partial", b"safe-partial\n");
+    super::fd::retain_existing(&src).expect("retain");
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
-        b"private-material:later\n"
+        b"safe-partial\n"
     );
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
-    write(&repo, "src/.land-partial", b"safe-partial\n");
-    let gate = super::fd::admit_partial(&src)
-        .expect("admit")
-        .expect("gate");
-    fs::remove_file(repo.join("src/.land-partial")).unwrap();
     write(&repo, "src/.land-partial", b"private-material:after\n");
-    let after = super::fd::release_admitted(&src, Some(gate));
-    assert!(matches!(after, Err(super::Stop::Leak)));
+    let refused = super::fd::retain_existing(&src);
+    assert!(matches!(refused, Err(super::Stop::Leak)));
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"private-material:after\n"
     );
-    fs::remove_file(repo.join("src/.land-partial")).unwrap();
-    write(&repo, "src/.land-partial", b"safe-partial\n");
-    let staged = super::fd::stage_drop(&src).expect("stage").expect("drop");
-    fs::remove_file(repo.join("src/.land-drop")).unwrap();
-    write(&repo, "src/.land-drop", b"private-material:drop\n");
-    let dropped = super::fd::commit_drop(&src, staged);
-    assert!(matches!(dropped, Err(super::Stop::Leak)));
-    let kept = if repo.join("src/.land-partial").exists() {
-        fs::read(repo.join("src/.land-partial")).unwrap()
-    } else {
-        fs::read(repo.join("src/.land-drop")).unwrap()
-    };
-    assert_eq!(kept, b"private-material:drop\n");
+    assert!(!repo.join("src/.land-drop").exists());
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -377,7 +379,7 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::fd::pin(&src, &held, ".land-publish").expect("publish");
     super::fd::pin(&src, &held, ".extra").expect("extra");
-    let restored = super::fd::install(&src, &held, b"A\nb\nc\n");
+    let restored = super::fd::install(&src, &held);
     assert!(matches!(restored, Err(super::Stop::Bound)));
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("src/.extra")).unwrap(), b"A\nb\nC\n");
@@ -400,9 +402,13 @@ fn a_moved_single_link_is_published_at_the_target() {
     let held = super::fd::unnamed(&src, b"A\nb\nC\n").expect("held");
     super::fd::pin(&src, &held, ".kept").expect("kept");
     write(&repo, "src/.land-publish", b"fake-publish\n");
-    super::fd::install(&src, &held, b"A\nb\nc\n").expect("publish");
+    super::fd::install(&src, &held).expect("publish");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(fs::read(repo.join("src/.kept")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-publish")).unwrap(),
+        b"fake-publish\n"
+    );
     let _ = fs::remove_dir_all(&repo);
 }
 

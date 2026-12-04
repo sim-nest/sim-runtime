@@ -7,16 +7,15 @@
 //!
 //! The foreign postimage comes from the published landing law. This module
 //! writes that postimage into the worktree and does not create a git commit.
-//! A second call writes nothing. An interrupt removes a partial file and
-//! leaves the worktree bytes. Rollback writes a partial file and restores
-//! the original bytes. A symlink is not followed, including a symlink root
+//! A second call writes nothing. An interrupt leaves a partial name and the
+//! worktree bytes in place. Rollback leaves a partial name and the original
+//! bytes in place. A symlink is not followed, including a symlink root
 //! written with a trailing slash or a symlink at `src`. Writes use the opened
 //! source directory. A hard link is classified before its bytes are scanned,
-//! including when those bytes carry a private marker. Bytes on the opened
-//! partial are checked before truncation. Publication installs the held
-//! bytes. An inode with another link is not renamed onto `a.txt`. An
-//! interrupt reads the moved partial again before removing it, and a
-//! private replacement stays.
+//! including when those bytes carry a private marker. An existing partial is
+//! classified and left in place. Publication installs the held bytes by
+//! renaming a name this operation created. An inode with another link is not
+//! renamed onto `a.txt`. A private replacement stays.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -103,7 +102,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     } else if seen.current == BASE {
         Stop::Absent
     } else if seen.current == FOREIGN {
-        match write_postimage(&seen.src, postimage, &seen.current) {
+        match write_postimage(&seen.src, postimage) {
             Ok(()) => Stop::Landed,
             Err(stop) => stop,
         }
@@ -172,12 +171,11 @@ fn partial_hold(root: &Path) -> Result<(fd::Src, Option<fd::Identity>), Stop> {
 }
 
 fn rollback(root: &Path, src: &fd::Src, original: &[u8]) -> Stop {
-    let written = match fd::write_partial(src, original) {
-        Ok(written) => written,
-        Err(stop) => return stop,
-    };
-    if let Err(stop) = fd::unlink_written(src, &written) {
+    if let Err(stop) = fd::retain_existing(src) {
         return stop;
+    }
+    if fd::hold_closed(src, original).is_err() {
+        return Stop::Bound;
     }
     match read_file(root, REL_FILE) {
         Ok(Some(bytes)) if bytes == original => Stop::RolledBack,
@@ -185,13 +183,13 @@ fn rollback(root: &Path, src: &fd::Src, original: &[u8]) -> Stop {
     }
 }
 
-fn write_postimage(src: &fd::Src, bytes: &[u8], original: &[u8]) -> Result<(), Stop> {
+fn write_postimage(src: &fd::Src, bytes: &[u8]) -> Result<(), Stop> {
     let written = fd::write_partial(src, bytes)?;
-    fd::publish(src, &written, bytes, original)
+    fd::publish(src, &written, bytes)
 }
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
-    fd::unlink_checked(src)
+    fd::retain_existing(src)
 }
 
 fn unchanged(root: &Path, rel: &str, before: &Option<Vec<u8>>) -> bool {
