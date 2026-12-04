@@ -4,6 +4,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -167,6 +168,78 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let _ = fs::remove_file(&outside);
     let _ = fs::remove_file(&outside_partial);
     let _ = fs::remove_file(&linked);
+}
+
+#[test]
+fn a_readonly_alias_and_a_private_partial_stay_unwritten() {
+    let repo = repo("alias");
+    fs::create_dir_all(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    fs::hard_link(
+        repo.join("generated/out.txt"),
+        repo.join("src/.land-partial"),
+    )
+    .unwrap();
+    fs::set_permissions(
+        repo.join("generated/out.txt"),
+        fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    let aliased = land(&repo);
+    assert_eq!(text(&aliased, "reason"), "hardlink-escape");
+    assert_eq!(number(&aliased, "writes"), 0);
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::set_permissions(
+        repo.join("generated/out.txt"),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    fs::set_permissions(repo.join("dirt.txt"), fs::Permissions::from_mode(0o444)).unwrap();
+    fs::hard_link(repo.join("dirt.txt"), repo.join("src/.land-partial")).unwrap();
+    write(&repo, "rollback", b"1\n");
+    let rollback_alias = land(&repo);
+    assert_eq!(text(&rollback_alias, "reason"), "hardlink-escape");
+    assert_eq!(number(&rollback_alias, "writes"), 0);
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::remove_file(repo.join("rollback")).unwrap();
+    fs::set_permissions(repo.join("dirt.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_file(repo.join("src/.land-partial")).unwrap();
+    write(&repo, "src/.land-partial", b"private-material:token\n");
+    let leaked = land(&repo);
+    assert_eq!(text(&leaked, "reason"), "private-leakage");
+    assert_eq!(number(&leaked, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    write(&repo, "interrupt", b"1\n");
+    let held = land(&repo);
+    assert_eq!(text(&held, "reason"), "private-leakage");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"private-material:token\n"
+    );
+    fs::remove_file(repo.join("interrupt")).unwrap();
+    write(&repo, "rollback", b"1\n");
+    let held_back = land(&repo);
+    assert_eq!(text(&held_back, "reason"), "private-leakage");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let model = dispatch(&["sim", "land", "foreign"]);
+    assert_eq!(tag(&model), "world/land-v1");
+    assert_eq!(number(&model, "effects"), 0);
+    assert_eq!(number(&model, "subprocesses"), 0);
+    let _ = fs::remove_dir_all(&repo);
 }
 
 fn repo(name: &str) -> PathBuf {

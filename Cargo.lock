@@ -1422,6 +1422,7 @@ dependencies = [
 name = "sim-lib-world"
 version = "0.1.30"
 dependencies = [
+ "rustix",
  "sha2",
  "sim-artifact-facet",
  "sim-conformance-core 0.2.0",
