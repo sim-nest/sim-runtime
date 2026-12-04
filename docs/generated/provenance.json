@@ -20,13 +20,13 @@
       }
     }
   },
-  "generation_timestamp": "2026-12-04T18:40:48+01:00",
+  "generation_timestamp": "2026-12-04T18:56:02+01:00",
   "generator": "xtask repo-contract v1",
-  "git_commit": "fb27f2205d323266535de1ebe9a7055a4ba211f4",
+  "git_commit": "26a5d0617564d0a031213f550ae9b3ce669b3219",
   "regeneration_command": "cargo run -p xtask -- simdoc",
   "repo": "sim-runtime",
   "schema": "sim.provenance.v1",
-  "source_commit": "fb27f2205d323266535de1ebe9a7055a4ba211f4",
+  "source_commit": "26a5d0617564d0a031213f550ae9b3ce669b3219",
   "source_remote": "https://github.com/sim-nest/sim-runtime",
   "validation_commands": [
     "cargo fmt --all --check",
@@ -42,9 +42,9 @@
     "cargo run -p xtask -- validation-matrix --check --repo .",
     "cargo run -p xtask -- crate-catalog --check --repo ."
   ],
-  "workspace_hash": "680dd96508598ef0",
+  "workspace_hash": "f7bfc26b0e76ec72",
   "workspace_hash_algorithm": "fnv1a64",
-  "workspace_hash_input_count": 1042,
+  "workspace_hash_input_count": 1043,
   "workspace_hash_inputs": [
     ".github/workflows/authorship.yml",
     ".github/workflows/ci.yml",
@@ -891,6 +891,7 @@
     "crates/sim-lib-world/src/land_checkout.rs",
     "crates/sim-lib-world/src/land_checkout_fd.rs",
     "crates/sim-lib-world/src/land_checkout_hold_tests.rs",
+    "crates/sim-lib-world/src/land_checkout_scan.rs",
     "crates/sim-lib-world/src/land_checkout_tests.rs",
     "crates/sim-lib-world/src/land_drive.rs",
     "crates/sim-lib-world/src/land_memory.rs",
