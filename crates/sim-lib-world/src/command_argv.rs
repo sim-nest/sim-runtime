@@ -13,9 +13,11 @@ pub(crate) fn dispatch_argv(
     lib: &WorldCommandLib,
     argv: &[String],
 ) -> std::result::Result<Datum, String> {
+    admit_load(lib.grant.as_deref()).map_err(|error| crate::grant::refusal_reason(&error))?;
     let entry = WorldEntrypoint {
         product: lib.product.clone(),
         load: lib.load.clone(),
+        grant: lib.grant.clone(),
     };
     match entry.dispatch(argv).map_err(|error| error.to_string())? {
         Outcome::Value(value) => Ok(value),
