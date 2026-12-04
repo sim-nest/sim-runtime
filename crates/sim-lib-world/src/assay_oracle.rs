@@ -438,6 +438,7 @@ pub(crate) fn closure_rows(graph: &[String]) -> Vec<Datum> {
     rows.push(Datum::String(include_str!("prove_eval.rs").to_owned()));
     rows.push(Datum::String(include_str!("proof_main.rs").to_owned()));
     rows.push(Datum::String(include_str!("prove_worker.rs").to_owned()));
+    rows.push(Datum::String(include_str!("ubuntu_worker.rs").to_owned()));
     rows.push(Datum::String(include_str!("prove_run.rs").to_owned()));
     rows.push(Datum::String(include_str!("prove.rs").to_owned()));
     rows.push(Datum::String(include_str!("prove_view.rs").to_owned()));

@@ -187,9 +187,7 @@ fn worker_program() -> Result<PathBuf, String> {
     if let Ok(path) = std::env::var("SIM_UBUNTU_CATALOG_WORKER") {
         return existing_file(PathBuf::from(path));
     }
-    let sibling = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../sim-platform-lc00/target/debug/sim-ubuntu-catalog-worker");
-    existing_file(sibling)
+    existing_file(PathBuf::from(env!("SIM_WORLD_UBUNTU_WORKER")))
 }
 
 fn existing_file(path: PathBuf) -> Result<PathBuf, String> {
