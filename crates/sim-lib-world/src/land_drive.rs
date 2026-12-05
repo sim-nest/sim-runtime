@@ -35,6 +35,14 @@ impl Fault {
 }
 
 pub(crate) fn foreign() -> Result<Law, Fault> {
+    foreign_merged().map(|(law, _)| law)
+}
+
+pub(crate) fn foreign_postimage() -> Result<Vec<u8>, Fault> {
+    foreign_merged().map(|(_, bytes)| bytes)
+}
+
+fn foreign_merged() -> Result<(Law, Vec<u8>), Fault> {
     let actor = model::owner("owner/src")?;
     let (mut store, base) = model::seed("alpha", &[("src/a.txt", "a\nb\nc\n")])?;
     let mut invokes = 0;
@@ -75,8 +83,11 @@ pub(crate) fn foreign() -> Result<Law, Fault> {
         return Err(Fault::Bound);
     };
     let merged = model::file("A\nb\nC\n")?;
+    let Some(postimage) = files.get("src/a.txt").and_then(|image| image.bytes.clone()) else {
+        return Err(Fault::Bound);
+    };
     if seen != &tip
-        || files.get("src/a.txt") != Some(&merged)
+        || merged.bytes.as_deref() != Some(postimage.as_slice())
         || store.tip("alpha").as_ref() != Some(&tip)
         || store.image_at("alpha", &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
     {
@@ -92,10 +103,13 @@ pub(crate) fn foreign() -> Result<Law, Fault> {
     {
         return Err(Fault::Bound);
     }
-    Ok(Law {
-        detail: "would-commit applied kept same 1".to_owned(),
-        invokes,
-    })
+    Ok((
+        Law {
+            detail: "would-commit applied kept same 1".to_owned(),
+            invokes,
+        },
+        postimage,
+    ))
 }
 
 pub(crate) fn replay() -> Result<Law, Fault> {

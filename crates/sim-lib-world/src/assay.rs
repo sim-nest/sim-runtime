@@ -523,7 +523,7 @@ pub(crate) fn variant_bytes(delta: &str, fact: &str) -> String {
     }
 }
 
-fn order_only_change(before: &str, after: &str) -> bool {
+pub(crate) fn order_only_change(before: &str, after: &str) -> bool {
     let left = trimmed_lines(before);
     let right = trimmed_lines(after);
     if left == right {

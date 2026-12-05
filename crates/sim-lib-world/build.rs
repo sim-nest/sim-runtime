@@ -26,6 +26,8 @@ mod closure_flag;
 mod content;
 #[path = "build/parse.rs"]
 mod parse;
+#[path = "build/proof_bin.rs"]
+mod proof_bin;
 #[path = "build/sha256.rs"]
 mod sha256;
 #[path = "build/tree.rs"]
@@ -316,6 +318,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build/content.rs");
     println!("cargo:rerun-if-changed=build/tree.rs");
     println!("cargo:rerun-if-changed=build/sha256.rs");
+    proof_bin::compile();
 }
 
 struct Domain {

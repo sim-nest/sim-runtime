@@ -11,7 +11,10 @@ use sim_kernel::{
 };
 
 use crate::canary;
-use crate::command_steps::{compose, envelope_args, eval_error, load_receipt, publish, refusal};
+use crate::command_steps::{
+    RetainedGrant, compose, envelope_args, eval_error, load_receipt, publish, refusal,
+    retained_grant,
+};
 pub(crate) use crate::command_steps::{recorded_lines, render};
 use crate::deliver;
 use crate::grant::ModelDomainGrant;
@@ -53,6 +56,9 @@ pub struct ModelDomainLoad {
 pub struct WorldCommandLib {
     product: WorldProduct,
     load: Option<ModelDomainLoad>,
+    /// Admission for `load`. It stays with this library, so a later call
+    /// re-reads the same owner.
+    grant: Option<Arc<ModelDomainGrant>>,
 }
 
 impl WorldCommandLib {
@@ -61,6 +67,7 @@ impl WorldCommandLib {
         Ok(Self {
             product: WorldProduct::bundled()?,
             load: None,
+            grant: None,
         })
     }
 
@@ -68,14 +75,14 @@ impl WorldCommandLib {
     ///
     /// # Errors
     /// Returns an error when the bundled providers fail to qualify, or when
-    /// `load` omits the provider, loader, or artifact.
+    /// `load` is not the qualified provider, loader, and artifact.
     pub fn for_model_load(load: ModelDomainLoad) -> std::result::Result<Self, crate::WorldError> {
-        require_load_field("provider", &load.provider)?;
-        require_load_field("loader", &load.loader)?;
-        require_load_field("artifact", &load.artifact)?;
+        crate::grant::require_qualified_model_load(&load)?;
+        let grant = Arc::new(ModelDomainGrant::issue(load.clone())?);
         Ok(Self {
             product: WorldProduct::bundled()?,
             load: Some(load),
+            grant: Some(grant),
         })
     }
 
@@ -90,9 +97,11 @@ impl WorldCommandLib {
         require_load_field("provider", &load.provider)?;
         require_load_field("loader", &load.loader)?;
         require_load_field("artifact", &load.artifact)?;
+        let grant = Arc::new(ModelDomainGrant::issue(load.clone())?);
         Ok(Self {
             product: WorldProduct::declared(declarations)?,
             load: Some(load),
+            grant: Some(grant),
         })
     }
 
@@ -101,9 +110,13 @@ impl WorldCommandLib {
     /// # Errors
     /// Returns the entrypoint refusal or evaluation error.
     pub(crate) fn run(&self, argv: &[String]) -> std::result::Result<Datum, crate::WorldError> {
+        if !maintains_owner(argv) {
+            admit_load(self.grant.as_deref())?;
+        }
         let entry = WorldEntrypoint {
             product: self.product.clone(),
             load: self.load.clone(),
+            grant: self.grant.clone(),
         };
         match entry
             .dispatch(argv)
@@ -139,6 +152,21 @@ pub fn run_fresh_command(
     ])
 }
 
+fn maintains_owner(argv: &[String]) -> bool {
+    argv.len() == 2
+        && matches!(
+            argv.get(1).map(String::as_str),
+            Some("replace" | "drop-owner" | "reopen")
+        )
+}
+
+fn admit_load(grant: Option<&ModelDomainGrant>) -> std::result::Result<(), crate::WorldError> {
+    if let Some(grant) = grant {
+        grant.admit()?;
+    }
+    Ok(())
+}
+
 fn require_load_field(name: &str, value: &str) -> std::result::Result<(), crate::WorldError> {
     if value.is_empty() {
         return Err(crate::WorldError::Qualification(format!(
@@ -170,6 +198,7 @@ impl Lib for WorldCommandLib {
             cx.factory().opaque(Arc::new(WorldEntrypoint {
                 product: self.product.clone(),
                 load: self.load.clone(),
+                grant: self.grant.clone(),
             }))?,
         )?;
         Ok(())
@@ -180,6 +209,7 @@ impl Lib for WorldCommandLib {
 struct WorldEntrypoint {
     product: WorldProduct,
     load: Option<ModelDomainLoad>,
+    grant: Option<Arc<ModelDomainGrant>>,
 }
 
 impl Object for WorldEntrypoint {
@@ -201,6 +231,10 @@ impl ObjectCompat for WorldEntrypoint {
 impl Callable for WorldEntrypoint {
     fn call(&self, cx: &mut Cx, args: Args) -> Result<Value> {
         let argv = envelope_args(cx, args.values().first())?;
+        if !maintains_owner(&argv) {
+            admit_load(self.grant.as_deref())
+                .map_err(|error| Error::Eval(crate::grant::refusal_reason(&error)))?;
+        }
         if argv.get(1).map(String::as_str) == Some("compose") {
             let load = self.load.clone().ok_or_else(|| {
                 Error::Eval("world compose requires a model-domain load".to_owned())
@@ -208,10 +242,6 @@ impl Callable for WorldEntrypoint {
             let mut grant = ModelDomainGrant::issue(load).map_err(eval_error)?;
             compose(&self.product, &mut grant, &argv[2..], USAGE)?;
             return cx.factory().bool(true);
-        }
-        if let Some(load) = &self.load {
-            let grant = ModelDomainGrant::issue(load.clone()).map_err(eval_error)?;
-            grant.admit().map_err(eval_error)?;
         }
         self.finish(cx, self.dispatch(&argv)?)
     }
@@ -247,6 +277,15 @@ impl WorldEntrypoint {
                 .why(&argv[2], &argv[3])
                 .map(Outcome::Value)
                 .map_err(eval_error),
+            Some("revoke") if argv.len() == 2 => self.revoke_outcome(),
+            Some("replace" | "drop-owner" | "reopen") if argv.len() == 2 => {
+                match retained_grant(self.grant.as_deref(), argv[1].as_str())? {
+                    RetainedGrant::Refused { call, reason } => {
+                        Ok(Outcome::Refused { call, reason })
+                    }
+                    RetainedGrant::Value(value) => Ok(Outcome::Value(value)),
+                }
+            }
             Some("read-only") if argv.len() == 2 => Ok(Outcome::Value(self.read_only_value())),
             Some("measure") if argv.len() == 3 => match argv[2].as_str() {
                 "status" => self.measure_status_outcome(),
@@ -339,9 +378,9 @@ impl WorldEntrypoint {
             Some("transact") if argv.len() == 3 => transact::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
-            Some("land") if argv.len() == 3 => {
-                land::run(&argv[2]).map(Outcome::Value).map_err(eval_error)
-            }
+            Some("land") if matches!(argv.len(), 3 | 4) => land::run_args(&argv[2..])
+                .map(Outcome::Value)
+                .map_err(eval_error),
             Some("recover") if argv.len() == 3 => recover::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
@@ -401,6 +440,13 @@ impl WorldEntrypoint {
             Some("transfer") if argv.len() == 3 => transfer::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
+            Some("produce") if matches!(argv.len(), 3 | 4) => crate::product::protected::command(
+                &self.product,
+                &argv[2],
+                argv.get(3).map(String::as_str).unwrap_or(""),
+            )
+            .map(Outcome::Value)
+            .map_err(eval_error),
             Some("plan") => self.plan_outcome(&argv[2..]),
             _ => Ok(Outcome::Refused {
                 call: "usage".to_owned(),
@@ -421,6 +467,21 @@ impl WorldEntrypoint {
             }),
             Err(error) => Err(eval_error(error)),
         }
+    }
+
+    /// Selects revocation for this load. The library stays registered.
+    fn revoke_outcome(&self) -> Result<Outcome> {
+        let Some(grant) = &self.grant else {
+            return Ok(Outcome::Refused {
+                call: "revoke".to_owned(),
+                reason: "model load is absent".to_owned(),
+            });
+        };
+        grant.revoke().map_err(eval_error)?;
+        Ok(Outcome::Refused {
+            call: "revoke".to_owned(),
+            reason: "revoked".to_owned(),
+        })
     }
 
     fn measure_status_outcome(&self) -> Result<Outcome> {
@@ -578,6 +639,7 @@ impl WorldEntrypoint {
         let manifest = WorldCommandLib {
             product: self.product.clone(),
             load: self.load.clone(),
+            grant: self.grant.clone(),
         }
         .manifest();
         query::read_only_record(
@@ -621,11 +683,15 @@ impl WorldEntrypoint {
     }
 }
 
-const USAGE: &str = "usage: sim world project KIND FACT VALUE | diff KIND FACT BEFORE AFTER | why CONCLUSION FACT | compose STEPS | read-only | measure status | measure why | measure plan | measure seal | measure stop | measure cleanup | measure missed | assay | plan [text|card] [CONTINUATION] | snapshot DOCUMENT SELECTOR | snapshot-diff BEFORE AFTER SELECTOR | service REALIZATION SELECTOR | service-plan REALIZATION [SELECTOR DESIRED] | release-plan REALIZATION [SELECTOR DESIRED] | release-status REALIZATION | release-why REALIZATION SELECTOR | deliver REALIZATION [SELECTOR DESIRED] | deliver-status REALIZATION [VIEW] | deliver-why REALIZATION SELECTOR [VIEW] | canary REALIZATION SOURCE DESTINATION PURPOSE [issued|spent] | conduct CASE | qualify CASE | schedule CASE | converge CASE | fixed CASE | transact CASE | land CASE | recover CASE | manifest CASE | promote CASE | bind CASE | journal CASE | operate CASE | author CASE | work CASE | fresh EXPORT CHANGE | succeed EXPORT CHANGE | transfer DOCUMENT | seal [DOCUMENT [TARGET]] | universe [DOCUMENT [TARGET]] | seal-diff BEFORE AFTER [TARGET]";
+const USAGE: &str = "usage: sim world project KIND FACT VALUE | diff KIND FACT BEFORE AFTER | why CONCLUSION FACT | compose STEPS | read-only | replace | drop-owner | reopen | measure status | measure why | measure plan | measure seal | measure stop | measure cleanup | measure missed | assay | plan [text|card] [CONTINUATION] | snapshot DOCUMENT SELECTOR | snapshot-diff BEFORE AFTER SELECTOR | service REALIZATION SELECTOR | service-plan REALIZATION [SELECTOR DESIRED] | release-plan REALIZATION [SELECTOR DESIRED] | release-status REALIZATION | release-why REALIZATION SELECTOR | deliver REALIZATION [SELECTOR DESIRED] | deliver-status REALIZATION [VIEW] | deliver-why REALIZATION SELECTOR [VIEW] | canary REALIZATION SOURCE DESTINATION PURPOSE [issued|spent] | conduct CASE | qualify CASE | schedule CASE | converge CASE | fixed CASE | transact CASE | land CASE [ROOT] | recover CASE | manifest CASE | promote CASE | bind CASE | journal CASE | operate CASE | author CASE | work CASE | fresh EXPORT CHANGE | succeed EXPORT CHANGE | transfer DOCUMENT | produce INPUT [DEFECT] | seal [DOCUMENT [TARGET]] | universe [DOCUMENT [TARGET]] | seal-diff BEFORE AFTER [TARGET]";
 
 #[cfg(test)]
 #[path = "command_argv.rs"]
 mod argv_dispatch;
+
+#[cfg(test)]
+#[path = "command_currentness.rs"]
+mod currentness;
 
 #[cfg(test)]
 #[doc = "Runs one shipped argument list through the loaded entrypoint."]
