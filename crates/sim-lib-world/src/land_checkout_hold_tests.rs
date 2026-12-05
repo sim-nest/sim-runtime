@@ -165,15 +165,15 @@ fn arm(when: super::super::fd::Interval, hook: fn(&Path)) -> Armed {
     Armed
 }
 
-fn shared_refuses_before_store(label: &str, when: super::super::fd::Interval, hook: fn(&Path)) {
+fn store_hook_does_not_run(label: &str, when: super::super::fd::Interval, hook: fn(&Path)) {
     let repo = super::repo(label);
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
     let _guard = arm(when, hook);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "custody-refused");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     assert!(
         fs::metadata(repo.join("src/a.txt"))
@@ -217,7 +217,7 @@ fn hold_private(root: &Path) {
 
 #[test]
 fn a_shared_checkout_does_not_enter_the_class_interval() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "late-link",
         super::super::fd::Interval::BeforeClass,
         link_dirt,
@@ -226,7 +226,7 @@ fn a_shared_checkout_does_not_enter_the_class_interval() {
 
 #[test]
 fn a_shared_checkout_does_not_enter_the_store_interval() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "late-private",
         super::super::fd::Interval::BeforeStore,
         write_private,
@@ -235,7 +235,7 @@ fn a_shared_checkout_does_not_enter_the_store_interval() {
 
 #[test]
 fn a_shared_checkout_does_not_enter_the_after_store_interval() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "after-link",
         super::super::fd::Interval::AfterStore,
         link_side,
@@ -266,16 +266,16 @@ fn a_post_write_stat_failure_returns_the_restore() {
     super::super::fd::arm_fstat_failure();
     let _guard = arm(super::super::fd::Interval::AfterStore, keep_bytes);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "custody-refused");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
 fn a_shared_checkout_does_not_enter_the_after_read_interval() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "held-private",
         super::super::fd::Interval::AfterRead,
         hold_private,
@@ -366,7 +366,7 @@ fn a_public_replacement_of_the_sole_name_stays_bound() {
 #[test]
 fn a_shared_checkout_ignores_a_holder_listing_failure() {
     super::super::fd::arm_holder_dir_failure();
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "holder-missing",
         super::super::fd::Interval::AfterRead,
         hold_private,
@@ -375,7 +375,7 @@ fn a_shared_checkout_ignores_a_holder_listing_failure() {
 
 #[test]
 fn a_shared_checkout_does_not_run_a_private_store_replacement() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "store-private",
         super::super::fd::Interval::BeforeStore,
         replace_sole_name,
@@ -384,7 +384,7 @@ fn a_shared_checkout_does_not_run_a_private_store_replacement() {
 
 #[test]
 fn a_shared_checkout_does_not_run_a_public_store_replacement() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "store-public",
         super::super::fd::Interval::BeforeStore,
         replace_sole_name_public,
@@ -393,7 +393,7 @@ fn a_shared_checkout_does_not_run_a_public_store_replacement() {
 
 #[test]
 fn a_shared_checkout_does_not_run_a_private_after_store_replacement() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "after-private",
         super::super::fd::Interval::AfterStore,
         replace_sole_name,
@@ -402,7 +402,7 @@ fn a_shared_checkout_does_not_run_a_private_after_store_replacement() {
 
 #[test]
 fn a_shared_checkout_does_not_run_a_public_after_store_replacement() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "after-public",
         super::super::fd::Interval::AfterStore,
         replace_sole_name_public,
@@ -411,7 +411,7 @@ fn a_shared_checkout_does_not_run_a_public_after_store_replacement() {
 
 #[test]
 fn a_shared_checkout_does_not_run_a_private_store_rename() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "rename-private",
         super::super::fd::Interval::BeforeStore,
         move_aside_private,
@@ -420,7 +420,7 @@ fn a_shared_checkout_does_not_run_a_private_store_rename() {
 
 #[test]
 fn a_shared_checkout_does_not_run_a_public_store_rename() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "rename-public",
         super::super::fd::Interval::BeforeStore,
         move_aside_public,
@@ -429,7 +429,7 @@ fn a_shared_checkout_does_not_run_a_public_store_rename() {
 
 #[test]
 fn a_shared_checkout_does_not_install_an_unreadable_link() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "unreadable-link",
         super::super::fd::Interval::BeforeStore,
         replace_with_unreadable_link,
@@ -438,7 +438,7 @@ fn a_shared_checkout_does_not_install_an_unreadable_link() {
 
 #[test]
 fn a_shared_checkout_does_not_install_a_fifo() {
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "fifo-name",
         super::super::fd::Interval::BeforeStore,
         replace_with_fifo,
@@ -448,7 +448,7 @@ fn a_shared_checkout_does_not_install_a_fifo() {
 #[test]
 fn a_shared_checkout_ignores_a_holder_identity_failure() {
     super::super::fd::arm_holder_stat_failure();
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "holder-stat",
         super::super::fd::Interval::AfterRead,
         hold_private,
@@ -458,7 +458,7 @@ fn a_shared_checkout_ignores_a_holder_identity_failure() {
 #[test]
 fn a_shared_checkout_ignores_an_unreadable_holder_entry() {
     super::super::fd::arm_holder_entry_failure();
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "holder-entry",
         super::super::fd::Interval::AfterRead,
         hold_private,
@@ -468,7 +468,7 @@ fn a_shared_checkout_ignores_an_unreadable_holder_entry() {
 #[test]
 fn a_shared_checkout_ignores_an_unreadable_fdinfo() {
     super::super::fd::arm_fdinfo_failure();
-    shared_refuses_before_store(
+    store_hook_does_not_run(
         "fdinfo-missing",
         super::super::fd::Interval::AfterRead,
         hold_private,

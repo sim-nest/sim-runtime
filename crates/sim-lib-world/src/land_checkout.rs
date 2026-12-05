@@ -5,14 +5,14 @@
 
 //! Checkout landing for one real git worktree.
 //!
-//! The foreign postimage comes from the published landing law. This module
-//! writes that postimage only when the worktree is this process's
-//! single-writer session, and it does not create a git commit. An empty
-//! directory is opened as that session for this call. A directory that
-//! already has names cannot be opened and refuses before a write. The
-//! session replaces the foreign bytes under its own lock. A second call
-//! writes nothing. A shared worktree reports zero writes and leaves every
-//! name and byte in place. An interrupt classifies
+//! The foreign postimage comes from the published landing law. A write
+//! freezes the caller-selected directory, re-reads the pinned file through
+//! a descriptor opened before that freeze, and publishes only when the
+//! foreign edit and the unrelated bytes are still in place. The result
+//! hashes the bytes read back from that descriptor. A second call writes
+//! nothing. A directory that cannot be frozen is refused before a write,
+//! and the writer's names and bytes stay. A symlink root is refused before
+//! any mount. The call does not create a git commit. An interrupt classifies
 //! a partial name and leaves the worktree bytes in place. A symlink is not
 //! followed, including a symlink root written with a trailing slash or a
 //! symlink at `src`. A hard link is classified before its bytes are scanned,
@@ -63,7 +63,6 @@ struct Observed {
 
 #[derive(Debug)]
 enum Stop {
-    Landed,
     Already,
     Absent,
     Interrupted,
@@ -82,7 +81,6 @@ enum Stop {
 /// # Errors
 /// Returns an error when the record cannot be represented.
 pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
-    let _held = established(Path::new(root));
     let postimage = match drive::foreign_postimage() {
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
@@ -94,17 +92,6 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
         Err(_) => gap("", "bound", "", 0),
     }
-}
-
-fn established(root: &Path) -> Option<custody::Mount> {
-    if custody::session(root) {
-        return None;
-    }
-    let nonempty = fs::read_dir(root).ok()?.next().is_some();
-    if nonempty {
-        return None;
-    }
-    custody::mount(root).ok()
 }
 
 fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
@@ -145,18 +132,19 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     } else if seen.current == BASE {
         Stop::Absent
     } else if seen.current == FOREIGN {
-        match seen.pin.as_ref() {
-            Some(_pin) => match write_postimage(postimage, &seen.current, root) {
-                Ok(()) => Stop::Landed,
-                Err(stop) => stop,
-            },
-            None => Stop::Bound,
+        if seen.pin.is_none() {
+            Stop::Bound
+        } else {
+            return match custody::publish(seen, postimage) {
+                Ok(read_back) => success(seen, &read_back, "landed", 1),
+                Err(stop) => report(seen, stop),
+            };
         }
     } else {
         Stop::Bound
     };
     if matches!(outcome, Stop::Alias | Stop::Escape | Stop::Leak) {
-        return report(seen, postimage, outcome);
+        return report(seen, outcome);
     }
     if head_of(root).as_deref() != Some(seen.head.as_str()) {
         return gap(&seen.head, "bound", &seen.head, 0);
@@ -166,7 +154,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
-    report(seen, postimage, outcome)
+    report(seen, outcome)
 }
 
 /// The pinned inode has no directory name. Classify the name that stands
@@ -187,11 +175,10 @@ fn replaced_name(seen: &Observed) -> Result<Datum, WorldError> {
     }
 }
 
-fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, WorldError> {
-    let writes = u64::from(matches!(outcome, Stop::Landed));
+fn report(seen: &Observed, outcome: Stop) -> Result<Datum, WorldError> {
+    let writes = 0;
     match outcome {
-        Stop::Landed => success(seen, postimage, "landed", writes),
-        Stop::Already => success(seen, postimage, "already-landed", writes),
+        Stop::Already => success(seen, &seen.current, "already-landed", writes),
         Stop::Absent => gap(&seen.head, "foreign-absent", &seen.head, writes),
         Stop::Interrupted => gap(&seen.head, "interrupted", &seen.head, writes),
         Stop::RolledBack => gap(&seen.head, "rolled-back", &seen.head, writes),
@@ -275,13 +262,6 @@ fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
         Err(Stop::Leak) => Stop::Leak,
         _ => Stop::Bound,
     }
-}
-
-fn write_postimage(bytes: &[u8], original: &[u8], root: &Path) -> Result<(), Stop> {
-    if !custody::session(root) {
-        return Err(Stop::Custody);
-    }
-    custody::replace(root, original, bytes)
 }
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {

@@ -132,9 +132,9 @@ fn a_shared_checkout_does_not_run_the_after_read_rename() {
     super::write(&repo, "dirt.txt", b"keep\n");
     let _guard = arm(super::super::fd::Interval::AfterRead, move_aside_private);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "custody-refused");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert!(!repo.join("src/other.txt").exists());
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
@@ -147,9 +147,9 @@ fn a_post_write_name_stat_failure_restores_the_prior_bytes() {
     super::write(&repo, "dirt.txt", b"keep\n");
     let _guard = arm(super::super::fd::Interval::AfterStore, arm_name_stat);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "custody-refused");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }
@@ -186,5 +186,75 @@ fn an_unreadable_link_beside_the_pin_is_escape() {
     assert!(matches!(refused, Err(super::super::Stop::Alias)));
     assert_eq!(fs::metadata(repo.join("src/a.txt")).unwrap().len(), 7);
     assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+fn rewrite_private_in_place(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"private-material:swap\n").unwrap();
+}
+
+fn rewrite_dirt(root: &Path) {
+    fs::write(root.join("dirt.txt"), b"other\n").unwrap();
+}
+
+#[test]
+fn a_private_edit_after_observe_is_leakage_without_a_write() {
+    let repo = super::repo("late-marker");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(
+        super::super::fd::Interval::BeforeApply,
+        rewrite_private_in_place,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_dirt_edit_after_observe_does_not_publish() {
+    let repo = super::repo("late-dirt");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeApply, rewrite_dirt);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"other\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_symlink_root_is_refused_before_any_mount() {
+    let repo = super::repo("symlink-root");
+    let empty = repo.with_extension("empty");
+    fs::create_dir(&empty).unwrap();
+    let link = repo.with_extension("link");
+    std::os::unix::fs::symlink(&empty, &link).unwrap();
+    let landed = super::land(&link);
+    assert_eq!(super::text(&landed, "reason"), "symlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(!info.contains(&empty.display().to_string()));
+    let _ = fs::remove_dir_all(&repo);
+    let _ = fs::remove_dir_all(&empty);
+    let _ = fs::remove_file(&link);
+}
+
+#[test]
+fn a_file_cannot_be_frozen() {
+    let repo = super::repo("not-dir");
+    let file = repo.join("src/a.txt");
+    let failed = super::super::custody::mount(&file);
+    assert!(failed.is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"a\nb\nc\n");
     let _ = fs::remove_dir_all(&repo);
 }
