@@ -93,6 +93,7 @@ pub(super) enum Rel {
     Bytes(Vec<u8>),
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Written {
     file: File,
     dev: u64,
@@ -164,6 +165,7 @@ pub(super) fn retain_existing(src: &Src) -> Result<(), Stop> {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn write_partial(src: &Src, bytes: &[u8]) -> Result<Written, Stop> {
     retain_existing(src)?;
     let file = unnamed(src, bytes)?;
@@ -304,6 +306,7 @@ pub(super) fn read_name(src: &Src, name: &str) -> Result<Vec<u8>, Stop> {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn publish(
     src: &Src,
     written: &Written,
@@ -336,6 +339,7 @@ pub(super) fn pin(src: &Src, file: &File, name: &str) -> Result<(), Stop> {
     linkat(file, "", &src.fd, name, AtFlags::EMPTY_PATH).map_err(stop_io)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn install(
     src: &Src,
     held: &File,
@@ -491,6 +495,7 @@ fn relative_parts(path: &str) -> bool {
     seen
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
     let stat = fstat(held).map_err(stop_io)?;
     if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_nlink != 0 {
@@ -510,9 +515,13 @@ fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Interval {
     BeforeApply,
+    #[cfg_attr(not(test), allow(dead_code))]
     BeforeClass,
+    #[cfg_attr(not(test), allow(dead_code))]
     BeforeStore,
+    #[cfg_attr(not(test), allow(dead_code))]
     AfterRead,
+    #[cfg_attr(not(test), allow(dead_code))]
     AfterStore,
 }
 

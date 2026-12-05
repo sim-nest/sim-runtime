@@ -12,6 +12,8 @@
 //! descriptor is identified with `fstat` after `O_PATH`, including an
 //! unlinked inode.
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 

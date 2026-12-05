@@ -15,6 +15,8 @@
 //! does not see another process. A descriptor opened after the scan can
 //! still write.
 
+#![cfg_attr(not(test), allow(dead_code))]
+
 #[cfg(test)]
 use std::cell::Cell;
 use std::fs::File;

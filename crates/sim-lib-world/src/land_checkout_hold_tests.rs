@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -165,6 +165,28 @@ fn arm(when: super::super::fd::Interval, hook: fn(&Path)) -> Armed {
     Armed
 }
 
+fn shared_refuses_before_store(label: &str, when: super::super::fd::Interval, hook: fn(&Path)) {
+    let repo = super::repo(label);
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(when, hook);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert!(
+        fs::metadata(repo.join("src/a.txt"))
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+    assert!(!repo.join("src/other.txt").exists());
+    assert!(!repo.join("src/a-link.txt").exists());
+    assert!(!repo.join("src/extra.txt").exists());
+    let _ = fs::remove_dir_all(&repo);
+}
+
 fn link_dirt(root: &Path) {
     let target = root.join("src/a.txt");
     let dirt = root.join("dirt.txt");
@@ -194,49 +216,30 @@ fn hold_private(root: &Path) {
 }
 
 #[test]
-fn a_link_added_after_observation_is_escape() {
-    let repo = super::repo("late-link");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::BeforeClass, link_dirt);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
-}
-
-#[test]
-fn a_private_edit_before_the_store_is_not_published() {
-    let repo = super::repo("late-private");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::BeforeStore, write_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "private-leakage");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+fn a_shared_checkout_does_not_enter_the_class_interval() {
+    shared_refuses_before_store(
+        "late-link",
+        super::super::fd::Interval::BeforeClass,
+        link_dirt,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_link_added_after_the_write_is_restored_and_escape() {
-    let repo = super::repo("after-link");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::AfterStore, link_side);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    assert_eq!(fs::read(repo.join("src/a-link.txt")).unwrap(), b"A\nb\nc\n");
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
+fn a_shared_checkout_does_not_enter_the_store_interval() {
+    shared_refuses_before_store(
+        "late-private",
+        super::super::fd::Interval::BeforeStore,
+        write_private,
+    );
+}
+
+#[test]
+fn a_shared_checkout_does_not_enter_the_after_store_interval() {
+    shared_refuses_before_store(
+        "after-link",
+        super::super::fd::Interval::AfterStore,
+        link_side,
+    );
 }
 
 #[test]
@@ -263,7 +266,7 @@ fn a_post_write_stat_failure_returns_the_restore() {
     super::super::fd::arm_fstat_failure();
     let _guard = arm(super::super::fd::Interval::AfterStore, keep_bytes);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "rolled-back");
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
@@ -271,20 +274,12 @@ fn a_post_write_stat_failure_returns_the_restore() {
 }
 
 #[test]
-fn a_descriptor_edit_after_the_read_is_not_published() {
-    let repo = super::repo("held-private");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "private-leakage");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+fn a_shared_checkout_does_not_enter_the_after_read_interval() {
+    shared_refuses_before_store(
+        "held-private",
+        super::super::fd::Interval::AfterRead,
+        hold_private,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 fn replace_sole_name(root: &Path) {
@@ -369,210 +364,113 @@ fn a_public_replacement_of_the_sole_name_stays_bound() {
 }
 
 #[test]
-fn a_missing_holder_listing_does_not_publish() {
-    let repo = super::repo("holder-missing");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
+fn a_shared_checkout_ignores_a_holder_listing_failure() {
     super::super::fd::arm_holder_dir_failure();
-    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+    shared_refuses_before_store(
+        "holder-missing",
+        super::super::fd::Interval::AfterRead,
+        hold_private,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_private_replacement_before_the_store_is_leakage() {
-    let repo = super::repo("store-private");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::BeforeStore, replace_sole_name);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "private-leakage");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+fn a_shared_checkout_does_not_run_a_private_store_replacement() {
+    shared_refuses_before_store(
+        "store-private",
+        super::super::fd::Interval::BeforeStore,
+        replace_sole_name,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_public_replacement_before_the_store_stays_bound() {
-    let repo = super::repo("store-public");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(
+fn a_shared_checkout_does_not_run_a_public_store_replacement() {
+    shared_refuses_before_store(
+        "store-public",
         super::super::fd::Interval::BeforeStore,
         replace_sole_name_public,
     );
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_private_replacement_after_the_store_is_leakage() {
-    let repo = super::repo("after-private");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::AfterStore, replace_sole_name);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "private-leakage");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+fn a_shared_checkout_does_not_run_a_private_after_store_replacement() {
+    shared_refuses_before_store(
+        "after-private",
+        super::super::fd::Interval::AfterStore,
+        replace_sole_name,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_public_replacement_after_the_store_stays_bound() {
-    let repo = super::repo("after-public");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(
+fn a_shared_checkout_does_not_run_a_public_after_store_replacement() {
+    shared_refuses_before_store(
+        "after-public",
         super::super::fd::Interval::AfterStore,
         replace_sole_name_public,
     );
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_private_rename_before_the_store_is_leakage() {
-    let repo = super::repo("rename-private");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::BeforeStore, move_aside_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "private-leakage");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+fn a_shared_checkout_does_not_run_a_private_store_rename() {
+    shared_refuses_before_store(
+        "rename-private",
+        super::super::fd::Interval::BeforeStore,
+        move_aside_private,
     );
-    assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_public_rename_before_the_store_stays_bound() {
-    let repo = super::repo("rename-public");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::BeforeStore, move_aside_public);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
-    assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
+fn a_shared_checkout_does_not_run_a_public_store_rename() {
+    shared_refuses_before_store(
+        "rename-public",
+        super::super::fd::Interval::BeforeStore,
+        move_aside_public,
+    );
 }
 
 #[test]
-fn an_unreadable_hard_link_is_escape_without_a_byte_scan() {
-    let repo = super::repo("unreadable-link");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(
+fn a_shared_checkout_does_not_install_an_unreadable_link() {
+    shared_refuses_before_store(
+        "unreadable-link",
         super::super::fd::Interval::BeforeStore,
         replace_with_unreadable_link,
     );
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::metadata(repo.join("src/a.txt")).unwrap().len(), 7);
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_fifo_replacement_returns_bound_without_blocking() {
-    let repo = super::repo("fifo-name");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
-    let _guard = arm(super::super::fd::Interval::BeforeStore, replace_with_fifo);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert!(
-        fs::metadata(repo.join("src/a.txt"))
-            .unwrap()
-            .file_type()
-            .is_fifo()
+fn a_shared_checkout_does_not_install_a_fifo() {
+    shared_refuses_before_store(
+        "fifo-name",
+        super::super::fd::Interval::BeforeStore,
+        replace_with_fifo,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn a_failed_holder_identity_does_not_publish() {
-    let repo = super::repo("holder-stat");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
+fn a_shared_checkout_ignores_a_holder_identity_failure() {
     super::super::fd::arm_holder_stat_failure();
-    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+    shared_refuses_before_store(
+        "holder-stat",
+        super::super::fd::Interval::AfterRead,
+        hold_private,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn an_unreadable_holder_entry_does_not_publish() {
-    let repo = super::repo("holder-entry");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
+fn a_shared_checkout_ignores_an_unreadable_holder_entry() {
     super::super::fd::arm_holder_entry_failure();
-    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+    shared_refuses_before_store(
+        "holder-entry",
+        super::super::fd::Interval::AfterRead,
+        hold_private,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
-fn an_unreadable_fdinfo_does_not_publish() {
-    let repo = super::repo("fdinfo-missing");
-    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
-    super::write(&repo, "dirt.txt", b"keep\n");
+fn a_shared_checkout_ignores_an_unreadable_fdinfo() {
     super::super::fd::arm_fdinfo_failure();
-    let _guard = arm(super::super::fd::Interval::AfterRead, hold_private);
-    let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "bound");
-    assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
+    shared_refuses_before_store(
+        "fdinfo-missing",
+        super::super::fd::Interval::AfterRead,
+        hold_private,
     );
-    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
 }

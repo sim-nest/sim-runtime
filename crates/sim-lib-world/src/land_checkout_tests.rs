@@ -19,7 +19,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[test]
 fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
-    let repo = repo("foreign");
+    let (mount, repo) = custody_repo("foreign");
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     write(&repo, "dirt.txt", b"keep\n");
     fs::create_dir(repo.join("generated")).unwrap();
@@ -47,6 +47,69 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
     assert_eq!(number(&second, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(rev_parse(&repo), head);
+    drop(mount);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_shared_checkout_refuses_before_a_mutation() {
+    let repo = repo("shared");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    write(&repo, "src/.land-partial", b"partial-prefix-not-plan\n");
+    let first = land(&repo);
+    assert_eq!(text(&first, "reason"), "custody-refused");
+    assert_eq!(number(&first, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"partial-prefix-not-plan\n"
+    );
+    let second = land(&repo);
+    assert_eq!(text(&second, "reason"), "custody-refused");
+    assert_eq!(number(&second, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_custody_checkout_reports_private_bytes_without_writing() {
+    let (mount, repo) = custody_repo("private");
+    write(&repo, "src/a.txt", b"private-material:token\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    let landed = land(&repo);
+    assert_eq!(text(&landed, "reason"), "private-leakage");
+    assert_eq!(number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    drop(mount);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_custody_checkout_leaves_bytes_that_are_not_the_foreign_edit() {
+    let (mount, repo) = custody_repo("changed");
+    write(&repo, "src/a.txt", b"changed\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    let landed = land(&repo);
+    assert_eq!(text(&landed, "reason"), "bound");
+    assert_eq!(number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    drop(mount);
     let _ = fs::remove_dir_all(&repo);
 }
 
@@ -153,15 +216,15 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
     write(&repo, "src/.land-partial", b"partial-prefix-not-plan\n");
     let replaced = land(&repo);
-    assert_eq!(text(&replaced, "reason"), "landed");
-    assert_eq!(number(&replaced, "writes"), 1);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(text(&replaced, "reason"), "custody-refused");
+    assert_eq!(number(&replaced, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"partial-prefix-not-plan\n"
     );
     let replaced_again = land(&repo);
-    assert_eq!(text(&replaced_again, "reason"), "already-landed");
+    assert_eq!(text(&replaced_again, "reason"), "custody-refused");
     assert_eq!(number(&replaced_again, "writes"), 0);
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
@@ -440,6 +503,23 @@ fn a_non_utf8_private_marker_is_not_truncated() {
     assert_eq!(fs::read(repo.join("src/.land-partial")).unwrap(), partial);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     let _ = fs::remove_dir_all(&repo);
+}
+
+fn custody_repo(name: &str) -> (super::custody::Mount, PathBuf) {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/lc07-custody-{name}-{id}"));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let mount = super::custody::mount(&root).expect("custody session");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.email", "bo@idipsum.se"]);
+    git(&root, &["config", "user.name", "Bo Herlin"]);
+    fs::create_dir_all(root.join("src")).unwrap();
+    write(&root, "src/a.txt", b"a\nb\nc\n");
+    git(&root, &["add", "src/a.txt"]);
+    git(&root, &["commit", "-m", "base"]);
+    (mount, root)
 }
 
 fn repo(name: &str) -> PathBuf {

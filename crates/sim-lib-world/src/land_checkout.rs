@@ -6,43 +6,18 @@
 //! Checkout landing for one real git worktree.
 //!
 //! The foreign postimage comes from the published landing law. This module
-//! writes that postimage into the worktree and does not create a git commit.
-//! A second call writes nothing. An interrupt leaves a partial name and the
-//! worktree bytes in place. Rollback leaves a partial name and the original
-//! bytes in place. A symlink is not followed, including a symlink root
-//! written with a trailing slash or a symlink at `src`. Writes use the opened
-//! source directory. A hard link is classified before its bytes are scanned,
-//! including when those bytes carry a private marker or when another name
-//! shares that inode. An existing partial is classified and left in place.
-//! Publication copies the held unnamed inode through a descriptor for the
-//! pinned target. An inode that already has a link is not published. A hard
-//! link that appears after observation stays a hard-link escape, including
-//! when the target already holds the postimage. A private edit before the
-//! store is left in place. A descriptor this process still holds for that
-//! inode blocks the store. A missing descriptor listing, or an unreadable
-//! flag word for a descriptor of this process, returns bound and does not
-//! write. A failed publication restores the prior bytes. A stat failure after
-//! the write returns that restore result. When the pinned inode has no
-//! remaining directory link, the name that stands there is classified and
-//! left in place: private bytes are leakage, and any other replacement is
-//! bound. The same classification applies when that link count reaches zero
-//! while the store descriptor is open, and when the count is zero after the
-//! write. A name that no longer refers to that descriptor is classified the
-//! same way, including when the old inode remains linked under another name.
-//! The store stats `a.txt` and compares it with the pin before any
-//! read-write open. A mismatch is classified and that name is not opened.
-//! The open uses nonblocking mode. A cached postimage is not treated as
-//! already landed when the name no longer refers to the pin. A worktree
-//! read stats each component before it opens the final file, and it skips
-//! an identity that was already classified. The last name check is
-//! immediately before the byte write. A name-check error after the write
-//! restores the prior bytes. A rename during the write can still expose
-//! the plan through the old inode until that check restores it. The
-//! advisory lock is not a compare-and-swap. The holder scan does not see
-//! another process.
-//! An identity lookup that fails for a
-//! reason other than a missing descriptor number returns bound and does not
-//! write. A missing number is closed. A read beneath the worktree rejects a
+//! writes that postimage only when the worktree is this process's
+//! single-writer session, and it does not create a git commit. An empty
+//! directory is opened as that session for this call. A directory that
+//! already has names cannot be opened and refuses before a write. The
+//! session replaces the foreign bytes under its own lock. A second call
+//! writes nothing. A shared worktree reports zero writes and leaves every
+//! name and byte in place. An interrupt classifies
+//! a partial name and leaves the worktree bytes in place. A symlink is not
+//! followed, including a symlink root written with a trailing slash or a
+//! symlink at `src`. A hard link is classified before its bytes are scanned,
+//! including when those bytes carry a private marker. Private bytes are
+//! leakage and are left in place. A read beneath the worktree rejects a
 //! symlink at every component.
 
 use std::fs;
@@ -58,6 +33,8 @@ use crate::query;
 
 use super::drive;
 
+#[path = "land_checkout_custody.rs"]
+mod custody;
 #[path = "land_checkout_fd.rs"]
 mod fd;
 
@@ -94,8 +71,10 @@ enum Stop {
     Escape,
     Alias,
     Leak,
+    #[cfg_attr(not(test), allow(dead_code))]
     Unlinked,
     Bound,
+    Custody,
 }
 
 /// Lands the foreign specimen in `root` or returns a checkout gap.
@@ -103,6 +82,7 @@ enum Stop {
 /// # Errors
 /// Returns an error when the record cannot be represented.
 pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
+    let _held = established(Path::new(root));
     let postimage = match drive::foreign_postimage() {
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
@@ -114,6 +94,17 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
         Err(_) => gap("", "bound", "", 0),
     }
+}
+
+fn established(root: &Path) -> Option<custody::Mount> {
+    if custody::session(root) {
+        return None;
+    }
+    let nonempty = fs::read_dir(root).ok()?.next().is_some();
+    if nonempty {
+        return None;
+    }
+    custody::mount(root).ok()
 }
 
 fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
@@ -155,7 +146,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         Stop::Absent
     } else if seen.current == FOREIGN {
         match seen.pin.as_ref() {
-            Some(pin) => match write_postimage(&seen.src, postimage, pin, &seen.current, root) {
+            Some(_pin) => match write_postimage(postimage, &seen.current, root) {
                 Ok(()) => Stop::Landed,
                 Err(stop) => stop,
             },
@@ -209,6 +200,7 @@ fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, Wor
         Stop::Leak => gap(&seen.head, "private-leakage", &seen.head, writes),
         Stop::Unlinked => gap(&seen.head, "bound", &seen.head, writes),
         Stop::Bound => gap(&seen.head, "bound", &seen.head, writes),
+        Stop::Custody => gap(&seen.head, "custody-refused", &seen.head, writes),
     }
 }
 
@@ -285,15 +277,11 @@ fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
     }
 }
 
-fn write_postimage(
-    src: &fd::Src,
-    bytes: &[u8],
-    pin: &std::fs::File,
-    original: &[u8],
-    root: &Path,
-) -> Result<(), Stop> {
-    let written = fd::write_partial(src, bytes)?;
-    fd::publish(src, &written, pin, original, root)
+fn write_postimage(bytes: &[u8], original: &[u8], root: &Path) -> Result<(), Stop> {
+    if !custody::session(root) {
+        return Err(Stop::Custody);
+    }
+    custody::replace(root, original, bytes)
 }
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {

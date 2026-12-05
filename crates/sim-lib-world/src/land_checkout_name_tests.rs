@@ -126,19 +126,16 @@ fn an_unreadable_rename_before_apply_is_escape() {
 }
 
 #[test]
-fn a_private_rename_after_the_read_leaves_the_old_inode() {
+fn a_shared_checkout_does_not_run_the_after_read_rename() {
     let repo = super::repo("after-rename");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
     let _guard = arm(super::super::fd::Interval::AfterRead, move_aside_private);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
     assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(
-        fs::read(repo.join("src/a.txt")).unwrap(),
-        b"private-material:swap\n"
-    );
-    assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert!(!repo.join("src/other.txt").exists());
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }
@@ -150,7 +147,7 @@ fn a_post_write_name_stat_failure_restores_the_prior_bytes() {
     super::write(&repo, "dirt.txt", b"keep\n");
     let _guard = arm(super::super::fd::Interval::AfterStore, arm_name_stat);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "rolled-back");
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");

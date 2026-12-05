@@ -10,7 +10,7 @@ homepage.workspace = true
 publish = true
 
 [dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
+rustix = { version = "1.1.4", features = ["fs", "net"] }
 sha2 = "0.10"
 sim-artifact-facet = "0.2.0"
 sim-conformance-core = "0.3.0"
