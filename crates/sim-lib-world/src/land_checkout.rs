@@ -5,24 +5,23 @@
 
 //! Checkout landing for one real git worktree.
 //!
-//! The foreign postimage comes from the published landing law. Exclusive
-//! access is decided before a mode change, a mount, or a content write. A
-//! visible writable descriptor refuses the call and leaves names, bytes, and
-//! permissions untouched. A checkout with that access freezes the caller
-//! directory, clears write permission for the update, and re-reads the pinned
-//! file through a descriptor opened before the freeze. Permission is restored
-//! on every return. The result hashes the bytes read back under that hold,
-//! including a second call that writes nothing. A directory that cannot be
-//! frozen is refused before a write, and the writer's names and bytes stay.
-//! A symlink root is refused before any mount. The caller path is not
+//! The caller is `sim land checkout PATH`. The foreign postimage comes from
+//! the published landing law. Single-writer control belongs to the identity
+//! that owns the checkout and its parent. The parent admits the call only
+//! when that identity owns it and its mode excludes every other user, and
+//! the checkout is writable by that owner. A shared parent, a checkout the
+//! owner cannot write, or a visible writable descriptor refuses the call
+//! before the first mutation and leaves names, bytes, and permissions
+//! untouched. An admitted call locks the parent and holds that lock through
+//! the final read-back. The result hashes the bytes read back under that
+//! hold, including a second call that writes nothing. The caller path is not
 //! replaced by a canonical path. The call does not create a git commit. An
 //! interrupt classifies a partial name and leaves the worktree bytes in
-//! place. A symlink is not
-//! followed, including a symlink root written with a trailing slash or a
-//! symlink at `src`. A hard link is classified before its bytes are scanned,
-//! including when those bytes carry a private marker. Private bytes are
-//! leakage and are left in place. A read beneath the worktree rejects a
-//! symlink at every component.
+//! place. A symlink is not followed, including a symlink root written with a
+//! trailing slash or a symlink at `src`. A hard link is classified before
+//! its bytes are scanned, including when those bytes carry a private marker.
+//! Private bytes are leakage and are left in place. A read beneath the
+//! worktree rejects a symlink at every component.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -124,12 +123,18 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         return gap(&seen.head, "hardlink-escape", &seen.head, 0);
     }
     let outcome = if marker(root, "interrupt") {
-        match clear_partial(&seen.src) {
-            Ok(()) => Stop::Interrupted,
+        match custody::admit(seen) {
+            Ok(_hold) => match clear_partial(&seen.src) {
+                Ok(()) => Stop::Interrupted,
+                Err(stop) => stop,
+            },
             Err(stop) => stop,
         }
     } else if marker(root, "rollback") {
-        rollback(&seen.src, &seen.current)
+        match custody::admit(seen) {
+            Ok(_hold) => rollback(&seen.src, &seen.current),
+            Err(stop) => stop,
+        }
     } else if seen.current == postimage || seen.current == FOREIGN {
         if seen.pin.is_none() {
             Stop::Bound

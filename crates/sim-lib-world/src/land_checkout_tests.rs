@@ -60,7 +60,7 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
         dirt_mode
     );
     assert_eq!(fs::metadata(&repo).unwrap().permissions().mode(), root_mode);
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn a_directory_without_write_access_refuses_before_a_mutation() {
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"partial-prefix-not-plan\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 struct Writable<'a>(&'a Path);
@@ -117,7 +117,7 @@ fn a_custody_checkout_reports_private_bytes_without_writing() {
     );
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn a_custody_checkout_leaves_bytes_that_are_not_the_foreign_edit() {
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     assert_eq!(tag(&model), "world/land-v1");
     assert_eq!(number(&model, "effects"), 0);
     assert_eq!(number(&model, "subprocesses"), 0);
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
     let _ = fs::remove_file(&outside);
     let _ = fs::remove_file(&outside_partial);
     let _ = fs::remove_file(&linked);
@@ -342,7 +342,7 @@ fn a_readonly_alias_and_a_private_partial_stay_unwritten() {
     assert_eq!(tag(&model), "world/land-v1");
     assert_eq!(number(&model, "effects"), 0);
     assert_eq!(number(&model, "subprocesses"), 0);
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -402,7 +402,7 @@ fn a_private_hard_link_stays_hardlink_escape_and_another_file_still_leaks() {
     );
     assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
         b"private-material:after\n"
     );
     assert!(!repo.join("src/.land-drop").exists());
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -492,7 +492,7 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
         fs::read(repo.join("src/.land-drop")).unwrap(),
         b"keep-drop\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -512,7 +512,7 @@ fn a_linked_inode_is_not_published_onto_the_target() {
         fs::read(repo.join("src/.land-publish")).unwrap(),
         b"fake-publish\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -526,14 +526,19 @@ fn a_non_utf8_private_marker_is_not_truncated() {
     assert_eq!(number(&leaked, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/.land-partial")).unwrap(), partial);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 fn repo(name: &str) -> PathBuf {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root =
+    let parent =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-{name}-{id}"));
-    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&parent);
+    fs::create_dir_all(&parent).unwrap();
+    let mut perms = fs::metadata(&parent).unwrap().permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&parent, perms).unwrap();
+    let root = parent.join("checkout");
     fs::create_dir_all(root.join("src")).unwrap();
     git(&root, &["init", "-b", "main"]);
     git(&root, &["config", "user.email", "bo@idipsum.se"]);
@@ -542,6 +547,19 @@ fn repo(name: &str) -> PathBuf {
     git(&root, &["add", "src/a.txt"]);
     git(&root, &["commit", "-m", "base"]);
     root
+}
+
+pub(super) fn retire(root: &Path) {
+    if let Some(parent) = root.parent()
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("lc07-"))
+    {
+        let _ = fs::remove_dir_all(parent);
+        return;
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 fn land(root: &Path) -> Datum {

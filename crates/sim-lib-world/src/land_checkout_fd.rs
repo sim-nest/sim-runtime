@@ -123,8 +123,8 @@ pub(super) fn open_src(root: &Path) -> Result<Src, Stop> {
 
 /// Opens `src/a.txt` for writing on the same inode `pin` already names.
 ///
-/// The caller opens this descriptor before mounting a freeze. A later path
-/// lookup is not required to publish the postimage.
+/// The landing writes this descriptor. A caller path that no longer names
+/// the inode is not updated.
 pub(super) fn open_writer(root: &Root, pin: &File) -> Result<File, Stop> {
     let pinned = fstat(pin).map_err(stop_io)?;
     if !matches!(classify(&pinned), Kind::File) {
@@ -145,10 +145,6 @@ pub(super) fn open_writer(root: &Root, pin: &File) -> Result<File, Stop> {
 
 pub(super) fn root_fd(root: &Root) -> &OwnedFd {
     &root.fd
-}
-
-pub(super) fn open_from(root: &Root, rel: &str, flags: OFlags) -> Result<Option<File>, Stop> {
-    open_maybe(&root.fd, rel, flags)
 }
 
 pub(super) fn open_root(root: &Path) -> Result<Root, Stop> {

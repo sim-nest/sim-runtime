@@ -31,7 +31,7 @@ fn a_hard_linked_target_is_escape_before_its_bytes_are_scanned() {
         fs::read(repo.join("dirt.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -44,7 +44,7 @@ fn a_hard_linked_foreign_target_is_not_rewritten() {
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("src/a-link.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn a_generated_symlink_is_not_followed() {
         b"private-material:token\n"
     );
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
     let _ = fs::remove_dir_all(&outside);
 }
 
@@ -82,7 +82,7 @@ fn a_same_inode_private_replacement_stays() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:swap\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_changed_target_is_left_when_publication_is_refused() {
     let refused = super::super::fd::install(&src, &held, &gate, b"A\nb\nc\n", &repo);
     assert!(matches!(refused, Err(super::super::Stop::Bound)));
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn rlimit_child() {
         "{refused:?}"
     );
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 struct Armed;
@@ -184,7 +184,7 @@ fn store_hook_does_not_run(label: &str, when: super::super::fd::Interval, hook: 
     assert!(!repo.join("src/other.txt").exists());
     assert!(!repo.join("src/a-link.txt").exists());
     assert!(!repo.join("src/extra.txt").exists());
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 fn link_dirt(root: &Path) {
@@ -253,7 +253,7 @@ fn a_link_on_an_already_landed_target_is_escape() {
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"A\nb\nC\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn a_post_write_stat_failure_returns_the_restore() {
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn a_private_replacement_of_the_sole_name_is_leakage() {
         b"private-material:swap\n"
     );
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
@@ -357,7 +357,7 @@ fn a_public_replacement_of_the_sole_name_stays_bound() {
     assert_eq!(super::number(&landed, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
-    let _ = fs::remove_dir_all(&repo);
+    super::retire(&repo);
 }
 
 #[test]
