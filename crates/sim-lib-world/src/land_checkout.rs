@@ -27,11 +27,12 @@
 //! its bytes are scanned, including when those bytes carry a private marker.
 //! Private bytes are leakage and are left in place. A read beneath the
 //! worktree rejects a symlink at every component.
+//! The committed blob is read through a private git directory, so the
+//! checkout configuration is not opened.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -45,6 +46,8 @@ use super::drive;
 mod custody;
 #[path = "land_checkout_fd.rs"]
 mod fd;
+#[path = "land_checkout_git.rs"]
+mod git_read;
 
 const BASE: &[u8] = b"a\nb\nc\n";
 const FOREIGN: &[u8] = b"A\nb\nc\n";
@@ -381,18 +384,7 @@ fn head_of(root: &Path) -> Option<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .output()
-        .ok()?;
-    if output.status.success() {
-        Some(output.stdout)
-    } else {
-        None
-    }
+    git_read::committed(root, args)
 }
 
 fn private_bytes(bytes: &[u8]) -> bool {
