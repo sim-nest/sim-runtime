@@ -4,7 +4,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -152,11 +152,20 @@ fn an_ancestor_opened_before_the_write_is_refused() {
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
     let _clear = ClearHook;
+    let file = repo.join("src/a.txt");
+    let before = fs::symlink_metadata(&file).unwrap();
     super::super::fd::arm_interval(super::super::fd::Interval::BeforeOverwrite, open_hold);
     let landed = super::land(&repo);
     assert_eq!(super::text(&landed, "reason"), "custody-refused");
     assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let after = fs::symlink_metadata(&file).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"A\nb\nc\n");
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!(after.mtime(), before.mtime());
+    assert_eq!(after.mtime_nsec(), before.mtime_nsec());
+    assert_eq!(after.ctime(), before.ctime());
+    assert_eq!(after.ctime_nsec(), before.ctime_nsec());
+    assert_eq!(after.ino(), before.ino());
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&hold);
 }

@@ -107,7 +107,7 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
         Err(_) => return gap("", "bound", "", 0),
     };
     match observe(Path::new(root)) {
-        Ok(seen) => apply(&seen, &postimage),
+        Ok(mut seen) => apply(&mut seen, &postimage),
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
         Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
@@ -116,7 +116,7 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
     }
 }
 
-fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
+fn apply(seen: &mut Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     let root = &seen.root;
     fd::fire(root, fd::Interval::BeforeApply);
     if let Some(pin) = seen.pin.as_ref() {

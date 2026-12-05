@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Kernel query for another open descriptor on one file.
+//!
+//! The query takes a write lease on the caller's open file description.
+//! It does not change mode, names, or bytes, and it is not a directory
+//! lock. Another open descriptor makes the query fail, and the caller
+//! returns before it writes. A successful query keeps the lease until
+//! this guard drops, which is after the read-back.
+
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+
+use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+
+use super::super::Stop;
+
+/// Holds the lease and the previous `SIGIO` action until it drops.
+pub(super) struct OpenGuard {
+    fd: File,
+    previous: SigAction,
+    armed: bool,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = set_lease(self.fd.as_raw_fd(), nix::libc::F_UNLCK);
+            self.armed = false;
+        }
+        restore_sigio(self.previous);
+    }
+}
+
+/// Takes the query on `file`. The caller must already have closed every
+/// other descriptor this process holds for that inode.
+pub(super) fn acquire(file: &File) -> Result<OpenGuard, Stop> {
+    let owned = file.try_clone().map_err(|_| Stop::Custody)?;
+    let previous = ignore_sigio()?;
+    match set_lease(owned.as_raw_fd(), nix::libc::F_WRLCK) {
+        Ok(()) => Ok(OpenGuard {
+            fd: owned,
+            previous,
+            armed: true,
+        }),
+        Err(_) => {
+            restore_sigio(previous);
+            Err(Stop::Custody)
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+fn ignore_sigio() -> Result<SigAction, Stop> {
+    let action = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    // SAFETY: the installed action is ignore, so it has no handler body.
+    // The returned action is restored by the guard or by the error path.
+    unsafe { sigaction(Signal::SIGIO, &action) }.map_err(|_| Stop::Custody)
+}
+
+#[allow(unsafe_code)]
+fn restore_sigio(previous: SigAction) {
+    // SAFETY: `previous` is the action `sigaction` returned for this
+    // process. Restoring it puts that action back. This does not call it.
+    let _ = unsafe { sigaction(Signal::SIGIO, &previous) };
+}
+
+#[allow(unsafe_code)]
+fn set_lease(fd: i32, arg: i32) -> io::Result<()> {
+    // SAFETY: `fd` is an open descriptor this process owns. The command
+    // is `F_SETLEASE` and the argument is a lease type, not a pointer.
+    let rc = unsafe { nix::libc::fcntl(fd, nix::libc::F_SETLEASE, arg) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+    use std::thread;
+
+    use super::super::super::Stop;
+
+    #[test]
+    fn another_open_descriptor_is_refused_and_the_file_stays() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/lc07-open-query");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        fs::write(&path, b"A\nb\nc\n").unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let held = path.clone();
+        let handle = thread::spawn(move || {
+            let extra = File::options().read(true).write(true).open(&held).unwrap();
+            ready_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            drop(extra);
+        });
+        ready_rx.recv().unwrap();
+        let refused = super::acquire(&file);
+        assert!(matches!(refused, Err(Stop::Custody)));
+        let after = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"A\nb\nc\n");
+        assert_eq!(after.mode(), before.mode());
+        assert_eq!(after.mtime(), before.mtime());
+        assert_eq!(after.mtime_nsec(), before.mtime_nsec());
+        assert_eq!(after.ctime(), before.ctime());
+        assert_eq!(after.ctime_nsec(), before.ctime_nsec());
+        assert_eq!(after.ino(), before.ino());
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+        let held_lease = super::acquire(&file).expect("sole descriptor");
+        drop(held_lease);
+        let done = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"A\nb\nc\n");
+        assert_eq!(done.mode(), before.mode());
+        assert_eq!(done.ino(), before.ino());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

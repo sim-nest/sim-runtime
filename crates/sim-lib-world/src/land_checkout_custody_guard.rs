@@ -91,8 +91,9 @@ pub(super) fn git_directory(root: &Path) -> Result<(), Stop> {
 /// The directory mode is set by `mkdir`. The seal is written after both
 /// names and the lock file exist, and it records the creating owner and the
 /// parent timestamp from that moment. A later rename, chmod, or new parent
-/// name changes that timestamp and admission refuses. A failure leaves any
-/// directories this call created; it does not delete the parent.
+/// name changes that timestamp and admission refuses. A refusal before any
+/// name exists reports custody. A failure after a name exists leaves that
+/// name and is not a custody refusal. This call does not delete the parent.
 pub(super) fn provision(checkout: &Path) -> Result<(), Stop> {
     let parent = parent_dir(checkout)?;
     if fs::symlink_metadata(&parent).is_ok() {
@@ -101,7 +102,7 @@ pub(super) fn provision(checkout: &Path) -> Result<(), Stop> {
     origin::ancestors_hold(checkout)?;
     mkdir(&parent, Mode::from_raw_mode(0o700)).map_err(|_| Stop::Custody)?;
     if mkdir(checkout, Mode::from_raw_mode(0o700)).is_err() {
-        return Err(Stop::Custody);
+        return Err(Stop::Bound);
     }
     let lock_path = marker_path(&parent, checkout, ".sim-land.lock")?;
     let seal_path = marker_path(&parent, checkout, ".sim-land.seal")?;
@@ -117,19 +118,23 @@ pub(super) fn provision(checkout: &Path) -> Result<(), Stop> {
     );
     let (lock, seal) = match (lock, seal) {
         (Ok(lock), Ok(seal)) => (lock, seal),
-        _ => return Err(Stop::Custody),
+        _ => return Err(Stop::Bound),
     };
-    let witness = origin::random_witness()?;
+    let witness = origin::random_witness().map_err(|_| Stop::Bound)?;
     let mut lock = File::from(lock);
     if lock.write_all(&witness).is_err() {
-        return Err(Stop::Custody);
+        return Err(Stop::Bound);
     }
-    let sealed = seal_bytes(&parent, checkout, &witness)?;
+    let sealed = seal_bytes(&parent, checkout, &witness).map_err(|_| Stop::Bound)?;
     let mut seal = File::from(seal);
     if seal.write_all(&sealed).is_err() {
-        return Err(Stop::Custody);
+        return Err(Stop::Bound);
     }
-    require_provisioned(checkout)
+    match require_provisioned(checkout) {
+        Ok(()) => Ok(()),
+        Err(Stop::Escape) => Err(Stop::Escape),
+        Err(_) => Err(Stop::Bound),
+    }
 }
 
 /// Reads the provision seal. This creates nothing.

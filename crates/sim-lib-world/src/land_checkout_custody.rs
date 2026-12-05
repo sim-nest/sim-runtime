@@ -13,6 +13,8 @@
 
 #[path = "land_checkout_custody_guard.rs"]
 mod guard;
+#[path = "land_checkout_custody_open.rs"]
+mod open;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -56,7 +58,10 @@ pub(super) enum Decision {
 /// decision. A name that no longer matches the pin is classified with no
 /// lock and no content write. Admission is the next decision. The parent
 /// lock stays held through the read-back.
-pub(super) fn publish(seen: &super::Observed, postimage: &[u8]) -> Result<Decision, super::Stop> {
+pub(super) fn publish(
+    seen: &mut super::Observed,
+    postimage: &[u8],
+) -> Result<Decision, super::Stop> {
     let pin = seen.pin.as_ref().ok_or(super::Stop::Bound)?;
     super::fd::fire(&seen.root, super::fd::Interval::BeforeRevise);
     if !super::fd::names_pin(&seen.src, pin)? {
@@ -73,7 +78,7 @@ pub(super) fn publish(seen: &super::Observed, postimage: &[u8]) -> Result<Decisi
 
 fn revise(
     writer: &mut File,
-    seen: &super::Observed,
+    seen: &mut super::Observed,
     postimage: &[u8],
     session: &guard::Session,
 ) -> Result<Decision, super::Stop> {
@@ -95,6 +100,8 @@ fn revise(
     }
     confirm_rest(seen)?;
     if current == postimage {
+        drop(seen.pin.take());
+        let _sole = open::acquire(writer)?;
         return Ok(Decision::Already(current));
     }
     if current != super::FOREIGN {
@@ -110,6 +117,8 @@ fn revise(
     if !path_names_writer(&seen.root, writer)? {
         return standing(&seen.src);
     }
+    drop(seen.pin.take());
+    let _sole = open::acquire(writer)?;
     let read_back = match overwrite(writer, postimage) {
         Ok(bytes) => bytes,
         Err(stop) => {
