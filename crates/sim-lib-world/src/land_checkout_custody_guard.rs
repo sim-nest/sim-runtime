@@ -200,6 +200,8 @@ pub(super) fn still_bound(session: &Session, checkout: &Path) -> Result<(), Stop
     {
         return Err(Stop::Escape);
     }
+    let lock_path = marker_path(&parent, checkout, ".sim-land.lock")?;
+    origin::same_opened(&session.file, &lock_path, false)?;
     require_provisioned(checkout)
 }
 
@@ -243,15 +245,18 @@ fn lock_parent(path: &Path) -> Result<Session, Stop> {
     .map_err(|_| Stop::Custody)?;
     let file = File::from(fd);
     flock(&file, FlockOperation::LockExclusive).map_err(|_| Stop::Custody)?;
-    let parent = open(
+    let parent_file = open(
         &parent,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|_| Stop::Custody)?;
+    let parent_file = File::from(parent_file);
+    origin::same_opened(&file, &lock_path, false)?;
+    origin::same_opened(&parent_file, &parent, true)?;
     Ok(Session {
         file,
-        parent: File::from(parent),
+        parent: parent_file,
     })
 }
 

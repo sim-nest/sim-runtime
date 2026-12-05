@@ -53,18 +53,39 @@ pub(super) fn ancestors_hold(checkout: &Path) -> Result<(), Stop> {
 
 /// An ordinary user who is not the caller can rename `child_uid`'s entry.
 ///
-/// Root's write bit on `/` and `/home` is the host's own authority. A
-/// sticky bit stops other users; it does not stop the directory owner.
+/// A directory owner who is not the caller and not root can change the
+/// mode, so the current write bit is not the test. Root's write bit on
+/// `/` and `/home` is the host's own authority. A sticky bit stops other
+/// users; it does not stop the directory owner.
 fn ancestor_can_rename(ancestor: &fs::Metadata, child_uid: u32, me: u32) -> bool {
-    let mode = ancestor.mode();
-    let owner = ancestor.uid();
-    let stranger_owns = owner != me && owner != 0;
-    if stranger_owns && mode & 0o200 != 0 {
+    ancestor_owner_can_rename(ancestor.uid(), ancestor.mode(), child_uid, me)
+}
+
+fn ancestor_owner_can_rename(owner: u32, mode: u32, child_uid: u32, me: u32) -> bool {
+    if owner != me && owner != 0 {
         return true;
     }
     let others_can_rename = mode & 0o022 != 0;
     let sticky = mode & 0o1000 != 0;
-    others_can_rename && !(sticky && child_uid == me && !stranger_owns)
+    others_can_rename && !(sticky && child_uid == me)
+}
+
+/// The opened descriptor is still the inode at `path`.
+pub(super) fn same_opened(file: &File, path: &Path, directory: bool) -> Result<(), Stop> {
+    let held = file.metadata().map_err(|_| Stop::Custody)?;
+    let live = fs::symlink_metadata(path).map_err(|_| Stop::Custody)?;
+    if live.file_type().is_symlink() {
+        return Err(Stop::Custody);
+    }
+    let kind_ok = if directory {
+        live.is_dir()
+    } else {
+        live.is_file()
+    };
+    if !kind_ok || live.dev() != held.dev() || live.ino() != held.ino() {
+        return Err(Stop::Custody);
+    }
+    Ok(())
 }
 
 pub(super) fn witness_matches(parent: &Path, checkout: &Path, witness: &str) -> Result<(), Stop> {
@@ -195,4 +216,40 @@ fn walk_born(dir: &Path, seal_born: (i64, u32), depth: u32) -> Result<(), Stop> 
         walk_born(&path, seal_born, depth + 1)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::path::PathBuf;
+
+    use super::{ancestor_owner_can_rename, same_opened};
+
+    #[test]
+    fn a_stranger_owner_can_rename_without_a_write_bit() {
+        assert!(ancestor_owner_can_rename(1002, 0o555, 1001, 1001));
+        assert!(!ancestor_owner_can_rename(0, 0o755, 1001, 1001));
+        assert!(!ancestor_owner_can_rename(1001, 0o700, 1001, 1001));
+        assert!(!ancestor_owner_can_rename(0, 0o1777, 1001, 1001));
+        assert!(ancestor_owner_can_rename(0, 0o777, 1001, 1001));
+    }
+
+    #[test]
+    fn a_replaced_marker_is_not_the_opened_inode() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/lc07-same-opened");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("marker");
+        let mut created = File::create(&path).unwrap();
+        created.write_all(b"one").unwrap();
+        let held = OpenOptions::new().read(true).open(&path).unwrap();
+        let moved = root.join("moved");
+        fs::rename(&path, &moved).unwrap();
+        File::create(&path).unwrap().write_all(b"two").unwrap();
+        assert!(same_opened(&held, &path, false).is_err());
+        assert!(same_opened(&held, &moved, false).is_ok());
+        drop(held);
+        let _ = fs::remove_dir_all(&root);
+    }
 }
