@@ -658,6 +658,37 @@ fn number(value: &Datum, name: &str) -> u64 {
     number.canonical.parse().expect(name)
 }
 
+struct ClearHook;
+
+impl Drop for ClearHook {
+    fn drop(&mut self) {
+        super::fd::clear_interval();
+    }
+}
+
+fn hold_open_window(root: &Path) {
+    let _ = root;
+    let Ok(text) = std::env::var("LAND_CHECKOUT_HOLD_SECS") else {
+        return;
+    };
+    let Ok(secs) = text.parse::<u64>() else {
+        return;
+    };
+    std::thread::sleep(std::time::Duration::from_secs(secs));
+}
+
+/// Runs one `sim land checkout` dispatch for `LAND_CHECKOUT_ROOT`.
+#[test]
+#[ignore = "one process invocation of sim land checkout"]
+fn one_cli_land() {
+    let root = std::env::var("LAND_CHECKOUT_ROOT").expect("LAND_CHECKOUT_ROOT");
+    let _clear = ClearHook;
+    super::fd::arm_interval(super::fd::Interval::BeforeRevise, hold_open_window);
+    let datum = land(Path::new(&root));
+    println!("REASON={}", text(&datum, "reason"));
+    println!("WRITES={}", number(&datum, "writes"));
+}
+
 #[path = "land_checkout_hold_tests.rs"]
 mod hold;
 #[path = "land_checkout_name_tests.rs"]
