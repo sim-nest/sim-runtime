@@ -7,9 +7,10 @@
 //!
 //! The query takes a write lease on the caller's open file description.
 //! It does not change mode, names, or bytes, and it is not a directory
-//! lock. Another open descriptor makes the query fail, and the caller
-//! returns before it writes. A successful query keeps the lease until
-//! this guard drops.
+//! lock. A descriptor that stays open through the wait makes the query
+//! fail, and the caller returns before it writes. A descriptor that
+//! closes during the wait is not a second holder. A successful query
+//! keeps the lease until this guard drops.
 //!
 //! The kernel can break that lease after the lease-break timeout when a
 //! conflicting open is waiting. [`OpenGuard::held`] reads the lease back.
@@ -18,13 +19,15 @@
 //! `SIGIO` is ignored while any guard in this process is armed. The action
 //! saved by the first guard is restored when the last guard drops.
 //!
-//! The lease refuses a descriptor that is already open. It is not the
-//! fence for the published bytes. Those are written to an unnamed inode.
+//! The lease refuses a descriptor that stays open. It is not the fence
+//! for the published bytes. Those are written to an unnamed inode.
 
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 
@@ -66,21 +69,43 @@ impl Drop for OpenGuard {
     }
 }
 
+/// How long another open may exist before the query refuses.
+/// The kernel grants the lease only when this description is the only one.
+const LEASE_WAIT: Duration = Duration::from_millis(100);
+
 /// Takes the query on `file`. The caller must already have closed every
-/// other descriptor this process holds for that inode.
+/// other descriptor this process holds for that inode. An open that
+/// closes during the wait is not a second holder. An open that is still
+/// there at the end of the wait refuses the query.
 pub(super) fn acquire(file: &File) -> Result<OpenGuard, Stop> {
     let owned = file.try_clone().map_err(|_| Stop::Custody)?;
     push_sigio()?;
-    match set_lease(owned.as_raw_fd(), nix::libc::F_WRLCK) {
-        Ok(()) => Ok(OpenGuard {
-            fd: owned,
-            armed: true,
-        }),
-        Err(_) => {
-            pop_sigio();
-            Err(Stop::Custody)
+    let deadline = Instant::now() + LEASE_WAIT;
+    loop {
+        match set_lease(owned.as_raw_fd(), nix::libc::F_WRLCK) {
+            Ok(()) => {
+                return Ok(OpenGuard {
+                    fd: owned,
+                    armed: true,
+                });
+            }
+            Err(err) if transient_open(&err) && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => {
+                pop_sigio();
+                return Err(Stop::Custody);
+            }
         }
     }
+}
+
+/// `EAGAIN` is another open at this instant. `EINTR` is the same wait.
+fn transient_open(err: &io::Error) -> bool {
+    matches!(
+        err.raw_os_error(),
+        Some(nix::libc::EAGAIN) | Some(nix::libc::EINTR)
+    )
 }
 
 fn push_sigio() -> Result<(), Stop> {
@@ -157,6 +182,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::thread;
+    use std::time::Duration;
 
     use super::super::super::Stop;
 
@@ -204,6 +230,39 @@ mod tests {
         assert_eq!(done.ctime(), before.ctime());
         assert_eq!(done.ctime_nsec(), before.ctime_nsec());
         assert_eq!(done.ino(), before.ino());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_descriptor_that_closes_during_the_wait_is_not_a_holder() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/lc07-open-wait");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        fs::write(&path, b"A\nb\nc\n").unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let held = path.clone();
+        let handle = thread::spawn(move || {
+            let extra = File::options().read(true).write(true).open(&held).unwrap();
+            ready_tx.send(()).unwrap();
+            thread::sleep(Duration::from_millis(5));
+            drop(extra);
+        });
+        ready_rx.recv().unwrap();
+        let guard = super::acquire(&file).expect("closed during the wait");
+        assert!(guard.held().is_ok());
+        drop(guard);
+        handle.join().unwrap();
+        let after = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"A\nb\nc\n");
+        assert_eq!(after.mode(), before.mode());
+        assert_eq!(after.mtime(), before.mtime());
+        assert_eq!(after.mtime_nsec(), before.mtime_nsec());
+        assert_eq!(after.ctime(), before.ctime());
+        assert_eq!(after.ctime_nsec(), before.ctime_nsec());
+        assert_eq!(after.ino(), before.ino());
         let _ = fs::remove_dir_all(&dir);
     }
 
