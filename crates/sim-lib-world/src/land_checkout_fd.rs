@@ -556,8 +556,8 @@ pub(super) enum Interval {
     AfterRead,
     #[cfg_attr(not(test), allow(dead_code))]
     AfterStore,
-    /// After the content write and before the post-write admission check.
-    AfterPublish,
+    /// Before the content write, after the last admission check is armed.
+    BeforeOverwrite,
 }
 
 pub(super) enum PinClass {

@@ -105,6 +105,7 @@ fn revise(
         return standing(&seen.src);
     }
     guard::same_directory(&seen.tree, &seen.root)?;
+    super::fd::fire(&seen.root, super::fd::Interval::BeforeOverwrite);
     guard::still_bound(session, &seen.root)?;
     if !path_names_writer(&seen.root, writer)? {
         return standing(&seen.src);
@@ -156,11 +157,6 @@ fn committed(
     postimage: &[u8],
 ) -> Result<(), super::Stop> {
     if read_back != postimage || super::private_bytes(read_back) {
-        return Err(super::Stop::Bound);
-    }
-    super::fd::fire(&seen.root, super::fd::Interval::AfterPublish);
-    guard::require_provisioned(&seen.root)?;
-    if !path_names_writer(&seen.root, writer)? {
         return Err(super::Stop::Bound);
     }
     if super::fd::post_stat_failed() {

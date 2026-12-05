@@ -98,6 +98,7 @@ pub(super) fn provision(checkout: &Path) -> Result<(), Stop> {
     if fs::symlink_metadata(&parent).is_ok() {
         return Err(Stop::Custody);
     }
+    origin::ancestors_hold(checkout)?;
     mkdir(&parent, Mode::from_raw_mode(0o700)).map_err(|_| Stop::Custody)?;
     if mkdir(checkout, Mode::from_raw_mode(0o700)).is_err() {
         return Err(Stop::Custody);

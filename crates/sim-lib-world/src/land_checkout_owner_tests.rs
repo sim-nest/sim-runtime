@@ -147,12 +147,12 @@ fn a_directory_born_before_its_seal_is_refused() {
 }
 
 #[test]
-fn an_ancestor_opened_after_the_write_is_restored() {
+fn an_ancestor_opened_before_the_write_is_refused() {
     let (hold, repo) = sealed_repo("late-ancestor");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
     let _clear = ClearHook;
-    super::super::fd::arm_interval(super::super::fd::Interval::AfterPublish, open_hold);
+    super::super::fd::arm_interval(super::super::fd::Interval::BeforeOverwrite, open_hold);
     let landed = super::land(&repo);
     assert_eq!(super::text(&landed, "reason"), "custody-refused");
     assert_eq!(super::number(&landed, "writes"), 0);
@@ -209,6 +209,7 @@ fn a_world_writable_ancestor_is_refused() {
     let refused = provision(&root);
     assert_eq!(super::text(&refused, "reason"), "custody-refused");
     assert_eq!(super::number(&refused, "writes"), 0);
+    assert!(!open.join("parent").exists());
     let _ = fs::remove_dir_all(&open);
 }
 

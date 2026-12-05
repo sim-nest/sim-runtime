@@ -23,7 +23,8 @@ use super::Stop;
 
 pub(super) fn ancestors_hold(checkout: &Path) -> Result<(), Stop> {
     let me = super::creator_uid()?;
-    let mut current = absolute_parent(checkout)?;
+    let parent = absolute_parent(checkout)?;
+    let mut current = parent.clone();
     while let Some(up) = current.parent() {
         if up.as_os_str().is_empty() {
             break;
@@ -32,19 +33,38 @@ pub(super) fn ancestors_hold(checkout: &Path) -> Result<(), Stop> {
         if up_meta.file_type().is_symlink() || !up_meta.is_dir() {
             return Err(Stop::Custody);
         }
-        let child = fs::symlink_metadata(&current).map_err(|_| Stop::Custody)?;
-        if child.file_type().is_symlink() {
-            return Err(Stop::Escape);
-        }
-        let mode = up_meta.mode();
-        let others_can_rename = mode & 0o022 != 0;
-        let sticky = mode & 0o1000 != 0;
-        if others_can_rename && !(sticky && child.uid() == me) {
+        let child_uid = match fs::symlink_metadata(&current) {
+            Ok(child) => {
+                if child.file_type().is_symlink() {
+                    return Err(Stop::Escape);
+                }
+                child.uid()
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && current == parent => me,
+            Err(_) => return Err(Stop::Custody),
+        };
+        if ancestor_can_rename(&up_meta, child_uid, me) {
             return Err(Stop::Custody);
         }
         current = up.to_path_buf();
     }
     Ok(())
+}
+
+/// An ordinary user who is not the caller can rename `child_uid`'s entry.
+///
+/// Root's write bit on `/` and `/home` is the host's own authority. A
+/// sticky bit stops other users; it does not stop the directory owner.
+fn ancestor_can_rename(ancestor: &fs::Metadata, child_uid: u32, me: u32) -> bool {
+    let mode = ancestor.mode();
+    let owner = ancestor.uid();
+    let stranger_owns = owner != me && owner != 0;
+    if stranger_owns && mode & 0o200 != 0 {
+        return true;
+    }
+    let others_can_rename = mode & 0o022 != 0;
+    let sticky = mode & 0o1000 != 0;
+    others_can_rename && !(sticky && child_uid == me && !stranger_owns)
 }
 
 pub(super) fn witness_matches(parent: &Path, checkout: &Path, witness: &str) -> Result<(), Stop> {
