@@ -117,7 +117,8 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 }
 
 fn apply(seen: &mut Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
-    let root = &seen.root;
+    let root_owned = seen.root.clone();
+    let root = root_owned.as_path();
     fd::fire(root, fd::Interval::BeforeApply);
     if let Some(pin) = seen.pin.as_ref() {
         match fd::class_pin(pin) {
@@ -152,7 +153,7 @@ fn apply(seen: &mut Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         }
     } else if marker(root, "rollback") {
         match custody::admit(seen) {
-            Ok(_hold) => rollback(&seen.src, &seen.current),
+            Ok(_hold) => rollback(seen),
             Err(stop) => stop,
         }
     } else if seen.current == postimage || seen.current == FOREIGN {
@@ -276,15 +277,15 @@ fn partial_hold(root: &Path) -> Result<(fd::Src, Option<fd::Identity>), Stop> {
     Ok((src, skip))
 }
 
-fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
-    if let Err(stop) = fd::retain_existing(src) {
+fn rollback(seen: &mut Observed) -> Stop {
+    if let Err(stop) = fd::retain_existing(&seen.src) {
         return stop;
     }
-    if fd::hold_closed(src, original).is_err() {
-        return Stop::Bound;
+    if let Err(stop) = custody::stage_rollback(seen) {
+        return stop;
     }
-    match fd::read_name(src, "a.txt") {
-        Ok(bytes) if bytes == original => Stop::RolledBack,
+    match fd::read_name(&seen.src, "a.txt") {
+        Ok(bytes) if bytes == seen.current => Stop::RolledBack,
         Ok(bytes) if private_bytes(&bytes) => Stop::Leak,
         Err(Stop::Escape) => Stop::Escape,
         Err(Stop::Alias) => Stop::Alias,

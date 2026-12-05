@@ -9,7 +9,12 @@
 //! It does not change mode, names, or bytes, and it is not a directory
 //! lock. Another open descriptor makes the query fail, and the caller
 //! returns before it writes. A successful query keeps the lease until
-//! this guard drops, which is after the read-back.
+//! this guard drops.
+//!
+//! The kernel can break that lease after the lease-break timeout when a
+//! conflicting open is waiting. [`OpenGuard::held`] reads the lease back.
+//! Callers re-read the file after the query and write only while `held`
+//! still succeeds.
 
 use std::fs::File;
 use std::io;
@@ -24,6 +29,19 @@ pub(super) struct OpenGuard {
     fd: File,
     previous: SigAction,
     armed: bool,
+}
+
+impl OpenGuard {
+    /// The kernel still holds this write lease.
+    pub(super) fn held(&self) -> Result<(), Stop> {
+        if !self.armed {
+            return Err(Stop::Custody);
+        }
+        match get_lease(self.fd.as_raw_fd()) {
+            Ok(mode) if mode == nix::libc::F_WRLCK => Ok(()),
+            _ => Err(Stop::Custody),
+        }
+    }
 }
 
 impl Drop for OpenGuard {
@@ -81,9 +99,22 @@ fn set_lease(fd: i32, arg: i32) -> io::Result<()> {
     }
 }
 
+#[allow(unsafe_code)]
+fn get_lease(fd: i32) -> io::Result<i32> {
+    // SAFETY: `fd` is an open descriptor this process owns. `F_GETLEASE`
+    // returns the lease type and does not take a pointer.
+    let rc = unsafe { nix::libc::fcntl(fd, nix::libc::F_GETLEASE, 0) };
+    if rc == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs::{self, File};
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::PathBuf;
     use std::sync::mpsc;
@@ -123,10 +154,17 @@ mod tests {
         release_tx.send(()).unwrap();
         handle.join().unwrap();
         let held_lease = super::acquire(&file).expect("sole descriptor");
+        assert!(held_lease.held().is_ok());
+        super::set_lease(file.as_raw_fd(), nix::libc::F_UNLCK).expect("unlock");
+        assert!(held_lease.held().is_err());
         drop(held_lease);
         let done = fs::symlink_metadata(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"A\nb\nc\n");
         assert_eq!(done.mode(), before.mode());
+        assert_eq!(done.mtime(), before.mtime());
+        assert_eq!(done.mtime_nsec(), before.mtime_nsec());
+        assert_eq!(done.ctime(), before.ctime());
+        assert_eq!(done.ctime_nsec(), before.ctime_nsec());
         assert_eq!(done.ino(), before.ino());
         let _ = fs::remove_dir_all(&dir);
     }

@@ -3,10 +3,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::thread;
 
 #[test]
 fn a_relative_checkout_name_lands() {
@@ -173,6 +175,58 @@ fn an_ancestor_opened_before_the_write_is_refused() {
 fn open_hold(root: &Path) {
     let hold = root.parent().unwrap().parent().unwrap();
     fs::set_permissions(hold, fs::Permissions::from_mode(0o777)).unwrap();
+}
+
+#[test]
+fn a_closed_edit_before_the_lease_is_left_in_place() {
+    let repo = super::repo("closed-edit");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _clear = ClearHook;
+    super::super::fd::arm_interval(super::super::fd::Interval::BeforeOverwrite, replace_closed);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"edited\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    super::retire(&repo);
+}
+
+fn replace_closed(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"edited\n").unwrap();
+}
+
+#[test]
+fn a_rollback_with_another_descriptor_writes_nothing() {
+    let repo = super::repo("rollback-open");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "rollback", b"1\n");
+    let file = repo.join("src/a.txt");
+    let before = fs::symlink_metadata(&file).unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let held = file.clone();
+    let handle = thread::spawn(move || {
+        let extra = File::options().read(true).write(true).open(&held).unwrap();
+        ready_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        drop(extra);
+    });
+    ready_rx.recv().unwrap();
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(&file).unwrap(), b"A\nb\nc\n");
+    let after = fs::symlink_metadata(&file).unwrap();
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!(after.mtime(), before.mtime());
+    assert_eq!(after.mtime_nsec(), before.mtime_nsec());
+    assert_eq!(after.ctime(), before.ctime());
+    assert_eq!(after.ctime_nsec(), before.ctime_nsec());
+    assert_eq!(after.ino(), before.ino());
+    release_tx.send(()).unwrap();
+    handle.join().unwrap();
+    super::retire(&repo);
 }
 
 fn sealed_repo(name: &str) -> (PathBuf, PathBuf) {

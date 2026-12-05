@@ -91,46 +91,90 @@ fn revise(
         return standing(&seen.src);
     }
     guard::establish(&seen.tree, &seen.root, &[writer.as_raw_fd()])?;
-    let current = read_file(writer)?;
-    if super::private_bytes(&current) {
+    // These peeked bytes only choose whether the pre-lease hook runs.
+    // The write decision reads again after the lease is held.
+    let peeked = read_file(writer)?;
+    if super::private_bytes(&peeked) {
         return Err(super::Stop::Leak);
     }
     if !matches!(super::fd::class_pin(writer)?, super::fd::PinClass::Single) {
         return Err(super::Stop::Alias);
     }
     confirm_rest(seen)?;
+    if peeked != postimage {
+        guard::establish(&seen.tree, &seen.root, &[writer.as_raw_fd()])?;
+        if !super::fd::names_pin(&seen.src, writer)? {
+            return standing(&seen.src);
+        }
+        guard::same_directory(&seen.tree, &seen.root)?;
+        super::fd::fire(&seen.root, super::fd::Interval::BeforeOverwrite);
+        guard::still_bound(session, &seen.root)?;
+        if !path_names_writer(&seen.root, writer)? {
+            return standing(&seen.src);
+        }
+    }
+    drop(seen.pin.take());
+    let sole = open::acquire(writer)?;
+    classify_held(writer, seen, postimage, &sole, session)
+}
+
+fn classify_held(
+    writer: &mut File,
+    seen: &mut super::Observed,
+    postimage: &[u8],
+    sole: &open::OpenGuard,
+    session: &guard::Session,
+) -> Result<Decision, super::Stop> {
+    sole.held()?;
+    let current = read_file(writer)?;
+    sole.held()?;
+    if super::private_bytes(&current) {
+        return Err(super::Stop::Leak);
+    }
+    if !matches!(super::fd::class_pin(writer)?, super::fd::PinClass::Single) {
+        return Err(super::Stop::Alias);
+    }
     if current == postimage {
-        drop(seen.pin.take());
-        let _sole = open::acquire(writer)?;
         return Ok(Decision::Already(current));
     }
     if current != super::FOREIGN {
         return Err(super::Stop::Bound);
     }
-    guard::establish(&seen.tree, &seen.root, &[writer.as_raw_fd()])?;
-    if !super::fd::names_pin(&seen.src, writer)? {
-        return standing(&seen.src);
-    }
-    guard::same_directory(&seen.tree, &seen.root)?;
-    super::fd::fire(&seen.root, super::fd::Interval::BeforeOverwrite);
     guard::still_bound(session, &seen.root)?;
     if !path_names_writer(&seen.root, writer)? {
         return standing(&seen.src);
     }
-    drop(seen.pin.take());
-    let _sole = open::acquire(writer)?;
-    let read_back = match overwrite(writer, postimage) {
+    let read_back = match overwrite(writer, postimage, sole) {
         Ok(bytes) => bytes,
+        Err(super::Stop::Custody) => return Err(super::Stop::Custody),
         Err(stop) => {
-            restore(writer, &current)?;
+            if sole.held().is_ok() {
+                restore(writer, &current, sole)?;
+            }
             return Err(stop);
         }
     };
     if let Err(stop) = committed(writer, seen, &read_back, postimage) {
-        restore(writer, &current)?;
+        if sole.held().is_ok() {
+            restore(writer, &current, sole)?;
+        }
         return Err(stop);
     }
+    if sole.held().is_err() {
+        return Err(super::Stop::Bound);
+    }
     Ok(Decision::Landed(read_back))
+}
+
+/// Creates the rollback's unnamed inode only while the target lease is held.
+pub(super) fn stage_rollback(seen: &mut super::Observed) -> Result<(), super::Stop> {
+    let pin = seen.pin.as_ref().ok_or(super::Stop::Bound)?;
+    let writer = super::fd::open_writer(&seen.tree, pin)?;
+    drop(seen.pin.take());
+    let sole = open::acquire(&writer)?;
+    sole.held()?;
+    super::fd::hold_closed(&seen.src, &seen.current)?;
+    sole.held().map_err(|_| super::Stop::Bound)
 }
 
 fn path_names_writer(root: &Path, writer: &File) -> Result<bool, super::Stop> {
@@ -267,8 +311,13 @@ fn packed_ref(tree: &super::fd::Root, name: &str, expected: &str) -> Result<(), 
     Err(super::Stop::Bound)
 }
 
-fn restore(file: &mut File, original: &[u8]) -> Result<(), super::Stop> {
-    let back = overwrite(file, original)?;
+fn restore(file: &mut File, original: &[u8], sole: &open::OpenGuard) -> Result<(), super::Stop> {
+    sole.held().map_err(|_| super::Stop::Bound)?;
+    let back = match overwrite(file, original, sole) {
+        Ok(bytes) => bytes,
+        Err(super::Stop::Custody) => return Err(super::Stop::Bound),
+        Err(stop) => return Err(stop),
+    };
     if back == original {
         Ok(())
     } else {
@@ -276,7 +325,12 @@ fn restore(file: &mut File, original: &[u8]) -> Result<(), super::Stop> {
     }
 }
 
-fn overwrite(file: &mut File, bytes: &[u8]) -> Result<Vec<u8>, super::Stop> {
+fn overwrite(
+    file: &mut File,
+    bytes: &[u8],
+    sole: &open::OpenGuard,
+) -> Result<Vec<u8>, super::Stop> {
+    sole.held()?;
     file.seek(SeekFrom::Start(0))
         .map_err(|_| super::Stop::Bound)?;
     if file.write_all(bytes).is_err() {
@@ -286,7 +340,14 @@ fn overwrite(file: &mut File, bytes: &[u8]) -> Result<Vec<u8>, super::Stop> {
     if file.set_len(len).is_err() {
         return Err(super::Stop::Bound);
     }
-    read_file(file)
+    if sole.held().is_err() {
+        return Err(super::Stop::Bound);
+    }
+    let got = read_file(file)?;
+    if sole.held().is_err() {
+        return Err(super::Stop::Bound);
+    }
+    Ok(got)
 }
 
 fn read_file(file: &mut File) -> Result<Vec<u8>, super::Stop> {
