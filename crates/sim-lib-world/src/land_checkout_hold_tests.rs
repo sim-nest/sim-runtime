@@ -256,19 +256,16 @@ fn a_link_on_an_already_landed_target_is_escape() {
     let _ = fs::remove_dir_all(&repo);
 }
 
-fn keep_bytes(_: &Path) {}
-
 #[test]
 fn a_post_write_stat_failure_returns_the_restore() {
     let repo = super::repo("stat-fail");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
-    super::super::fd::arm_fstat_failure();
-    let _guard = arm(super::super::fd::Interval::AfterStore, keep_bytes);
+    super::super::fd::arm_post_stat_failure();
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "landed");
-    assert_eq!(super::number(&landed, "writes"), 1);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let _ = fs::remove_dir_all(&repo);
 }

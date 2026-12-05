@@ -143,6 +143,14 @@ pub(super) fn open_writer(root: &Root, pin: &File) -> Result<File, Stop> {
     Ok(file)
 }
 
+pub(super) fn root_fd(root: &Root) -> &OwnedFd {
+    &root.fd
+}
+
+pub(super) fn open_from(root: &Root, rel: &str, flags: OFlags) -> Result<Option<File>, Stop> {
+    open_maybe(&root.fd, rel, flags)
+}
+
 pub(super) fn open_root(root: &Path) -> Result<Root, Stop> {
     match open(
         root,
@@ -537,6 +545,7 @@ fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Interval {
     BeforeApply,
+    BeforeRevise,
     #[cfg_attr(not(test), allow(dead_code))]
     BeforeClass,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -571,7 +580,8 @@ type Armed = (Interval, fn(&Path));
 
 #[cfg(test)]
 thread_local! {
-    static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
+    static INTERVAL: Cell<Option<Armed>> = const { Cell::new(None) };
+    static POST_STAT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -582,13 +592,25 @@ pub(super) fn arm_interval(when: Interval, hook: fn(&Path)) {
 #[cfg(test)]
 pub(super) fn clear_interval() {
     INTERVAL.with(|slot| slot.set(None));
+    POST_STAT.with(|slot| slot.set(false));
     store::clear_failures();
     scan::clear_failures();
 }
 
 #[cfg(test)]
-pub(super) fn arm_fstat_failure() {
-    store::arm_fstat_failure();
+pub(super) fn arm_post_stat_failure() {
+    POST_STAT.with(|slot| slot.set(true));
+}
+
+pub(super) fn post_stat_failed() -> bool {
+    #[cfg(test)]
+    {
+        POST_STAT.with(|slot| slot.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 #[cfg(test)]

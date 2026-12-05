@@ -5,13 +5,25 @@
 
 //! Freeze over one caller-selected directory.
 //!
-//! `fusermount3` opens `/dev/fuse` and returns that descriptor on the
-//! `_FUSE_COMMFD` socket. While the freeze is mounted, a path lookup at the
-//! caller directory fails with a read-only error. The landing write uses
-//! descriptors opened before the mount, so the bytes stay on the underlying
-//! inode and are visible again after the unmount. The gate is held across
-//! every reply except `INIT`, and across the compare-and-swap that publishes
-//! the postimage. Drop unmounts before it joins the server.
+//! Exclusive access is decided before a mode change, a mount, or a content
+//! write. A visible writable descriptor for a protected inode refuses the
+//! call and leaves names, bytes, and permissions untouched. On a checkout
+//! with no such descriptor, `fusermount3` opens `/dev/fuse` and returns that
+//! descriptor on the `_FUSE_COMMFD` socket. While the freeze is mounted, a
+//! path lookup at the caller directory fails with a read-only error. The
+//! mount does not revoke a descriptor opened earlier. After it is up, write
+//! permission is cleared on the protected files and directories and restored
+//! after the unmount. The landing write uses the descriptor opened before
+//! the mount. The bytes are read back from that descriptor. The gate is held
+//! across every reply except `INIT`, and across the compare-and-swap. Drop
+//! unmounts before it joins the server.
+
+#[path = "land_checkout_custody_guard.rs"]
+mod guard;
+
+pub(super) fn git_directory(root: &Path) -> Result<(), super::Stop> {
+    guard::git_directory(root)
+}
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -42,26 +54,61 @@ pub(super) struct Freeze {
     thread: Option<JoinHandle<()>>,
 }
 
+pub(super) enum Decision {
+    Landed(Vec<u8>),
+    Already(Vec<u8>),
+}
+
 /// Publishes through the descriptor opened before the freeze.
 ///
-/// The gate is held for the re-read, the write, and the read-back. A path
-/// lookup is not used again until this function drops the freeze.
-pub(super) fn publish(seen: &super::Observed, postimage: &[u8]) -> Result<Vec<u8>, super::Stop> {
+/// `BeforeRevise` runs first, so a rename or a root swap is visible to the
+/// decision. A name that no longer matches the pin is classified with no
+/// mount and no mode change. Exclusive access is the next decision. Only a
+/// checkout with no visible writable descriptor reaches the mount. The gate
+/// covers the compare-and-swap. Modes stay cleared until the freeze has been
+/// unmounted, and every return restores them.
+pub(super) fn publish(seen: &super::Observed, postimage: &[u8]) -> Result<Decision, super::Stop> {
     let pin = seen.pin.as_ref().ok_or(super::Stop::Bound)?;
+    super::fd::fire(&seen.root, super::fd::Interval::BeforeRevise);
+    if !super::fd::names_pin(&seen.src, pin)? {
+        return standing(&seen.src);
+    }
+    guard::establish(&seen.tree)?;
+    guard::same_directory(&seen.tree, &seen.root)?;
     let mut writer = super::fd::open_writer(&seen.tree, pin)?;
     let frozen = match mount(&seen.root) {
         Ok(frozen) => frozen,
         Err(_) => return refuse_without_write(&seen.root, &mut writer),
     };
-    let outcome = {
-        let _gate = frozen.hold();
-        revise(&mut writer, seen, postimage)
-    };
-    drop(frozen);
-    outcome
+    sealed(frozen, &mut writer, seen, postimage)
 }
 
-fn refuse_without_write(root: &Path, writer: &mut File) -> Result<Vec<u8>, super::Stop> {
+fn sealed(
+    frozen: Freeze,
+    writer: &mut File,
+    seen: &super::Observed,
+    postimage: &[u8],
+) -> Result<Decision, super::Stop> {
+    let mut held = None;
+    let result = (|| {
+        let modes = {
+            let _gate = frozen.hold();
+            guard::tighten(&seen.tree, writer)?
+        };
+        held = Some(modes);
+        let Some(modes) = held.as_ref() else {
+            return Err(super::Stop::Bound);
+        };
+        guard::exclusive(modes)?;
+        let _gate = frozen.hold();
+        revise(writer, seen, postimage)
+    })();
+    drop(frozen);
+    drop(held);
+    result
+}
+
+fn refuse_without_write(root: &Path, writer: &mut File) -> Result<Decision, super::Stop> {
     if fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(super::Stop::Escape);
     }
@@ -76,38 +123,84 @@ fn revise(
     writer: &mut File,
     seen: &super::Observed,
     postimage: &[u8],
-) -> Result<Vec<u8>, super::Stop> {
+) -> Result<Decision, super::Stop> {
+    confirm_partial(&seen.src)?;
+    if !super::fd::names_pin(&seen.src, writer)? {
+        return standing(&seen.src);
+    }
     let current = read_file(writer)?;
     if super::private_bytes(&current) {
         return Err(super::Stop::Leak);
-    }
-    if current != seen.current {
-        return Err(super::Stop::Bound);
     }
     if !matches!(super::fd::class_pin(writer)?, super::fd::PinClass::Single) {
         return Err(super::Stop::Alias);
     }
     confirm_rest(seen)?;
+    if current == postimage {
+        return Ok(Decision::Already(current));
+    }
+    if current != super::FOREIGN {
+        return Err(super::Stop::Bound);
+    }
+    if !super::fd::names_pin(&seen.src, writer)? {
+        return standing(&seen.src);
+    }
     let read_back = match overwrite(writer, postimage) {
         Ok(bytes) => bytes,
         Err(stop) => {
-            restore(writer, &seen.current)?;
+            restore(writer, &current)?;
             return Err(stop);
         }
     };
-    if read_back != postimage || super::private_bytes(&read_back) {
-        restore(writer, &seen.current)?;
-        return Err(super::Stop::Bound);
-    }
-    if !matches!(super::fd::class_pin(writer)?, super::fd::PinClass::Single) {
-        restore(writer, &seen.current)?;
-        return Err(super::Stop::Alias);
-    }
-    if let Err(stop) = confirm_rest(seen) {
-        restore(writer, &seen.current)?;
+    if let Err(stop) = committed(writer, seen, &read_back, postimage) {
+        restore(writer, &current)?;
         return Err(stop);
     }
-    Ok(read_back)
+    Ok(Decision::Landed(read_back))
+}
+
+fn standing(src: &super::fd::Src) -> Result<Decision, super::Stop> {
+    match super::fd::class_target(src)? {
+        super::fd::Target::File { bytes, .. } if super::private_bytes(&bytes) => {
+            Err(super::Stop::Leak)
+        }
+        super::fd::Target::Alias(_) => Err(super::Stop::Alias),
+        super::fd::Target::File { .. } => Err(super::Stop::Bound),
+    }
+}
+
+fn committed(
+    writer: &mut File,
+    seen: &super::Observed,
+    read_back: &[u8],
+    postimage: &[u8],
+) -> Result<(), super::Stop> {
+    if read_back != postimage || super::private_bytes(read_back) {
+        return Err(super::Stop::Bound);
+    }
+    if super::fd::post_stat_failed() {
+        return Err(super::Stop::Bound);
+    }
+    match super::fd::class_pin(writer) {
+        Ok(super::fd::PinClass::Single) => {}
+        Ok(_) => return Err(super::Stop::Alias),
+        Err(stop) => return Err(stop),
+    }
+    if !super::fd::names_pin(&seen.src, writer)? {
+        return Err(super::Stop::Bound);
+    }
+    confirm_rest(seen)?;
+    confirm_partial(&seen.src)
+}
+
+fn confirm_partial(src: &super::fd::Src) -> Result<(), super::Stop> {
+    match super::fd::class_partial(src)? {
+        super::fd::Class::Absent => Ok(()),
+        super::fd::Class::File(bytes) if super::private_bytes(&bytes) => Err(super::Stop::Leak),
+        super::fd::Class::File(_) => Ok(()),
+        super::fd::Class::Link => Err(super::Stop::Escape),
+        super::fd::Class::Alias(_) => Err(super::Stop::Alias),
+    }
 }
 
 fn confirm_rest(seen: &super::Observed) -> Result<(), super::Stop> {
@@ -149,7 +242,8 @@ fn confirm_head(tree: &super::fd::Root, expected: &str) -> Result<(), super::Sto
                     Err(super::Stop::Bound)
                 }
             }
-            super::fd::Rel::Missing | super::fd::Rel::Skipped => Err(super::Stop::Bound),
+            super::fd::Rel::Missing => packed_ref(tree, rest, expected),
+            super::fd::Rel::Skipped => Err(super::Stop::Bound),
         };
     }
     if text == expected {
@@ -157,6 +251,30 @@ fn confirm_head(tree: &super::fd::Root, expected: &str) -> Result<(), super::Sto
     } else {
         Err(super::Stop::Bound)
     }
+}
+
+fn packed_ref(tree: &super::fd::Root, name: &str, expected: &str) -> Result<(), super::Stop> {
+    let bytes = match super::fd::read_rel(tree, ".git/packed-refs", &[])? {
+        super::fd::Rel::Bytes(bytes) => bytes,
+        super::fd::Rel::Missing | super::fd::Rel::Skipped => return Err(super::Stop::Bound),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| super::Stop::Bound)?;
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(found) = parts.next() else {
+            continue;
+        };
+        if found == name && hash == expected {
+            return Ok(());
+        }
+    }
+    Err(super::Stop::Bound)
 }
 
 fn restore(file: &mut File, original: &[u8]) -> Result<(), super::Stop> {

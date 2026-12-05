@@ -26,6 +26,11 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
     write(&repo, "generated/out.txt", b"gen\n");
     let head = rev_parse(&repo);
     let commits = commit_count(&repo);
+    let dirt_mode = fs::metadata(repo.join("dirt.txt"))
+        .unwrap()
+        .permissions()
+        .mode();
+    let root_mode = fs::metadata(&repo).unwrap().permissions().mode();
     let first = land(&repo);
     assert_eq!(tag(&first), "world/land-checkout-v1");
     assert_eq!(text(&first, "reason"), "landed");
@@ -47,6 +52,14 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
     assert_eq!(number(&second, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(rev_parse(&repo), head);
+    assert_eq!(
+        fs::metadata(repo.join("dirt.txt"))
+            .unwrap()
+            .permissions()
+            .mode(),
+        dirt_mode
+    );
+    assert_eq!(fs::metadata(&repo).unwrap().permissions().mode(), root_mode);
     let _ = fs::remove_dir_all(&repo);
 }
 

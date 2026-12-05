@@ -30,19 +30,12 @@ use super::{Interval, Src, Stop, Target, class_target, fire, open_named, stop_io
 
 #[cfg(test)]
 thread_local! {
-    static FAIL_AFTER_FSTAT: Cell<bool> = const { Cell::new(false) };
     static FAIL_ENTRY_NAMES: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
 pub(super) fn clear_failures() {
-    FAIL_AFTER_FSTAT.with(|slot| slot.set(false));
     FAIL_ENTRY_NAMES.with(|slot| slot.set(false));
-}
-
-#[cfg(test)]
-pub(super) fn arm_fstat_failure() {
-    FAIL_AFTER_FSTAT.with(|slot| slot.set(true));
 }
 
 #[cfg(test)]
@@ -220,10 +213,6 @@ fn decide_target(
 }
 
 fn fstat_after_store(file: &File) -> Result<rustix::fs::Stat, Errno> {
-    #[cfg(test)]
-    if FAIL_AFTER_FSTAT.with(|slot| slot.replace(false)) {
-        return Err(Errno::IO);
-    }
     fstat(file)
 }
 

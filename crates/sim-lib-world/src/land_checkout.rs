@@ -5,15 +5,19 @@
 
 //! Checkout landing for one real git worktree.
 //!
-//! The foreign postimage comes from the published landing law. A write
-//! freezes the caller-selected directory, re-reads the pinned file through
-//! a descriptor opened before that freeze, and publishes only when the
-//! foreign edit and the unrelated bytes are still in place. The result
-//! hashes the bytes read back from that descriptor. A second call writes
-//! nothing. A directory that cannot be frozen is refused before a write,
-//! and the writer's names and bytes stay. A symlink root is refused before
-//! any mount. The call does not create a git commit. An interrupt classifies
-//! a partial name and leaves the worktree bytes in place. A symlink is not
+//! The foreign postimage comes from the published landing law. Exclusive
+//! access is decided before a mode change, a mount, or a content write. A
+//! visible writable descriptor refuses the call and leaves names, bytes, and
+//! permissions untouched. A checkout with that access freezes the caller
+//! directory, clears write permission for the update, and re-reads the pinned
+//! file through a descriptor opened before the freeze. Permission is restored
+//! on every return. The result hashes the bytes read back under that hold,
+//! including a second call that writes nothing. A directory that cannot be
+//! frozen is refused before a write, and the writer's names and bytes stay.
+//! A symlink root is refused before any mount. The caller path is not
+//! replaced by a canonical path. The call does not create a git commit. An
+//! interrupt classifies a partial name and leaves the worktree bytes in
+//! place. A symlink is not
 //! followed, including a symlink root written with a trailing slash or a
 //! symlink at `src`. A hard link is classified before its bytes are scanned,
 //! including when those bytes carry a private marker. Private bytes are
@@ -63,7 +67,6 @@ struct Observed {
 
 #[derive(Debug)]
 enum Stop {
-    Already,
     Absent,
     Interrupted,
     RolledBack,
@@ -127,19 +130,20 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         }
     } else if marker(root, "rollback") {
         rollback(&seen.src, &seen.current)
-    } else if seen.current == postimage {
-        Stop::Already
-    } else if seen.current == BASE {
-        Stop::Absent
-    } else if seen.current == FOREIGN {
+    } else if seen.current == postimage || seen.current == FOREIGN {
         if seen.pin.is_none() {
             Stop::Bound
         } else {
             return match custody::publish(seen, postimage) {
-                Ok(read_back) => success(seen, &read_back, "landed", 1),
+                Ok(custody::Decision::Landed(read_back)) => success(seen, &read_back, "landed", 1),
+                Ok(custody::Decision::Already(read_back)) => {
+                    success(seen, &read_back, "already-landed", 0)
+                }
                 Err(stop) => report(seen, stop),
             };
         }
+    } else if seen.current == BASE {
+        Stop::Absent
     } else {
         Stop::Bound
     };
@@ -178,7 +182,6 @@ fn replaced_name(seen: &Observed) -> Result<Datum, WorldError> {
 fn report(seen: &Observed, outcome: Stop) -> Result<Datum, WorldError> {
     let writes = 0;
     match outcome {
-        Stop::Already => success(seen, &seen.current, "already-landed", writes),
         Stop::Absent => gap(&seen.head, "foreign-absent", &seen.head, writes),
         Stop::Interrupted => gap(&seen.head, "interrupted", &seen.head, writes),
         Stop::RolledBack => gap(&seen.head, "rolled-back", &seen.head, writes),
@@ -299,7 +302,7 @@ fn real_dir(root: &Path) -> Result<PathBuf, Stop> {
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(Stop::Escape);
     }
-    probe.canonicalize().map_err(|_| Stop::Bound)
+    Ok(probe)
 }
 
 /// Removes a trailing slash and a trailing `/.` before `lstat`.
@@ -323,17 +326,7 @@ fn directory_probe(root: &Path) -> PathBuf {
 }
 
 fn real_git(root: &Path) -> Result<(), Stop> {
-    let git = root.join(".git");
-    let meta = fs::symlink_metadata(&git).map_err(|_| Stop::Bound)?;
-    if !meta.file_type().is_dir() {
-        return Err(Stop::Escape);
-    }
-    let canon = git.canonicalize().map_err(|_| Stop::Bound)?;
-    if canon.starts_with(root) {
-        Ok(())
-    } else {
-        Err(Stop::Escape)
-    }
+    custody::git_directory(root)
 }
 
 fn head_of(root: &Path) -> Option<String> {

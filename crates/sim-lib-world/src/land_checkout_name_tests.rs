@@ -3,9 +3,24 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::fs;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::cell::RefCell;
+use std::fs::{self, File};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::Path;
+
+thread_local! {
+    static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
+}
+
+struct Release;
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        HELD.with(|slot| {
+            slot.borrow_mut().take();
+        });
+    }
+}
 
 struct Armed;
 
@@ -247,6 +262,195 @@ fn a_symlink_root_is_refused_before_any_mount() {
     let _ = fs::remove_dir_all(&repo);
     let _ = fs::remove_dir_all(&empty);
     let _ = fs::remove_file(&link);
+}
+
+fn stamp(path: &Path) -> (i64, i64, u32) {
+    let meta = fs::metadata(path).unwrap();
+    (meta.ctime(), meta.ctime_nsec(), meta.permissions().mode())
+}
+
+fn assert_untouched(path: &Path, before: (i64, i64, u32)) {
+    let after = stamp(path);
+    assert_eq!(after, before);
+}
+
+fn assert_unmounted(path: &Path) {
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(!info.contains(&path.display().to_string()));
+}
+
+fn hold_dirt(root: &Path) {
+    hold_open(root, "dirt.txt");
+}
+
+fn hold_target(root: &Path) {
+    hold_open(root, "src/a.txt");
+}
+
+fn hold_open(root: &Path, rel: &str) {
+    let file = File::options().write(true).open(root.join(rel)).unwrap();
+    HELD.with(|slot| *slot.borrow_mut() = Some(file));
+}
+
+fn plant_partial(root: &Path) {
+    fs::write(root.join("src/.land-partial"), b"private-material:late\n").unwrap();
+}
+
+fn swap_root(root: &Path) {
+    let moved = root.with_extension("moved");
+    let empty = root.with_extension("empty");
+    fs::rename(root, &moved).unwrap();
+    fs::create_dir(&empty).unwrap();
+    std::os::unix::fs::symlink(&empty, root).unwrap();
+}
+
+#[test]
+fn a_writable_dirt_descriptor_is_refused_before_a_write() {
+    let repo = super::repo("held-dirt");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let root_stamp = stamp(&repo);
+    let src_stamp = stamp(&repo.join("src"));
+    let file_stamp = stamp(&repo.join("src/a.txt"));
+    let dirt_stamp = stamp(&repo.join("dirt.txt"));
+    let _release = Release;
+    let _guard = arm(super::super::fd::Interval::BeforeApply, hold_dirt);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_untouched(&repo, root_stamp);
+    assert_untouched(&repo.join("src"), src_stamp);
+    assert_untouched(&repo.join("src/a.txt"), file_stamp);
+    assert_untouched(&repo.join("dirt.txt"), dirt_stamp);
+    assert_unmounted(&repo);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_second_target_descriptor_is_refused_before_a_write() {
+    let repo = super::repo("held-target");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let root_stamp = stamp(&repo);
+    let src_stamp = stamp(&repo.join("src"));
+    let file_stamp = stamp(&repo.join("src/a.txt"));
+    let dirt_stamp = stamp(&repo.join("dirt.txt"));
+    let _release = Release;
+    let _guard = arm(super::super::fd::Interval::BeforeApply, hold_target);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_untouched(&repo, root_stamp);
+    assert_untouched(&repo.join("src"), src_stamp);
+    assert_untouched(&repo.join("src/a.txt"), file_stamp);
+    assert_untouched(&repo.join("dirt.txt"), dirt_stamp);
+    assert_unmounted(&repo);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_private_partial_after_observe_is_leakage_without_a_write() {
+    let repo = super::repo("late-partial");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeApply, plant_partial);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"private-material:late\n"
+    );
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_second_call_rereads_before_reporting_already_landed() {
+    let repo = super::repo("stale-already");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    super::write(&repo, "generated/out.txt", b"gen\n");
+    let first = super::land(&repo);
+    assert_eq!(super::text(&first, "reason"), "landed");
+    let _guard = arm(
+        super::super::fd::Interval::BeforeApply,
+        rewrite_private_in_place,
+    );
+    let second = super::land(&repo);
+    assert_eq!(super::text(&second, "reason"), "private-leakage");
+    assert_eq!(super::number(&second, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_rename_before_the_mount_does_not_publish_the_old_inode() {
+    let repo = super::repo("rename-inode");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::BeforeRevise, move_aside_private);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    assert_eq!(fs::read(repo.join("src/other.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn a_replaced_root_is_not_mounted() {
+    let repo = super::repo("root-swap");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    let moved = repo.with_extension("moved");
+    let empty = repo.with_extension("empty");
+    let _guard = arm(super::super::fd::Interval::BeforeRevise, swap_root);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "symlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(moved.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(!info.contains(&empty.display().to_string()));
+    assert!(!info.contains(&moved.display().to_string()));
+    let _ = fs::remove_file(&repo);
+    let _ = fs::remove_dir_all(&empty);
+    let _ = fs::remove_dir_all(&moved);
+}
+
+#[test]
+fn a_packed_branch_ref_still_lands() {
+    let repo = super::repo("packed-ref");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    super::write(&repo, "generated/out.txt", b"gen\n");
+    super::git(&repo, &["pack-refs", "--all"]);
+    let loose = repo.join(".git/refs/heads/main");
+    if loose.exists() {
+        fs::remove_file(&loose).unwrap();
+    }
+    assert!(repo.join(".git/packed-refs").is_file());
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    let _ = fs::remove_dir_all(&repo);
 }
 
 #[test]
