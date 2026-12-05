@@ -5,21 +5,23 @@
 
 //! Owner admission for one caller-selected checkout.
 //!
-//! The parent must already be owned by this process and closed to every
-//! other user. The checkout must be owned by this process and writable by
-//! that owner. A visible writable descriptor or shared mapping refuses the
-//! call. Those checks are reads. Only an admitted checkout creates the
-//! parent lock, and the lock is held by the caller through the read-back.
-//! An individual `EACCES` is not a visible writer. A failure to read this
-//! process's own descriptor table refuses the call.
+//! `provision` creates the protected parent and the checkout together.
+//! The seal names the creating owner, their device and inode numbers, and
+//! the parent directory's timestamp. Admission accepts only that owner.
+//! A provision failure does not delete the parent. A visible writable
+//! descriptor or shared mapping refuses the call. Those checks are reads.
+//! The lock file is created with the checkout, and an admitted call holds
+//! it through the read-back. An individual `EACCES` is not a visible writer.
+//! A failure to read this process's own descriptor table refuses the call.
 
 use std::fs::{self, File};
 use std::io::ErrorKind;
+use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, open, statat,
+    AtFlags, CWD, FileType, FlockOperation, Mode, OFlags, flock, fstat, mkdir, open, statat,
 };
 use rustix::io::Errno;
 
@@ -31,6 +33,7 @@ const WALK_INODES: usize = 4096;
 
 pub(super) struct Session {
     file: File,
+    parent: File,
 }
 
 impl Drop for Session {
@@ -77,19 +80,105 @@ pub(super) fn git_directory(root: &Path) -> Result<(), Stop> {
     }
 }
 
-/// Admits the checkout, then locks its parent.
+/// Creates `checkout` and its parent. The parent must not already exist.
 ///
-/// A shared parent, a checkout this owner cannot write, or a visible writer
-/// returns before the lock file exists.
+/// The directory mode is set by `mkdir`. The seal is written after both
+/// names and the lock file exist, and it records the creating owner and the
+/// parent timestamp from that moment. A later rename, chmod, or new parent
+/// name changes that timestamp and admission refuses. A failure leaves any
+/// directories this call created; it does not delete the parent.
+pub(super) fn provision(checkout: &Path) -> Result<(), Stop> {
+    let parent = parent_dir(checkout)?;
+    if fs::symlink_metadata(&parent).is_ok() {
+        return Err(Stop::Custody);
+    }
+    mkdir(&parent, Mode::from_raw_mode(0o700)).map_err(|_| Stop::Custody)?;
+    if mkdir(checkout, Mode::from_raw_mode(0o700)).is_err() {
+        return Err(Stop::Custody);
+    }
+    let lock_path = marker_path(&parent, checkout, ".sim-land.lock")?;
+    let seal_path = marker_path(&parent, checkout, ".sim-land.seal")?;
+    let lock = open(
+        &lock_path,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    );
+    let seal = open(
+        &seal_path,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    );
+    let seal = match (lock, seal) {
+        (Ok(_lock), Ok(seal)) => seal,
+        _ => return Err(Stop::Custody),
+    };
+    let sealed = seal_bytes(&parent, checkout)?;
+    let mut seal = File::from(seal);
+    if seal.write_all(&sealed).is_err() {
+        return Err(Stop::Custody);
+    }
+    require_provisioned(checkout)
+}
+
+/// Reads the provision seal. This creates nothing.
+pub(super) fn require_provisioned(checkout: &Path) -> Result<(), Stop> {
+    let parent = parent_dir(checkout)?;
+    let meta = fs::symlink_metadata(checkout).map_err(|_| Stop::Custody)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(Stop::Escape);
+    }
+    let parent_meta = fs::symlink_metadata(&parent).map_err(|_| Stop::Custody)?;
+    if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+        return Err(Stop::Custody);
+    }
+    let me = creator_uid()?;
+    if parent_meta.uid() != me || meta.uid() != me {
+        return Err(Stop::Custody);
+    }
+    protected(checkout)?;
+    let recorded = parse_seal(&read_seal(&parent, checkout)?)?;
+    if recorded.owner != me
+        || recorded.parent_dev != parent_meta.dev()
+        || recorded.parent_ino != parent_meta.ino()
+        || recorded.ctime != parent_meta.ctime()
+        || recorded.ctime_nsec != parent_meta.ctime_nsec()
+        || recorded.checkout_dev != meta.dev()
+        || recorded.checkout_ino != meta.ino()
+    {
+        return Err(Stop::Custody);
+    }
+    Ok(())
+}
+
+/// Admits a provisioned checkout and locks the existing parent lock.
+///
+/// A missing seal, a moved parent, a shared mode, or a visible writer
+/// returns before this call creates a name.
 pub(super) fn admit(path: &Path, root: &Root) -> Result<Session, Stop> {
     same_directory(root, path)?;
-    protected(path)?;
+    require_provisioned(path)?;
     establish(root, path, &[])?;
     let session = lock_parent(path)?;
     same_directory(root, path)?;
-    protected(path)?;
+    require_provisioned(path)?;
     establish(root, path, &[])?;
     Ok(session)
+}
+
+/// The caller path's parent is still the directory admitted for this call.
+pub(super) fn still_bound(session: &Session, checkout: &Path) -> Result<(), Stop> {
+    let opened = fstat(&session.parent).map_err(|_| Stop::Bound)?;
+    let parent = parent_dir(checkout)?;
+    let live = statat(CWD, &parent, AtFlags::SYMLINK_NOFOLLOW).map_err(|_| Stop::Bound)?;
+    let kind = FileType::from_raw_mode(live.st_mode);
+    if kind.is_symlink()
+        || !kind.is_dir()
+        || live.st_dev != opened.st_dev
+        || live.st_ino != opened.st_ino
+    {
+        return Err(Stop::Escape);
+    }
+    require_provisioned(checkout)
 }
 
 /// Refuses a visible writable descriptor or shared mapping.
@@ -101,8 +190,8 @@ pub(super) fn establish(root: &Root, path: &Path, own: &[i32]) -> Result<(), Sto
 
 fn protected(path: &Path) -> Result<(), Stop> {
     let me = fs::metadata("/proc/self").map_err(|_| Stop::Custody)?.uid();
-    let parent = path.parent().ok_or(Stop::Custody)?;
-    let parent_meta = fs::symlink_metadata(parent).map_err(|_| Stop::Custody)?;
+    let parent = parent_dir(path)?;
+    let parent_meta = fs::symlink_metadata(&parent).map_err(|_| Stop::Custody)?;
     if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
         return Err(Stop::Custody);
     }
@@ -122,20 +211,132 @@ fn protected(path: &Path) -> Result<(), Stop> {
 }
 
 fn lock_parent(path: &Path) -> Result<Session, Stop> {
-    let parent = path.parent().ok_or(Stop::Custody)?;
-    let name = path.file_name().ok_or(Stop::Custody)?;
-    let mut lock_name = std::ffi::OsString::from(".");
-    lock_name.push(name);
-    lock_name.push(".sim-land.lock");
+    let parent = parent_dir(path)?;
+    let lock_path = marker_path(&parent, path, ".sim-land.lock")?;
     let fd = open(
-        parent.join(lock_name),
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
+        &lock_path,
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
     )
     .map_err(|_| Stop::Custody)?;
     let file = File::from(fd);
     flock(&file, FlockOperation::LockExclusive).map_err(|_| Stop::Custody)?;
-    Ok(Session { file })
+    let parent = open(
+        &parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| Stop::Custody)?;
+    Ok(Session {
+        file,
+        parent: File::from(parent),
+    })
+}
+
+fn parent_dir(path: &Path) -> Result<PathBuf, Stop> {
+    match path.parent() {
+        None => Err(Stop::Custody),
+        Some(parent) if parent.as_os_str().is_empty() => Ok(PathBuf::from(".")),
+        Some(parent) => Ok(parent.to_path_buf()),
+    }
+}
+
+fn marker_path(parent: &Path, checkout: &Path, suffix: &str) -> Result<PathBuf, Stop> {
+    let name = checkout.file_name().ok_or(Stop::Custody)?;
+    let mut marked = std::ffi::OsString::from(".");
+    marked.push(name);
+    marked.push(suffix);
+    Ok(parent.join(marked))
+}
+
+fn creator_uid() -> Result<u32, Stop> {
+    Ok(fs::metadata("/proc/self").map_err(|_| Stop::Custody)?.uid())
+}
+
+struct Seal {
+    parent_dev: u64,
+    parent_ino: u64,
+    ctime: i64,
+    ctime_nsec: i64,
+    checkout_dev: u64,
+    checkout_ino: u64,
+    owner: u32,
+}
+
+fn seal_bytes(parent: &Path, checkout: &Path) -> Result<Vec<u8>, Stop> {
+    let parent_meta = fs::symlink_metadata(parent).map_err(|_| Stop::Custody)?;
+    let checkout_meta = fs::symlink_metadata(checkout).map_err(|_| Stop::Custody)?;
+    let owner = creator_uid()?;
+    if parent_meta.uid() != owner || checkout_meta.uid() != owner {
+        return Err(Stop::Custody);
+    }
+    Ok(format!(
+        "v1 {} {} {} {} {} {} {owner}\n",
+        parent_meta.dev(),
+        parent_meta.ino(),
+        parent_meta.ctime(),
+        parent_meta.ctime_nsec(),
+        checkout_meta.dev(),
+        checkout_meta.ino()
+    )
+    .into_bytes())
+}
+
+fn parse_seal(bytes: &[u8]) -> Result<Seal, Stop> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Stop::Custody)?;
+    let Some(text) = text.strip_suffix('\n') else {
+        return Err(Stop::Custody);
+    };
+    if text.contains('\n') {
+        return Err(Stop::Custody);
+    }
+    let mut parts = text.split(' ');
+    if parts.next() != Some("v1") {
+        return Err(Stop::Custody);
+    }
+    let seal = Seal {
+        parent_dev: parse_field(parts.next())?,
+        parent_ino: parse_field(parts.next())?,
+        ctime: parse_field(parts.next())?,
+        ctime_nsec: parse_field(parts.next())?,
+        checkout_dev: parse_field(parts.next())?,
+        checkout_ino: parse_field(parts.next())?,
+        owner: parse_field(parts.next())?,
+    };
+    if parts.next().is_some() {
+        return Err(Stop::Custody);
+    }
+    Ok(seal)
+}
+
+fn parse_field<T: std::str::FromStr>(part: Option<&str>) -> Result<T, Stop> {
+    part.ok_or(Stop::Custody)?
+        .parse()
+        .map_err(|_| Stop::Custody)
+}
+
+fn read_seal(parent: &Path, checkout: &Path) -> Result<Vec<u8>, Stop> {
+    let path = marker_path(parent, checkout, ".sim-land.seal")?;
+    let fd = open(
+        &path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| Stop::Custody)?;
+    let opened = fstat(&fd).map_err(|_| Stop::Custody)?;
+    let meta = fs::symlink_metadata(&path).map_err(|_| Stop::Custody)?;
+    if meta.file_type().is_symlink()
+        || !meta.is_file()
+        || meta.uid() != creator_uid()?
+        || meta.dev() != opened.st_dev
+        || meta.ino() != opened.st_ino
+    {
+        return Err(Stop::Custody);
+    }
+    let mut file = File::from(fd);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| Stop::Custody)?;
+    Ok(bytes)
 }
 
 fn census(root: &Root, path: &Path) -> Result<Vec<(u64, u64)>, Stop> {

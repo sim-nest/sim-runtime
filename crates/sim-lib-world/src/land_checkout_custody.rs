@@ -5,12 +5,11 @@
 
 //! Owner publication for one caller-selected directory.
 //!
-//! Admission is a read. The parent must already belong to this process and
-//! exclude every other user, and the checkout must be writable by that
-//! owner. A visible writer refuses the call before the parent lock exists.
-//! The lock is held through the read-back. The write uses a descriptor for
-//! the inode the caller path still names. A path that names a different
-//! inode is classified and left unchanged.
+//! Admission reads the seal created with the checkout and accepts only the
+//! owner that created it. The parent lock already exists and is held through
+//! the read-back. The content write is
+//! the next step after the caller path is checked against the pinned inode.
+//! A path that names a different inode is classified and left unchanged.
 
 #[path = "land_checkout_custody_guard.rs"]
 mod guard;
@@ -32,6 +31,14 @@ pub(super) fn git_directory(root: &Path) -> Result<(), super::Stop> {
 }
 
 /// Holds the parent lock across a rollback or an interrupt classification.
+pub(super) fn provision(checkout: &Path) -> Result<(), super::Stop> {
+    guard::provision(checkout)
+}
+
+pub(super) fn require_provisioned(checkout: &Path) -> Result<(), super::Stop> {
+    guard::require_provisioned(checkout)
+}
+
 pub(super) fn admit(seen: &super::Observed) -> Result<Hold, super::Stop> {
     Ok(Hold {
         _session: guard::admit(&seen.root, &seen.tree)?,
@@ -55,19 +62,20 @@ pub(super) fn publish(seen: &super::Observed, postimage: &[u8]) -> Result<Decisi
     if !super::fd::names_pin(&seen.src, pin)? {
         return standing(&seen.src);
     }
-    let _session = guard::admit(&seen.root, &seen.tree)?;
+    let session = guard::admit(&seen.root, &seen.tree)?;
     let mut writer = super::fd::open_writer(&seen.tree, pin)?;
     if !super::fd::names_pin(&seen.src, &writer)? {
         return standing(&seen.src);
     }
     guard::same_directory(&seen.tree, &seen.root)?;
-    revise(&mut writer, seen, postimage)
+    revise(&mut writer, seen, postimage, &session)
 }
 
 fn revise(
     writer: &mut File,
     seen: &super::Observed,
     postimage: &[u8],
+    session: &guard::Session,
 ) -> Result<Decision, super::Stop> {
     confirm_partial(&seen.src)?;
     if !super::fd::names_pin(&seen.src, writer)? {
@@ -92,14 +100,15 @@ fn revise(
     if current != super::FOREIGN {
         return Err(super::Stop::Bound);
     }
+    guard::establish(&seen.tree, &seen.root, &[writer.as_raw_fd()])?;
     if !super::fd::names_pin(&seen.src, writer)? {
         return standing(&seen.src);
     }
     guard::same_directory(&seen.tree, &seen.root)?;
+    guard::still_bound(session, &seen.root)?;
     if !path_names_writer(&seen.root, writer)? {
         return standing(&seen.src);
     }
-    guard::establish(&seen.tree, &seen.root, &[writer.as_raw_fd()])?;
     let read_back = match overwrite(writer, postimage) {
         Ok(bytes) => bytes,
         Err(stop) => {

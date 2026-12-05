@@ -139,7 +139,7 @@ fn a_custody_checkout_leaves_bytes_that_are_not_the_foreign_edit() {
 #[test]
 fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let repo = repo("guards");
-    let outside = repo.with_extension("outside");
+    let outside = beside(&repo, "outside");
     fs::write(&outside, b"outside\n").unwrap();
     fs::remove_file(repo.join("src/a.txt")).unwrap();
     std::os::unix::fs::symlink(&outside, repo.join("src/a.txt")).unwrap();
@@ -181,7 +181,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let linked = repo.with_extension("linked");
+    let linked = beside(&repo, "linked");
     std::os::unix::fs::symlink(&repo, &linked).unwrap();
     let through = land(&linked);
     assert_eq!(text(&through, "reason"), "symlink-escape");
@@ -195,7 +195,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let outside_partial = repo.with_extension("partial");
+    let outside_partial = beside(&repo, "partial");
     fs::write(&outside_partial, b"partial-target\n").unwrap();
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
@@ -534,11 +534,8 @@ fn repo(name: &str) -> PathBuf {
     let parent =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-{name}-{id}"));
     let _ = fs::remove_dir_all(&parent);
-    fs::create_dir_all(&parent).unwrap();
-    let mut perms = fs::metadata(&parent).unwrap().permissions();
-    perms.set_mode(0o700);
-    fs::set_permissions(&parent, perms).unwrap();
     let root = parent.join("checkout");
+    super::provision(&root).expect("provision");
     fs::create_dir_all(root.join("src")).unwrap();
     git(&root, &["init", "-b", "main"]);
     git(&root, &["config", "user.email", "bo@idipsum.se"]);
@@ -547,6 +544,15 @@ fn repo(name: &str) -> PathBuf {
     git(&root, &["add", "src/a.txt"]);
     git(&root, &["commit", "-m", "base"]);
     root
+}
+
+pub(super) fn beside(root: &Path, label: &str) -> PathBuf {
+    let parent = root.parent().unwrap();
+    let grand = parent.parent().unwrap();
+    let mut name = parent.file_name().unwrap().to_os_string();
+    name.push("-");
+    name.push(label);
+    grand.join(name)
 }
 
 pub(super) fn retire(root: &Path) {
@@ -658,38 +664,9 @@ fn number(value: &Datum, name: &str) -> u64 {
     number.canonical.parse().expect(name)
 }
 
-struct ClearHook;
-
-impl Drop for ClearHook {
-    fn drop(&mut self) {
-        super::fd::clear_interval();
-    }
-}
-
-fn hold_open_window(root: &Path) {
-    let _ = root;
-    let Ok(text) = std::env::var("LAND_CHECKOUT_HOLD_SECS") else {
-        return;
-    };
-    let Ok(secs) = text.parse::<u64>() else {
-        return;
-    };
-    std::thread::sleep(std::time::Duration::from_secs(secs));
-}
-
-/// Runs one `sim land checkout` dispatch for `LAND_CHECKOUT_ROOT`.
-#[test]
-#[ignore = "one process invocation of sim land checkout"]
-fn one_cli_land() {
-    let root = std::env::var("LAND_CHECKOUT_ROOT").expect("LAND_CHECKOUT_ROOT");
-    let _clear = ClearHook;
-    super::fd::arm_interval(super::fd::Interval::BeforeRevise, hold_open_window);
-    let datum = land(Path::new(&root));
-    println!("REASON={}", text(&datum, "reason"));
-    println!("WRITES={}", number(&datum, "writes"));
-}
-
 #[path = "land_checkout_hold_tests.rs"]
 mod hold;
 #[path = "land_checkout_name_tests.rs"]
 mod name;
+#[path = "land_checkout_owner_tests.rs"]
+mod owner;

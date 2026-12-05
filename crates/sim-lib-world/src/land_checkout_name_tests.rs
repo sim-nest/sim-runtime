@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 thread_local! {
     static HELD: RefCell<Option<File>> = const { RefCell::new(None) };
@@ -217,6 +217,7 @@ fn a_private_edit_after_observe_is_leakage_without_a_write() {
     let repo = super::repo("late-marker");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
+    let parent_before = names(repo.parent().unwrap());
     let _guard = arm(
         super::super::fd::Interval::BeforeApply,
         rewrite_private_in_place,
@@ -229,7 +230,43 @@ fn a_private_edit_after_observe_is_leakage_without_a_write() {
         b"private-material:swap\n"
     );
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(names(repo.parent().unwrap()), parent_before);
     super::retire(&repo);
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut found = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_mode_only_parent_is_not_provisioned() {
+    let id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let parent =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-modeonly-{id}"));
+    let _ = fs::remove_dir_all(&parent);
+    fs::create_dir_all(&parent).unwrap();
+    let mut perms = fs::metadata(&parent).unwrap().permissions();
+    perms.set_mode(0o700);
+    fs::set_permissions(&parent, perms).unwrap();
+    let root = parent.join("checkout");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.txt"), b"A\nb\nc\n").unwrap();
+    let before = names(&parent);
+    let landed = super::land(&root);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(root.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(names(&parent), before);
+    assert!(!before.iter().any(|name| name.contains("sim-land")));
+    let _ = fs::remove_dir_all(&parent);
 }
 
 #[test]
@@ -249,9 +286,9 @@ fn a_dirt_edit_after_observe_does_not_publish() {
 #[test]
 fn a_symlink_root_is_refused_before_any_mount() {
     let repo = super::repo("symlink-root");
-    let empty = repo.with_extension("empty");
+    let empty = super::beside(&repo, "empty");
     fs::create_dir(&empty).unwrap();
-    let link = repo.with_extension("link");
+    let link = super::beside(&repo, "link");
     std::os::unix::fs::symlink(&empty, &link).unwrap();
     let landed = super::land(&link);
     assert_eq!(super::text(&landed, "reason"), "symlink-escape");

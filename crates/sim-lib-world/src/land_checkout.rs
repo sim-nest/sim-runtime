@@ -5,15 +5,16 @@
 
 //! Checkout landing for one real git worktree.
 //!
-//! The caller is `sim land checkout PATH`. The foreign postimage comes from
-//! the published landing law. Single-writer control belongs to the identity
-//! that owns the checkout and its parent. The parent admits the call only
-//! when that identity owns it and its mode excludes every other user, and
-//! the checkout is writable by that owner. A shared parent, a checkout the
-//! owner cannot write, or a visible writable descriptor refuses the call
-//! before the first mutation and leaves names, bytes, and permissions
-//! untouched. An admitted call locks the parent and holds that lock through
-//! the final read-back. The result hashes the bytes read back under that
+//! The caller is `sim land checkout PATH`. `sim land provision PATH` creates
+//! the protected parent and the checkout together and writes a seal naming
+//! their device, inode, the creating owner, and the parent directory
+//! timestamp. Admission accepts only that owner and creates nothing. A
+//! missing seal, another owner, a parent that already existed, a changed
+//! parent timestamp, a shared mode, a checkout the owner
+//! cannot write, or a visible writable descriptor refuses the call before
+//! the first mutation and leaves names, bytes, and permissions untouched.
+//! The lock file is created with the checkout. An admitted call holds it
+//! through the final read-back. The result hashes the bytes read back under that
 //! hold, including a second call that writes nothing. The caller path is not
 //! replaced by a canonical path. The call does not create a git commit. An
 //! interrupt classifies a partial name and leaves the worktree bytes in
@@ -78,6 +79,24 @@ enum Stop {
     Custody,
 }
 
+/// Creates one protected checkout at `root`. The parent must not exist.
+///
+/// # Errors
+/// Returns an error when the record cannot be represented.
+pub(super) fn provision_record(root: &str) -> Result<Datum, WorldError> {
+    match custody::provision(Path::new(root)) {
+        Ok(()) => gap("", "provisioned", root, 0),
+        Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
+        Err(Stop::Custody) => gap("", "custody-refused", "", 0),
+        Err(_) => gap("", "bound", "", 0),
+    }
+}
+
+#[cfg(test)]
+fn provision(checkout: &Path) -> Result<(), Stop> {
+    custody::provision(checkout)
+}
+
 /// Lands the foreign specimen in `root` or returns a checkout gap.
 ///
 /// # Errors
@@ -92,6 +111,7 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
         Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
+        Err(Stop::Custody) => gap("", "custody-refused", "", 0),
         Err(_) => gap("", "bound", "", 0),
     }
 }
@@ -201,6 +221,7 @@ fn report(seen: &Observed, outcome: Stop) -> Result<Datum, WorldError> {
 
 fn observe(root: &Path) -> Result<Observed, Stop> {
     let root = real_dir(root)?;
+    custody::require_provisioned(&root)?;
     real_git(&root)?;
     let head = head_of(&root).ok_or(Stop::Bound)?;
     let committed = git(&root, &["show", "HEAD:src/a.txt"]).ok_or(Stop::Bound)?;
@@ -350,6 +371,7 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .arg("-C")
         .arg(root)
         .args(args)
+        .env("GIT_NO_LAZY_FETCH", "1")
         .output()
         .ok()?;
     if output.status.success() {

@@ -50,7 +50,7 @@ fn a_hard_linked_foreign_target_is_not_rewritten() {
 #[test]
 fn a_generated_symlink_is_not_followed() {
     let repo = super::repo("genlink");
-    let outside = repo.with_extension("outside");
+    let outside = super::beside(&repo, "outside");
     let _ = fs::remove_dir_all(&outside);
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("out.txt"), b"private-material:token\n").unwrap();
