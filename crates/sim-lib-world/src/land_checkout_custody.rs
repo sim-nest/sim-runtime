@@ -212,8 +212,10 @@ fn finish(seen: &super::Observed, read_back: &[u8], postimage: &[u8]) -> Result<
     if super::fd::post_stat_failed() {
         return Err(super::Stop::Bound);
     }
-    confirm_rest(seen)?;
-    confirm_partial(&seen.src)
+    // The inode is already named. A later leak, escape, or alias is bound.
+    confirm_rest(seen)
+        .and_then(|_| confirm_partial(&seen.src))
+        .map_err(|_| super::Stop::Bound)
 }
 
 fn confirm_partial(src: &super::fd::Src) -> Result<(), super::Stop> {

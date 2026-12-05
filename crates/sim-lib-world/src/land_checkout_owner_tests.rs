@@ -241,6 +241,11 @@ fn publication_keeps_an_executable_mode() {
     publication_preserves_mode("mode-exec", 0o700);
 }
 
+#[test]
+fn publication_keeps_a_set_user_id_mode() {
+    publication_preserves_mode("mode-setuid", 0o4644);
+}
+
 fn publication_preserves_mode(label: &str, bits: u32) {
     let repo = super::repo(label);
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");

@@ -585,6 +585,8 @@ pub(super) enum Interval {
     BeforeOverwrite,
     /// After the unnamed inode holds the finished bytes and before it is linked.
     BeforePublish,
+    /// After the published inode has the caller's file name.
+    AfterPublish,
 }
 
 pub(super) enum PinClass {

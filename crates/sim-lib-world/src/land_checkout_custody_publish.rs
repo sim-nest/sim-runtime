@@ -15,11 +15,13 @@
 //! is not that fence. This is not a directory lease and does not close a
 //! directory rename.
 //!
-//! The admitted mode is set with `fchmod` before the inode is linked. If
-//! the admitted descriptor's bytes change before `linkat`, this returns
-//! custody and creates no name. After a name exists, a failure is bound.
-//! That name is not removed by a later lookup, and the admitted bytes
-//! are not published over `a.txt` again.
+//! The admitted mode is set with `fchmod` after the bytes are written
+//! and before the inode is linked. A write can clear a set-user-ID bit,
+//! so the mode is applied to the finished bytes. If the admitted
+//! descriptor's bytes change before `linkat`, this returns custody and
+//! creates no name. After a name exists, a failure is bound, including
+//! a symlink at the published name. That name is not removed by a later
+//! lookup, and the admitted bytes are not published over `a.txt` again.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -38,7 +40,7 @@ pub(super) fn install(
 ) -> Result<Vec<u8>, Stop> {
     let mode = admitted_mode(admitted)?;
     let mut file = super::super::fd::exclusive_inode(src)?;
-    if fchmod(&file, mode).is_err() || file.write_all(bytes).is_err() {
+    if file.write_all(bytes).is_err() || fchmod(&file, mode).is_err() {
         return Err(Stop::Custody);
     }
     if !still_exclusive(&mut file, bytes, mode)? {
@@ -64,12 +66,14 @@ pub(super) fn install(
     if renameat(dir, &name, dir, super::super::fd::TARGET).is_err() {
         return Err(Stop::Bound);
     }
+    super::super::fd::fire(root, super::super::fd::Interval::AfterPublish);
     let named = match statat(dir, super::super::fd::TARGET, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
         Err(_) => return Err(Stop::Bound),
     };
+    // The name exists. A symlink here is bound, not an escape.
     if FileType::from_raw_mode(named.st_mode).is_symlink() {
-        return Err(Stop::Escape);
+        return Err(Stop::Bound);
     }
     if named.st_dev != stat.st_dev
         || named.st_ino != stat.st_ino

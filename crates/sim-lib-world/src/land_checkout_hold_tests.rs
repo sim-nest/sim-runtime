@@ -257,6 +257,57 @@ fn a_link_on_an_already_landed_target_is_escape() {
 }
 
 #[test]
+fn a_symlink_after_publish_is_bound() {
+    let repo = super::repo("publish-link");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(
+        super::super::fd::Interval::AfterPublish,
+        replace_published_name_with_link,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert!(
+        fs::symlink_metadata(repo.join("src/a.txt"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(repo.join("src/kept.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    super::retire(&repo);
+}
+
+#[test]
+fn a_partial_symlink_after_publish_is_bound() {
+    let repo = super::repo("publish-partial");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _guard = arm(super::super::fd::Interval::AfterPublish, plant_partial_link);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert!(
+        fs::symlink_metadata(repo.join("src/.land-partial"))
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    super::retire(&repo);
+}
+
+fn replace_published_name_with_link(root: &Path) {
+    let dir = root.join("src");
+    fs::rename(dir.join("a.txt"), dir.join("kept.txt")).unwrap();
+    std::os::unix::fs::symlink("kept.txt", dir.join("a.txt")).unwrap();
+}
+
+fn plant_partial_link(root: &Path) {
+    std::os::unix::fs::symlink("a.txt", root.join("src/.land-partial")).unwrap();
+}
+
+#[test]
 fn a_post_write_stat_failure_keeps_the_published_file() {
     let repo = super::repo("stat-fail");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
