@@ -158,6 +158,11 @@ fn committed(
     if read_back != postimage || super::private_bytes(read_back) {
         return Err(super::Stop::Bound);
     }
+    super::fd::fire(&seen.root, super::fd::Interval::AfterPublish);
+    guard::require_provisioned(&seen.root)?;
+    if !path_names_writer(&seen.root, writer)? {
+        return Err(super::Stop::Bound);
+    }
     if super::fd::post_stat_failed() {
         return Err(super::Stop::Bound);
     }

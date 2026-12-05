@@ -145,7 +145,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     let outcome = if marker(root, "interrupt") {
         match custody::admit(seen) {
             Ok(_hold) => match clear_partial(&seen.src) {
-                Ok(()) => Stop::Interrupted,
+                Ok(()) => classify_interrupt(&seen.src),
                 Err(stop) => stop,
             },
             Err(stop) => stop,
@@ -295,6 +295,15 @@ fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
 
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
     fd::retain_existing(src)
+}
+
+fn classify_interrupt(src: &fd::Src) -> Stop {
+    match fd::class_target(src) {
+        Ok(fd::Target::File { bytes, .. }) if private_bytes(&bytes) => Stop::Leak,
+        Ok(fd::Target::File { .. }) => Stop::Interrupted,
+        Ok(fd::Target::Alias(_)) => Stop::Alias,
+        Err(stop) => stop,
+    }
 }
 
 fn unchanged(tree: &fd::Root, rel: &str, before: &Option<Vec<u8>>) -> bool {

@@ -7,8 +7,11 @@
 //!
 //! `provision` creates the protected parent and the checkout together.
 //! The seal names the creating owner, their device and inode numbers, and
-//! the parent directory's timestamp. Admission accepts only that owner.
-//! A provision failure does not delete the parent. A visible writable
+//! the parent directory's timestamp. It also names the directory birth and
+//! a witness written into the lock file. Admission accepts only that owner.
+//! Content born before the seal is refused. A checkout born earlier than
+//! its seal is refused, and so is an ancestor another user can rename. A
+//! provision failure does not delete the parent. A visible writable
 //! descriptor or shared mapping refuses the call. Those checks are reads.
 //! The lock file is created with the checkout, and an admitted call holds
 //! it through the read-back. An individual `EACCES` is not a visible writer.
@@ -27,6 +30,9 @@ use rustix::io::Errno;
 
 use super::super::Stop;
 use super::super::fd::{self, Root};
+
+#[path = "land_checkout_custody_origin.rs"]
+mod origin;
 
 const WALK_DEPTH: u32 = 16;
 const WALK_INODES: usize = 4096;
@@ -108,11 +114,16 @@ pub(super) fn provision(checkout: &Path) -> Result<(), Stop> {
         OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o600),
     );
-    let seal = match (lock, seal) {
-        (Ok(_lock), Ok(seal)) => seal,
+    let (lock, seal) = match (lock, seal) {
+        (Ok(lock), Ok(seal)) => (lock, seal),
         _ => return Err(Stop::Custody),
     };
-    let sealed = seal_bytes(&parent, checkout)?;
+    let witness = origin::random_witness()?;
+    let mut lock = File::from(lock);
+    if lock.write_all(&witness).is_err() {
+        return Err(Stop::Custody);
+    }
+    let sealed = seal_bytes(&parent, checkout, &witness)?;
     let mut seal = File::from(seal);
     if seal.write_all(&sealed).is_err() {
         return Err(Stop::Custody);
@@ -144,10 +155,15 @@ pub(super) fn require_provisioned(checkout: &Path) -> Result<(), Stop> {
         || recorded.ctime_nsec != parent_meta.ctime_nsec()
         || recorded.checkout_dev != meta.dev()
         || recorded.checkout_ino != meta.ino()
+        || recorded.parent_birth != origin::birth(&parent)?
+        || recorded.checkout_birth != origin::birth(checkout)?
     {
         return Err(Stop::Custody);
     }
-    Ok(())
+    origin::ancestors_hold(checkout)?;
+    origin::witness_matches(&parent, checkout, &recorded.witness)?;
+    origin::created_with_seal(&parent, checkout)?;
+    origin::contents_follow_seal(checkout)
 }
 
 /// Admits a provisioned checkout and locks the existing parent lock.
@@ -261,17 +277,23 @@ struct Seal {
     checkout_dev: u64,
     checkout_ino: u64,
     owner: u32,
+    parent_birth: (i64, u32),
+    checkout_birth: (i64, u32),
+    witness: String,
 }
 
-fn seal_bytes(parent: &Path, checkout: &Path) -> Result<Vec<u8>, Stop> {
+fn seal_bytes(parent: &Path, checkout: &Path, witness: &[u8]) -> Result<Vec<u8>, Stop> {
     let parent_meta = fs::symlink_metadata(parent).map_err(|_| Stop::Custody)?;
     let checkout_meta = fs::symlink_metadata(checkout).map_err(|_| Stop::Custody)?;
     let owner = creator_uid()?;
     if parent_meta.uid() != owner || checkout_meta.uid() != owner {
         return Err(Stop::Custody);
     }
+    let (parent_sec, parent_nsec) = origin::birth(parent)?;
+    let (checkout_sec, checkout_nsec) = origin::birth(checkout)?;
+    let witness = origin::witness_hash(witness);
     Ok(format!(
-        "v1 {} {} {} {} {} {} {owner}\n",
+        "v2 {} {} {} {} {} {} {owner} {parent_sec} {parent_nsec} {checkout_sec} {checkout_nsec} {witness}\n",
         parent_meta.dev(),
         parent_meta.ino(),
         parent_meta.ctime(),
@@ -291,7 +313,7 @@ fn parse_seal(bytes: &[u8]) -> Result<Seal, Stop> {
         return Err(Stop::Custody);
     }
     let mut parts = text.split(' ');
-    if parts.next() != Some("v1") {
+    if parts.next() != Some("v2") {
         return Err(Stop::Custody);
     }
     let seal = Seal {
@@ -302,11 +324,22 @@ fn parse_seal(bytes: &[u8]) -> Result<Seal, Stop> {
         checkout_dev: parse_field(parts.next())?,
         checkout_ino: parse_field(parts.next())?,
         owner: parse_field(parts.next())?,
+        parent_birth: (parse_field(parts.next())?, parse_field(parts.next())?),
+        checkout_birth: (parse_field(parts.next())?, parse_field(parts.next())?),
+        witness: parse_witness(parts.next())?,
     };
     if parts.next().is_some() {
         return Err(Stop::Custody);
     }
     Ok(seal)
+}
+
+fn parse_witness(part: Option<&str>) -> Result<String, Stop> {
+    let part = part.ok_or(Stop::Custody)?;
+    if part.len() != 64 || !part.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(Stop::Custody);
+    }
+    Ok(part.to_owned())
 }
 
 fn parse_field<T: std::str::FromStr>(part: Option<&str>) -> Result<T, Stop> {

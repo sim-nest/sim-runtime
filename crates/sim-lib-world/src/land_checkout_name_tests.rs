@@ -407,6 +407,25 @@ fn a_private_partial_after_observe_is_leakage_without_a_write() {
 }
 
 #[test]
+fn an_interrupt_reports_a_late_private_edit() {
+    let repo = super::repo("interrupt-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "interrupt", b"1\n");
+    let _guard = arm(
+        super::super::fd::Interval::BeforeApply,
+        rewrite_private_in_place,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "private-leakage");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:swap\n"
+    );
+    super::retire(&repo);
+}
+
+#[test]
 fn a_second_call_rereads_before_reporting_already_landed() {
     let repo = super::repo("stale-already");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");

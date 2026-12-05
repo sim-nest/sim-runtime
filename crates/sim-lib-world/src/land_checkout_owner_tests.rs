@@ -73,8 +73,8 @@ fn a_seal_naming_another_owner_is_refused() {
         .split(' ')
         .map(str::to_owned)
         .collect();
-    let owner: u32 = fields.pop().unwrap().parse().unwrap();
-    fields.push(owner.wrapping_add(1).to_string());
+    let owner: u32 = fields[7].parse().unwrap();
+    fields[7] = owner.wrapping_add(1).to_string();
     let mut forged = fields.join(" ");
     forged.push('\n');
     fs::write(&seal, &forged).unwrap();
@@ -91,6 +91,167 @@ fn a_seal_naming_another_owner_is_refused() {
     assert_eq!(mode(&repo.join("src/a.txt")), file_mode);
     assert_eq!(fs::read_to_string(&seal).unwrap(), forged);
     super::retire(&repo);
+}
+
+#[test]
+fn a_previously_shared_file_is_refused_and_its_bytes_stay() {
+    let parent = fresh_parent("shared-old");
+    let root = parent.join("checkout");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(root.join("src/a.txt"), b"A\nb\nc\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let lock = parent.join(".checkout.sim-land.lock");
+    let seal = parent.join(".checkout.sim-land.seal");
+    fs::write(&lock, b"0123456789abcdef0123456789abcdef").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&seal, b"v2 placeholder\n").unwrap();
+    fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&seal, seal_text(&parent, &root, &lock)).unwrap();
+    let landed = super::land(&root);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(root.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    fs::remove_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.txt"), b"A\nb\nc\n").unwrap();
+    let admitted = super::land(&root);
+    assert_ne!(super::text(&admitted, "reason"), "custody-refused");
+    assert_eq!(fs::read(root.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let _ = fs::remove_dir_all(&parent);
+}
+
+#[test]
+fn a_directory_born_before_its_seal_is_refused() {
+    let parent = fresh_parent("old-dir");
+    let root = parent.join("checkout");
+    fs::create_dir_all(&root).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    let lock = parent.join(".checkout.sim-land.lock");
+    let seal = parent.join(".checkout.sim-land.seal");
+    fs::write(&lock, b"0123456789abcdef0123456789abcdef").unwrap();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&seal, b"v2 placeholder\n").unwrap();
+    fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).unwrap();
+    let sealed = seal_text(&parent, &root, &lock);
+    fs::write(&seal, &sealed).unwrap();
+    let landed = super::land(&root);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert!(root.is_dir());
+    assert_eq!(fs::read(&seal).unwrap(), sealed.into_bytes());
+    let _ = fs::remove_dir_all(&parent);
+}
+
+#[test]
+fn an_ancestor_opened_after_the_write_is_restored() {
+    let (hold, repo) = sealed_repo("late-ancestor");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _clear = ClearHook;
+    super::super::fd::arm_interval(super::super::fd::Interval::AfterPublish, open_hold);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let _ = fs::remove_dir_all(&hold);
+}
+
+fn open_hold(root: &Path) {
+    let hold = root.parent().unwrap().parent().unwrap();
+    fs::set_permissions(hold, fs::Permissions::from_mode(0o777)).unwrap();
+}
+
+fn sealed_repo(name: &str) -> (PathBuf, PathBuf) {
+    let hold = fresh_parent(name);
+    fs::create_dir_all(&hold).unwrap();
+    fs::set_permissions(&hold, fs::Permissions::from_mode(0o700)).unwrap();
+    let root = hold.join("nest").join("checkout");
+    let created = provision(&root);
+    assert_eq!(super::text(&created, "reason"), "provisioned");
+    fs::create_dir_all(root.join("src")).unwrap();
+    super::git(&root, &["init", "-b", "main"]);
+    super::git(&root, &["config", "user.email", "bo@idipsum.se"]);
+    super::git(&root, &["config", "user.name", "Bo Herlin"]);
+    super::write(&root, "src/a.txt", b"a\nb\nc\n");
+    super::git(&root, &["add", "src/a.txt"]);
+    super::git(&root, &["commit", "-m", "base"]);
+    (hold, root)
+}
+
+#[test]
+fn a_hard_linked_dirt_file_is_not_rewritten() {
+    let repo = super::repo("dirt-link");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let outside = super::beside(&repo, "dirt-out");
+    fs::hard_link(repo.join("dirt.txt"), &outside).unwrap();
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "hardlink-escape");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(&outside).unwrap(), b"keep\n");
+    let _ = fs::remove_file(&outside);
+    super::retire(&repo);
+}
+
+#[test]
+fn a_world_writable_ancestor_is_refused() {
+    let open = fresh_parent("open-ancestor");
+    fs::create_dir_all(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    let root = open.join("parent").join("checkout");
+    let refused = provision(&root);
+    assert_eq!(super::text(&refused, "reason"), "custody-refused");
+    assert_eq!(super::number(&refused, "writes"), 0);
+    let _ = fs::remove_dir_all(&open);
+}
+
+fn seal_text(parent: &Path, root: &Path, lock: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let parent_meta = fs::symlink_metadata(parent).unwrap();
+    let root_meta = fs::symlink_metadata(root).unwrap();
+    let parent_birth = birth_of(parent);
+    let root_birth = birth_of(root);
+    let lock_bytes = fs::read(lock).unwrap();
+    let witness = {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&lock_bytes);
+        digest
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    format!(
+        "v2 {} {} {} {} {} {} {} {} {} {} {} {witness}\n",
+        parent_meta.dev(),
+        parent_meta.ino(),
+        parent_meta.ctime(),
+        parent_meta.ctime_nsec(),
+        root_meta.dev(),
+        root_meta.ino(),
+        parent_meta.uid(),
+        parent_birth.0,
+        parent_birth.1,
+        root_birth.0,
+        root_birth.1
+    )
+}
+
+fn birth_of(path: &Path) -> (i64, u32) {
+    let stat = rustix::fs::statx(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        rustix::fs::StatxFlags::BTIME,
+    )
+    .unwrap();
+    (stat.stx_btime.tv_sec, stat.stx_btime.tv_nsec)
 }
 
 struct Cwd(PathBuf);

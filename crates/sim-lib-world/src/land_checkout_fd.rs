@@ -269,7 +269,13 @@ pub(super) fn read_rel(root: &Root, rel: &str, skip: &[Identity]) -> Result<Rel,
     match classify(&stat) {
         Kind::Link => return Err(Stop::Escape),
         Kind::Other => return Err(Stop::Bound),
-        Kind::File | Kind::Alias => {}
+        Kind::Alias => {
+            if skipped(skip, identity(&stat)) {
+                return Ok(Rel::Skipped);
+            }
+            return Err(Stop::Alias);
+        }
+        Kind::File => {}
     }
     if skipped(skip, identity(&stat)) {
         return Ok(Rel::Skipped);
@@ -550,6 +556,8 @@ pub(super) enum Interval {
     AfterRead,
     #[cfg_attr(not(test), allow(dead_code))]
     AfterStore,
+    /// After the content write and before the post-write admission check.
+    AfterPublish,
 }
 
 pub(super) enum PinClass {
