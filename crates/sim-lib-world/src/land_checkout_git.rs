@@ -5,9 +5,11 @@
 
 //! Reads the committed blob without the checkout's git configuration.
 //!
-//! Git runs against a private bare directory. That directory names the
-//! checkout's object store and carries no includes, aliases, or hooks.
-//! A config file beside the checkout is not opened.
+//! Git runs against a private bare directory in the caller's home. That
+//! directory names the checkout's object store and carries no includes,
+//! aliases, or hooks. A config file beside the checkout is not opened.
+//! The process temporary directory is not used: it may be another user's
+//! scratch, and this directory holds only the short-lived git metadata.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
@@ -217,8 +219,8 @@ struct Scratch {
 
 impl Scratch {
     fn new() -> Option<Self> {
-        let name = format!("sim-land-git-{}-{}", std::process::id(), nonce()?);
-        let path = std::env::temp_dir().join(name);
+        let name = format!(".sim-land-git-{}-{}", std::process::id(), nonce()?);
+        let path = scratch_parent()?.join(name);
         DirBuilder::new().mode(0o700).create(&path).ok()?;
         let git = path.join("git");
         Some(Self { path, git })
@@ -258,6 +260,22 @@ fn write_new(path: &Path, bytes: &[u8]) -> Option<()> {
         .open(path)
         .ok()?;
     file.write_all(bytes).ok()
+}
+
+fn scratch_parent() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if !home.is_absolute() || home.as_os_str().as_bytes().contains(&b'\n') {
+        return None;
+    }
+    let meta = fs::symlink_metadata(&home).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let me = fs::metadata("/proc/self").ok()?.uid();
+    if meta.uid() != me || meta.mode() & 0o200 == 0 {
+        return None;
+    }
+    Some(home)
 }
 
 fn nonce() -> Option<String> {
@@ -302,6 +320,8 @@ mod tests {
             &repo,
             &["config", "include.path", &included.display().to_string()],
         );
+        let home = PathBuf::from(std::env::var_os("HOME").expect("home"));
+        let before = scratch_left(&home);
         let direct = Command::new("git")
             .arg("-C")
             .arg(&repo)
@@ -314,7 +334,22 @@ mod tests {
         let head = committed(&repo, &["rev-parse", "HEAD"]).expect("head");
         let head = String::from_utf8(head).unwrap();
         assert_eq!(head.trim().len(), 40);
+        assert_eq!(scratch_left(&home), before);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn scratch_left(home: &std::path::Path) -> usize {
+        fs::read_dir(home)
+            .unwrap()
+            .filter(|entry| {
+                entry.as_ref().ok().is_some_and(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".sim-land-git-")
+                })
+            })
+            .count()
     }
 
     fn git(root: &std::path::Path, args: &[&str]) {
