@@ -5,7 +5,11 @@
 
 //! Checkout landing for one real git worktree.
 //!
-//! The caller is `sim land checkout PATH`. `sim land provision PATH` creates
+//! The production caller is `sim world land checkout PATH`.
+//! The postimage is written to an unnamed inode and installed with one
+//! rename. That write does not modify the observed inode, including when
+//! the process pauses after the lease check.
+//! `sim world land provision PATH` creates
 //! the protected parent and the checkout together and writes a seal naming
 //! their device, inode, the creating owner, and the parent directory
 //! timestamp. Admission accepts only that owner and creates nothing. A

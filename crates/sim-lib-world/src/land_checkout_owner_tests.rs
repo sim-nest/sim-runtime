@@ -3,7 +3,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::cell::RefCell;
 use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -194,6 +196,164 @@ fn a_closed_edit_before_the_lease_is_left_in_place() {
 
 fn replace_closed(root: &Path) {
     fs::write(root.join("src/a.txt"), b"edited\n").unwrap();
+}
+
+/// A pause after the lease check extends the observed inode. The postimage
+/// was already written to an unnamed inode. Publication renames that inode
+/// into place and leaves the other writer's bytes intact.
+#[test]
+fn a_pause_after_the_lease_check_does_not_truncate_the_other_inode() {
+    let repo = super::repo("pause-publish");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let file = repo.join("src/a.txt");
+    let before = fs::symlink_metadata(&file).unwrap();
+    let _clear = ClearHook;
+    super::super::fd::arm_interval(super::super::fd::Interval::BeforePublish, pause_and_extend);
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(&file).unwrap(), b"A\nb\nC\n");
+    let after = fs::symlink_metadata(&file).unwrap();
+    assert_ne!(after.ino(), before.ino());
+    let mut held = PAUSED
+        .with(|slot| slot.borrow_mut().take())
+        .expect("held writer");
+    held.seek(SeekFrom::Start(0)).unwrap();
+    let mut held_bytes = Vec::new();
+    held.read_to_end(&mut held_bytes).unwrap();
+    assert_eq!(held_bytes, b"A\nb\nc\nTHEIRS-IS-LONGER\n");
+    let held_ino = held.metadata().unwrap().ino();
+    assert_eq!(held_ino, before.ino());
+    assert_ne!(held_ino, after.ino());
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    let names = names(&repo.join("src"));
+    assert!(names.iter().all(|name| !name.starts_with(".land-")));
+    drop(held);
+    super::retire(&repo);
+}
+
+#[test]
+fn an_already_landed_file_rechecks_unrelated_bytes() {
+    let repo = super::repo("stale-dirt-lease");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _clear = ClearHook;
+    super::super::fd::arm_interval(
+        super::super::fd::Interval::BeforeOverwrite,
+        install_postimage_and_dirt,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::tag(&landed), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&landed, "reason"), "bound");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"changed\n");
+    super::retire(&repo);
+}
+
+#[test]
+fn a_transient_private_peek_is_not_the_leased_decision() {
+    let repo = super::repo("transient-private");
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let _clear = ClearHook;
+    super::super::fd::arm_interval(
+        super::super::fd::Interval::BeforeRevise,
+        plant_private_then_restore,
+    );
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    super::retire(&repo);
+}
+
+fn install_postimage_and_dirt(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"A\nb\nC\n").unwrap();
+    fs::write(root.join("dirt.txt"), b"changed\n").unwrap();
+}
+
+fn plant_private_then_restore(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"private-material:swap\n").unwrap();
+    super::super::fd::arm_interval(super::super::fd::Interval::BeforeOverwrite, restore_foreign);
+}
+
+fn restore_foreign(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"A\nb\nc\n").unwrap();
+}
+
+thread_local! {
+    static PAUSED: RefCell<Option<File>> = const { RefCell::new(None) };
+}
+
+fn pause_and_extend(root: &Path) {
+    assert!(unnamed_inode_holds(b"A\nb\nC\n"));
+    unlock_target_lease(root);
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(root.join("src/a.txt"))
+        .unwrap();
+    file.write_all(b"THEIRS-IS-LONGER\n").unwrap();
+    PAUSED.with(|slot| *slot.borrow_mut() = Some(file));
+}
+
+#[allow(unsafe_code)]
+fn unnamed_inode_holds(bytes: &[u8]) -> bool {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        // SAFETY: `fd` is a descriptor this process already holds. `fstat`
+        // and `pread` do not use a caller-supplied pointer except the
+        // stack buffer.
+        let matched = unsafe {
+            let mut stat = std::mem::zeroed();
+            if nix::libc::fstat(fd, &mut stat) != 0 || stat.st_nlink != 0 {
+                false
+            } else {
+                let mut got = vec![0_u8; bytes.len()];
+                let n = nix::libc::pread(fd, got.as_mut_ptr().cast(), got.len(), 0);
+                n == isize::try_from(bytes.len()).unwrap_or(-1) && got == bytes
+            }
+        };
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(unsafe_code)]
+fn unlock_target_lease(root: &Path) {
+    let target = root.join("src/a.txt");
+    let meta = fs::symlink_metadata(&target).unwrap();
+    let want_dev = meta.dev();
+    let want_ino = meta.ino();
+    let entries = fs::read_dir("/proc/self/fd").unwrap();
+    for entry in entries.flatten() {
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        // SAFETY: `fd` is a descriptor this process already holds. `fstat`
+        // and `F_SETLEASE` do not take a pointer from the caller.
+        let matched = unsafe {
+            let mut stat = std::mem::zeroed();
+            nix::libc::fstat(fd, &mut stat) == 0
+                && stat.st_dev == want_dev
+                && stat.st_ino == want_ino
+        };
+        if matched {
+            unsafe {
+                let _ = nix::libc::fcntl(fd, nix::libc::F_SETLEASE, nix::libc::F_UNLCK);
+            }
+        }
+    }
 }
 
 #[test]

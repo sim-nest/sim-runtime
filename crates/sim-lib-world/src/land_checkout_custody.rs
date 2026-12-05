@@ -7,17 +7,20 @@
 //!
 //! Admission reads the seal created with the checkout and accepts only the
 //! owner that created it. The parent lock already exists and is held through
-//! the read-back. The content write is
-//! the next step after the caller path is checked against the pinned inode.
-//! A path that names a different inode is classified and left unchanged.
+//! the read-back. The postimage is written to an unnamed inode and
+//! installed with one rename onto the pinned name. The observed inode is
+//! not written. A pause after the lease check cannot truncate it. A path
+//! that names a different inode is classified and left unchanged.
 
 #[path = "land_checkout_custody_guard.rs"]
 mod guard;
 #[path = "land_checkout_custody_open.rs"]
 mod open;
+#[path = "land_checkout_custody_publish.rs"]
+mod publish;
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::AsRawFd;
 use std::path::Path;
 
@@ -92,11 +95,8 @@ fn revise(
     }
     guard::establish(&seen.tree, &seen.root, &[writer.as_raw_fd()])?;
     // These peeked bytes only choose whether the pre-lease hook runs.
-    // The write decision reads again after the lease is held.
+    // Leakage and the write are decided from the bytes read under the lease.
     let peeked = read_file(writer)?;
-    if super::private_bytes(&peeked) {
-        return Err(super::Stop::Leak);
-    }
     if !matches!(super::fd::class_pin(writer)?, super::fd::PinClass::Single) {
         return Err(super::Stop::Alias);
     }
@@ -135,7 +135,20 @@ fn classify_held(
         return Err(super::Stop::Alias);
     }
     if current == postimage {
-        return Ok(Decision::Already(current));
+        // The pre-lease snapshot is not evidence. Re-read the unrelated
+        // files and HEAD before reporting them.
+        confirm_rest(seen)?;
+        confirm_partial(&seen.src)?;
+        sole.held()?;
+        let again = read_file(writer)?;
+        sole.held()?;
+        if super::private_bytes(&again) {
+            return Err(super::Stop::Leak);
+        }
+        if again != postimage {
+            return Err(super::Stop::Bound);
+        }
+        return Ok(Decision::Already(again));
     }
     if current != super::FOREIGN {
         return Err(super::Stop::Bound);
@@ -144,24 +157,22 @@ fn classify_held(
     if !path_names_writer(&seen.root, writer)? {
         return standing(&seen.src);
     }
-    let read_back = match overwrite(writer, postimage, sole) {
+    // `sole` proved there was no other descriptor at the last check. A pause
+    // after that check can open the observed inode. Publication does not
+    // write that inode. `sole` stays borrowed so its lease is held until
+    // this function returns.
+    let _lease = sole;
+    let read_back = match publish::install(&seen.src, postimage, &seen.root) {
         Ok(bytes) => bytes,
         Err(super::Stop::Custody) => return Err(super::Stop::Custody),
         Err(stop) => {
-            if sole.held().is_ok() {
-                restore(writer, &current, sole)?;
-            }
+            restore_admitted(&seen.src, &current, &seen.root);
             return Err(stop);
         }
     };
-    if let Err(stop) = committed(writer, seen, &read_back, postimage) {
-        if sole.held().is_ok() {
-            restore(writer, &current, sole)?;
-        }
+    if let Err(stop) = finish(seen, &read_back, postimage) {
+        restore_admitted(&seen.src, &current, &seen.root);
         return Err(stop);
-    }
-    if sole.held().is_err() {
-        return Err(super::Stop::Bound);
     }
     Ok(Decision::Landed(read_back))
 }
@@ -203,28 +214,22 @@ fn standing(src: &super::fd::Src) -> Result<Decision, super::Stop> {
     }
 }
 
-fn committed(
-    writer: &mut File,
-    seen: &super::Observed,
-    read_back: &[u8],
-    postimage: &[u8],
-) -> Result<(), super::Stop> {
+fn finish(seen: &super::Observed, read_back: &[u8], postimage: &[u8]) -> Result<(), super::Stop> {
     if read_back != postimage || super::private_bytes(read_back) {
         return Err(super::Stop::Bound);
     }
     if super::fd::post_stat_failed() {
         return Err(super::Stop::Bound);
     }
-    match super::fd::class_pin(writer) {
-        Ok(super::fd::PinClass::Single) => {}
-        Ok(_) => return Err(super::Stop::Alias),
-        Err(stop) => return Err(stop),
-    }
-    if !super::fd::names_pin(&seen.src, writer)? {
-        return Err(super::Stop::Bound);
-    }
     confirm_rest(seen)?;
     confirm_partial(&seen.src)
+}
+
+fn restore_admitted(src: &super::fd::Src, original: &[u8], root: &Path) {
+    // Install the admitted bytes as a new inode. Never write the observed
+    // inode back in place: that write can truncate a descriptor acquired
+    // during a pause.
+    let _ = publish::install(src, original, root);
 }
 
 fn confirm_partial(src: &super::fd::Src) -> Result<(), super::Stop> {
@@ -309,45 +314,6 @@ fn packed_ref(tree: &super::fd::Root, name: &str, expected: &str) -> Result<(), 
         }
     }
     Err(super::Stop::Bound)
-}
-
-fn restore(file: &mut File, original: &[u8], sole: &open::OpenGuard) -> Result<(), super::Stop> {
-    sole.held().map_err(|_| super::Stop::Bound)?;
-    let back = match overwrite(file, original, sole) {
-        Ok(bytes) => bytes,
-        Err(super::Stop::Custody) => return Err(super::Stop::Bound),
-        Err(stop) => return Err(stop),
-    };
-    if back == original {
-        Ok(())
-    } else {
-        Err(super::Stop::Bound)
-    }
-}
-
-fn overwrite(
-    file: &mut File,
-    bytes: &[u8],
-    sole: &open::OpenGuard,
-) -> Result<Vec<u8>, super::Stop> {
-    sole.held()?;
-    file.seek(SeekFrom::Start(0))
-        .map_err(|_| super::Stop::Bound)?;
-    if file.write_all(bytes).is_err() {
-        return Err(super::Stop::Bound);
-    }
-    let len = u64::try_from(bytes.len()).map_err(|_| super::Stop::Bound)?;
-    if file.set_len(len).is_err() {
-        return Err(super::Stop::Bound);
-    }
-    if sole.held().is_err() {
-        return Err(super::Stop::Bound);
-    }
-    let got = read_file(file)?;
-    if sole.held().is_err() {
-        return Err(super::Stop::Bound);
-    }
-    Ok(got)
 }
 
 fn read_file(file: &mut File) -> Result<Vec<u8>, super::Stop> {

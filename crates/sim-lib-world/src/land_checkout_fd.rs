@@ -59,7 +59,7 @@ pub(super) use scan::{
 };
 
 const PARTIAL: &str = ".land-partial";
-const TARGET: &str = "a.txt";
+pub(super) const TARGET: &str = "a.txt";
 
 pub(super) struct Src {
     fd: OwnedFd,
@@ -123,8 +123,9 @@ pub(super) fn open_src(root: &Path) -> Result<Src, Stop> {
 
 /// Opens `src/a.txt` for writing on the same inode `pin` already names.
 ///
-/// The landing writes this descriptor. A caller path that no longer names
-/// the inode is not updated.
+/// The landing reads this descriptor and does not write it. Publication
+/// installs a different inode. A caller path that no longer names the
+/// admitted inode is not updated.
 pub(super) fn open_writer(root: &Root, pin: &File) -> Result<File, Stop> {
     let pinned = fstat(pin).map_err(stop_io)?;
     if !matches!(classify(&pinned), Kind::File) {
@@ -353,6 +354,30 @@ pub(super) fn publish(
     install(src, &written.file, pin, original, root)
 }
 
+/// Opens an inode with no directory entry.
+///
+/// The caller writes it before any name exists. `st_nlink` is zero, so
+/// another process cannot open it.
+pub(super) fn exclusive_inode(src: &Src) -> Result<File, Stop> {
+    let fd = openat(
+        &src.fd,
+        ".",
+        OFlags::RDWR | OFlags::TMPFILE | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    )
+    .map_err(stop_io)?;
+    let file = File::from(fd);
+    let stat = fstat(&file).map_err(stop_io)?;
+    if stat.st_nlink != 0 || !FileType::from_raw_mode(stat.st_mode).is_file() {
+        return Err(Stop::Bound);
+    }
+    Ok(file)
+}
+
+pub(super) fn src_directory(src: &Src) -> &OwnedFd {
+    &src.fd
+}
+
 pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
     let fd = openat(
         &src.fd,
@@ -558,6 +583,8 @@ pub(super) enum Interval {
     AfterStore,
     /// Before the content write, after the last admission check is armed.
     BeforeOverwrite,
+    /// After the unnamed inode holds the finished bytes and before it is linked.
+    BeforePublish,
 }
 
 pub(super) enum PinClass {

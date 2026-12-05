@@ -15,21 +15,34 @@
 //! conflicting open is waiting. [`OpenGuard::held`] reads the lease back.
 //! Callers re-read the file after the query and write only while `held`
 //! still succeeds.
+//!
+//! `SIGIO` is ignored while any guard in this process is armed. The action
+//! saved by the first guard is restored when the last guard drops.
+//!
+//! The lease refuses a descriptor that is already open. It is not the
+//! fence for the published bytes. Those are written to an unnamed inode.
 
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::sync::Mutex;
 
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 
 use super::super::Stop;
 
-/// Holds the lease and the previous `SIGIO` action until it drops.
+/// Holds one file lease. The process `SIGIO` action is shared by every guard.
 pub(super) struct OpenGuard {
     fd: File,
-    previous: SigAction,
     armed: bool,
 }
+
+struct SigioState {
+    depth: usize,
+    previous: SigAction,
+}
+
+static SIGIO: Mutex<Option<SigioState>> = Mutex::new(None);
 
 impl OpenGuard {
     /// The kernel still holds this write lease.
@@ -50,7 +63,7 @@ impl Drop for OpenGuard {
             let _ = set_lease(self.fd.as_raw_fd(), nix::libc::F_UNLCK);
             self.armed = false;
         }
-        restore_sigio(self.previous);
+        pop_sigio();
     }
 }
 
@@ -58,18 +71,43 @@ impl Drop for OpenGuard {
 /// other descriptor this process holds for that inode.
 pub(super) fn acquire(file: &File) -> Result<OpenGuard, Stop> {
     let owned = file.try_clone().map_err(|_| Stop::Custody)?;
-    let previous = ignore_sigio()?;
+    push_sigio()?;
     match set_lease(owned.as_raw_fd(), nix::libc::F_WRLCK) {
         Ok(()) => Ok(OpenGuard {
             fd: owned,
-            previous,
             armed: true,
         }),
         Err(_) => {
-            restore_sigio(previous);
+            pop_sigio();
             Err(Stop::Custody)
         }
     }
+}
+
+fn push_sigio() -> Result<(), Stop> {
+    let mut slot = SIGIO.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(state) = slot.as_mut() {
+        state.depth = state.depth.checked_add(1).ok_or(Stop::Bound)?;
+        return Ok(());
+    }
+    let previous = ignore_sigio()?;
+    *slot = Some(SigioState { depth: 1, previous });
+    Ok(())
+}
+
+fn pop_sigio() {
+    let mut slot = SIGIO.lock().unwrap_or_else(|poison| poison.into_inner());
+    let Some(state) = slot.as_mut() else {
+        return;
+    };
+    if state.depth > 1 {
+        state.depth -= 1;
+        return;
+    }
+    let previous = state.previous;
+    *slot = None;
+    drop(slot);
+    restore_sigio(previous);
 }
 
 #[allow(unsafe_code)]
@@ -167,5 +205,46 @@ mod tests {
         assert_eq!(done.ctime_nsec(), before.ctime_nsec());
         assert_eq!(done.ino(), before.ino());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlapping_guards_restore_sigio_after_the_last_drop() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/lc07-open-sigio");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let first_path = dir.join("a.txt");
+        let second_path = dir.join("b.txt");
+        fs::write(&first_path, b"A\nb\nc\n").unwrap();
+        fs::write(&second_path, b"A\nb\nc\n").unwrap();
+        let first_file = File::options()
+            .read(true)
+            .write(true)
+            .open(&first_path)
+            .unwrap();
+        let second_file = File::options()
+            .read(true)
+            .write(true)
+            .open(&second_path)
+            .unwrap();
+        let before = sigio_is_ignored();
+        let first = super::acquire(&first_file).expect("first lease");
+        assert!(sigio_is_ignored());
+        let second = super::acquire(&second_file).expect("second lease");
+        assert!(sigio_is_ignored());
+        drop(first);
+        assert!(sigio_is_ignored());
+        assert!(second.held().is_ok());
+        drop(second);
+        assert_eq!(sigio_is_ignored(), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[allow(unsafe_code)]
+    fn sigio_is_ignored() -> bool {
+        let mut old = unsafe { std::mem::zeroed() };
+        // SAFETY: a null new-action queries the current disposition and
+        // does not change it. `old` is a valid `sigaction` slot.
+        let rc = unsafe { nix::libc::sigaction(nix::libc::SIGIO, std::ptr::null(), &mut old) };
+        rc == 0 && old.sa_sigaction == nix::libc::SIG_IGN
     }
 }
