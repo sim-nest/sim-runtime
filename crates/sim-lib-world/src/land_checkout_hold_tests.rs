@@ -257,7 +257,7 @@ fn a_link_on_an_already_landed_target_is_escape() {
 }
 
 #[test]
-fn a_post_write_stat_failure_returns_the_restore() {
+fn a_post_write_stat_failure_keeps_the_published_file() {
     let repo = super::repo("stat-fail");
     super::write(&repo, "src/a.txt", b"A\nb\nc\n");
     super::write(&repo, "dirt.txt", b"keep\n");
@@ -265,7 +265,7 @@ fn a_post_write_stat_failure_returns_the_restore() {
     let landed = super::land(&repo);
     assert_eq!(super::text(&landed, "reason"), "bound");
     assert_eq!(super::number(&landed, "writes"), 0);
-    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     super::retire(&repo);
 }

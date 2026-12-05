@@ -7,10 +7,11 @@
 //!
 //! Admission reads the seal created with the checkout and accepts only the
 //! owner that created it. The parent lock already exists and is held through
-//! the read-back. The postimage is written to an unnamed inode and
-//! installed with one rename onto the pinned name. The observed inode is
-//! not written. A pause after the lease check cannot truncate it. A path
-//! that names a different inode is classified and left unchanged.
+//! the read-back. The postimage is written to an unnamed inode. The
+//! observed inode is not written. A pause can change that inode before
+//! publication, and a changed admitted descriptor is left in place. After
+//! a name exists, a failure stays bound and is not rewritten. A path that
+//! names a different inode is classified and left unchanged.
 
 #[path = "land_checkout_custody_guard.rs"]
 mod guard;
@@ -157,23 +158,13 @@ fn classify_held(
     if !path_names_writer(&seen.root, writer)? {
         return standing(&seen.src);
     }
-    // `sole` proved there was no other descriptor at the last check. A pause
-    // after that check can open the observed inode. Publication does not
-    // write that inode. `sole` stays borrowed so its lease is held until
-    // this function returns.
+    // The lease refused other descriptors at the last check. A pause after
+    // that check can open the observed inode. Publication does not write
+    // it. The guard stays borrowed so its lease is held until return.
+    // The lease is not the fence for the published inode.
     let _lease = sole;
-    let read_back = match publish::install(&seen.src, postimage, &seen.root) {
-        Ok(bytes) => bytes,
-        Err(super::Stop::Custody) => return Err(super::Stop::Custody),
-        Err(stop) => {
-            restore_admitted(&seen.src, &current, &seen.root);
-            return Err(stop);
-        }
-    };
-    if let Err(stop) = finish(seen, &read_back, postimage) {
-        restore_admitted(&seen.src, &current, &seen.root);
-        return Err(stop);
-    }
+    let read_back = publish::install(&seen.src, postimage, writer, &current, &seen.root)?;
+    finish(seen, &read_back, postimage)?;
     Ok(Decision::Landed(read_back))
 }
 
@@ -223,13 +214,6 @@ fn finish(seen: &super::Observed, read_back: &[u8], postimage: &[u8]) -> Result<
     }
     confirm_rest(seen)?;
     confirm_partial(&seen.src)
-}
-
-fn restore_admitted(src: &super::fd::Src, original: &[u8], root: &Path) {
-    // Install the admitted bytes as a new inode. Never write the observed
-    // inode back in place: that write can truncate a descriptor acquired
-    // during a pause.
-    let _ = publish::install(src, original, root);
 }
 
 fn confirm_partial(src: &super::fd::Src) -> Result<(), super::Stop> {

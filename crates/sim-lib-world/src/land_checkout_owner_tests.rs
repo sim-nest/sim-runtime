@@ -198,9 +198,8 @@ fn replace_closed(root: &Path) {
     fs::write(root.join("src/a.txt"), b"edited\n").unwrap();
 }
 
-/// A pause after the lease check extends the observed inode. The postimage
-/// was already written to an unnamed inode. Publication renames that inode
-/// into place and leaves the other writer's bytes intact.
+/// A pause after the lease check extends the observed inode. Publication
+/// sees those bytes on the admitted descriptor and creates no name.
 #[test]
 fn a_pause_after_the_lease_check_does_not_truncate_the_other_inode() {
     let repo = super::repo("pause-publish");
@@ -211,25 +210,52 @@ fn a_pause_after_the_lease_check_does_not_truncate_the_other_inode() {
     let _clear = ClearHook;
     super::super::fd::arm_interval(super::super::fd::Interval::BeforePublish, pause_and_extend);
     let landed = super::land(&repo);
-    assert_eq!(super::text(&landed, "reason"), "landed");
-    assert_eq!(super::number(&landed, "writes"), 1);
-    assert_eq!(fs::read(&file).unwrap(), b"A\nb\nC\n");
+    assert_eq!(super::text(&landed, "reason"), "custody-refused");
+    assert_eq!(super::number(&landed, "writes"), 0);
+    let extended = b"A\nb\nc\nTHEIRS-IS-LONGER\n";
+    assert_eq!(fs::read(&file).unwrap(), extended);
     let after = fs::symlink_metadata(&file).unwrap();
-    assert_ne!(after.ino(), before.ino());
+    assert_eq!(after.ino(), before.ino());
     let mut held = PAUSED
         .with(|slot| slot.borrow_mut().take())
         .expect("held writer");
     held.seek(SeekFrom::Start(0)).unwrap();
     let mut held_bytes = Vec::new();
     held.read_to_end(&mut held_bytes).unwrap();
-    assert_eq!(held_bytes, b"A\nb\nc\nTHEIRS-IS-LONGER\n");
-    let held_ino = held.metadata().unwrap().ino();
-    assert_eq!(held_ino, before.ino());
-    assert_ne!(held_ino, after.ino());
+    assert_eq!(held_bytes, extended);
+    assert_eq!(held.metadata().unwrap().ino(), before.ino());
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     let names = names(&repo.join("src"));
     assert!(names.iter().all(|name| !name.starts_with(".land-")));
     drop(held);
+    super::retire(&repo);
+}
+
+#[test]
+fn publication_keeps_a_private_mode() {
+    publication_preserves_mode("mode-private", 0o600);
+}
+
+#[test]
+fn publication_keeps_an_executable_mode() {
+    publication_preserves_mode("mode-exec", 0o700);
+}
+
+fn publication_preserves_mode(label: &str, bits: u32) {
+    let repo = super::repo(label);
+    super::write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::write(&repo, "dirt.txt", b"keep\n");
+    let file = repo.join("src/a.txt");
+    fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+    let before = fs::symlink_metadata(&file).unwrap();
+    let landed = super::land(&repo);
+    assert_eq!(super::text(&landed, "reason"), "landed", "{label}");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(&file).unwrap(), b"A\nb\nC\n");
+    let after = fs::symlink_metadata(&file).unwrap();
+    assert_ne!(after.ino(), before.ino());
+    assert_eq!(after.mode() & 0o7777, bits);
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     super::retire(&repo);
 }
 

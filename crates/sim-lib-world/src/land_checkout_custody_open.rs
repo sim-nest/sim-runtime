@@ -13,8 +13,7 @@
 //!
 //! The kernel can break that lease after the lease-break timeout when a
 //! conflicting open is waiting. [`OpenGuard::held`] reads the lease back.
-//! Callers re-read the file after the query and write only while `held`
-//! still succeeds.
+//! The lease is not a fence for bytes published by a later rename.
 //!
 //! `SIGIO` is ignored while any guard in this process is armed. The action
 //! saved by the first guard is restored when the last guard drops.
@@ -105,9 +104,10 @@ fn pop_sigio() {
         return;
     }
     let previous = state.previous;
-    *slot = None;
-    drop(slot);
+    // Restore before releasing the lock. A new guard that waits on this
+    // mutex then saves the restored action, not the ignored one.
     restore_sigio(previous);
+    *slot = None;
 }
 
 #[allow(unsafe_code)]
