@@ -192,6 +192,45 @@ fn a_failed_command_before_the_pair_does_not_seal() {
 }
 
 #[test]
+fn a_failed_succession_before_the_pair_does_not_seal() {
+    let gap = crate::succeed::run("claim linux\n", "drift9a").expect("succession command");
+    let line = crate::command_steps::render(&gap);
+    assert!(line.contains("succession-gap-v1"), "{line}");
+    assert!(!line.contains('\n'), "{line}");
+    let log = succession_log(true);
+    let marker = log
+        .lines()
+        .find(|item| item.starts_with("#(world/succession-v1"))
+        .expect("succession");
+    let log = log.replacen(marker, &format!("{line}\n{marker}"), 1);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "support-1"), "{found:?}");
+    assert!(found.iter().any(|item| item == "support-2"), "{found:?}");
+    assert!(found.iter().any(|item| item == "support-10"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_failed_checkout_before_the_pair_does_not_seal() {
+    let gap = crate::land::run_args(&["checkout".to_owned(), "lc11-absent-checkout".to_owned()])
+        .expect("checkout command");
+    let line = crate::command_steps::render(&gap);
+    assert!(line.contains("land-checkout-gap-v1"), "{line}");
+    assert!(!line.contains('\n'), "{line}");
+    let log = succession_log(true);
+    let marker = log
+        .lines()
+        .find(|item| item.starts_with("#(world/land-checkout-v1"))
+        .expect("checkout");
+    let log = log.replacen(marker, &format!("{line}\n{marker}"), 1);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "support-2"), "{found:?}");
+    assert!(found.iter().any(|item| item == "support-3"), "{found:?}");
+    assert!(found.iter().any(|item| item == "support-4"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
 fn an_empty_first_case_does_not_seal() {
     let log = succession_log(true)
         .replacen("(case \"preserve\")", "(case \"\")", 1)

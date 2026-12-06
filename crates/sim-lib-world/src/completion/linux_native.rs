@@ -20,7 +20,8 @@ const POLICY: &str = "policy/no-v3-disclosure";
 ///
 /// Header `WORLD_VERSION` is kept. A line that starts a record and does
 /// not parse is refused. Prose lines are ignored. A failed converge,
-/// deliver, or recover attempt stays in that pass. The bundle is not a seal.
+/// deliver, recover, checkout, or succession attempt stays in that pass.
+/// The bundle is not a seal.
 ///
 /// # Errors
 ///
@@ -49,12 +50,12 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
         let tag = record_tag(&record);
         match tag.as_str() {
             "world/fresh-v1" => fresh.push(record),
-            "world/land-checkout-v1" => land.push(record),
+            "world/land-checkout-v1" | "world/land-checkout-gap-v1" => land.push(record),
             "world/converge-v1" | "world/converge-gap-v1" => converge.push(record),
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
             "world/fresh-gap-v1" => specimen.push(record),
-            "world/succession-v1" => succession.push(record),
+            "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
             _ => {}
         }
     }
