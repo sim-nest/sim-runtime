@@ -76,6 +76,9 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             _ => {}
         }
     }
+    if !saw_version {
+        return Err(vec![gap(2, "support-2")]);
+    }
     Ok(node(
         "linux-native-v1",
         vec![
@@ -200,6 +203,19 @@ fn support_identity(
     }
 }
 
+fn repeated_name(record: &Datum, name: &str) -> bool {
+    match record {
+        Datum::Node { fields, .. } => {
+            fields
+                .iter()
+                .filter(|(symbol, _)| symbol.as_qualified_str() == name)
+                .count()
+                > 1
+        }
+        _ => false,
+    }
+}
+
 fn is_malformed_version(line: &str) -> bool {
     line.starts_with("WORLD_VERSION") && !line.starts_with("WORLD_VERSION ")
 }
@@ -289,6 +305,12 @@ fn support_specimen(
     succession: &[&Datum],
     gaps: &mut Vec<CompletionGap>,
 ) {
+    if specimen
+        .iter()
+        .any(|record| repeated_name(record, "reason"))
+    {
+        gaps.push(gap(23, "construction-specimen"));
+    }
     let construction = specimen.iter().chain(fresh.iter()).any(|record| {
         row(record, "world/fresh-gap-v1")
             .and_then(|fields| string_field(fields, "reason"))
