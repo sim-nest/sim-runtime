@@ -412,7 +412,7 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
         return HeadPut::Unconfirmed;
     }
     if generation_id.is_none() {
-        withdraw_unconfirmed(dir, lock);
+        withdraw_held(dir, lock, head, &file);
         return HeadPut::Unconfirmed;
     }
     if live.as_deref() != generation_id.as_deref() {
@@ -439,10 +439,35 @@ pub(super) fn withdraw_unconfirmed(dir: &File, lock: &File) {
         return;
     }
     unlink_name(dir, SEAL);
-    if !super::lock_bound(dir, lock) || detach_before_head_withdraw(dir) {
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    #[cfg(test)]
+    if super::hooks::detach_before_head_withdraw(dir) {
         return;
     }
     withdraw_head(dir);
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    #[cfg(test)]
+    mark_withdraw_sync(dir);
+    let _ = super::sync_directory(dir);
+}
+
+fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) {
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    let _ = super::unlink_if_same(dir, SEAL, seal);
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    #[cfg(test)]
+    if super::hooks::detach_before_head_withdraw(dir) {
+        return;
+    }
+    let _ = super::unlink_if_same(dir, HEAD, head);
     if !super::lock_bound(dir, lock) {
         return;
     }
@@ -508,36 +533,6 @@ fn withdraw_head(dir: &File) {
     };
     let head = File::from(fd);
     let _ = super::unlink_if_same(dir, HEAD, &head);
-}
-
-fn detach_before_head_withdraw(dir: &File) -> bool {
-    #[cfg(test)]
-    {
-        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD_WITHDRAW").is_none() {
-            return false;
-        }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            return false;
-        }
-        let replacement = super::temp_name();
-        if super::exclusive_create(dir, &replacement).is_none() {
-            return false;
-        }
-        let _ = renameat_with(
-            dir,
-            replacement.as_str(),
-            dir,
-            ".lock",
-            RenameFlags::empty(),
-        );
-        true
-    }
-    #[cfg(not(test))]
-    {
-        let _ = dir;
-        false
-    }
 }
 
 #[cfg(test)]

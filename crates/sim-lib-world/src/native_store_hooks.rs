@@ -203,6 +203,28 @@ pub(super) fn drop_seal_before_clear(dir: &File) {
     }
 }
 
+pub(super) fn detach_before_head_withdraw(dir: &File) -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD_WITHDRAW").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_none() {
+        return false;
+    }
+    let _ = renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    );
+    true
+}
+
 pub(super) fn fail_seal_create() -> bool {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE").is_none() {
         return false;
