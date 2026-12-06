@@ -19,16 +19,17 @@ const POLICY: &str = "policy/no-v3-disclosure";
 /// Parses `#(world/...)` records from a succession log into one bundle.
 ///
 /// One `WORLD_VERSION` header is kept. A second header is refused, so
-/// rows from an earlier transcript cannot join a later one. A line that
-/// starts a record and does not parse is refused. Prose lines are
-/// ignored. A failed fresh, converge, deliver, recover, checkout, or
-/// succession attempt stays in that pass.
+/// rows from an earlier transcript cannot join a later one. A record
+/// before that header is refused. A header line without a space is
+/// refused. A line that starts a record and does not parse is refused.
+/// Prose lines are ignored. A failed fresh, converge, deliver, recover,
+/// checkout, or succession attempt stays in that pass.
 /// The bundle is not a seal.
 ///
 /// # Errors
 ///
-/// Returns one gap when a record line does not parse, or when a second
-/// world version header appears.
+/// Returns one gap when a record line does not parse, when a header is
+/// missing or malformed, or when a second world version header appears.
 pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut fresh = Vec::new();
     let mut land = Vec::new();
@@ -39,19 +40,28 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut succession = Vec::new();
     let mut world_version = String::new();
     let mut saw_version = false;
+    let mut saw_record = false;
     for line in log.lines() {
         let line = line.trim();
+        if is_malformed_version(line) {
+            return Err(vec![gap(2, "support-2")]);
+        }
         if let Some(version) = line.strip_prefix("WORLD_VERSION ") {
-            if saw_version {
+            let version = version.trim();
+            if version.is_empty() || saw_version || saw_record {
                 return Err(vec![gap(2, "support-2")]);
             }
             saw_version = true;
-            world_version = version.trim().to_owned();
+            world_version = version.to_owned();
             continue;
         }
         if !line.starts_with("#(") {
             continue;
         }
+        if !saw_version {
+            return Err(vec![gap(2, "support-2")]);
+        }
+        saw_record = true;
         let Some(record) = crate::deliver::parse_datum(line) else {
             return Err(vec![gap(18, "linux-record-unreadable")]);
         };
@@ -93,6 +103,14 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     let recover = nodes(fields, "recover");
     let specimen = nodes(fields, "specimen");
     let succession = nodes(fields, "succession");
+    if fields
+        .iter()
+        .filter(|(symbol, _)| symbol.as_qualified_str() == "specimen")
+        .count()
+        > 1
+    {
+        gaps.push(gap(23, "construction-specimen"));
+    }
     let version = string_field(fields, "world-version").unwrap_or_default();
     support_disclosure(&deliver, &succession, gaps);
     support_identity(&land, &succession, &version, gaps);
@@ -180,6 +198,10 @@ fn support_identity(
     if !version_token(version) || !hashes_ok || !change_ok || land.is_empty() {
         gaps.push(gap(2, "support-2"));
     }
+}
+
+fn is_malformed_version(line: &str) -> bool {
+    line.starts_with("WORLD_VERSION") && !line.starts_with("WORLD_VERSION ")
 }
 
 fn version_token(version: &str) -> bool {

@@ -458,6 +458,44 @@ fn a_second_world_version_does_not_pool_records() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_not_native(&format!("{body}\nWORLD_VERSION 0.1.32\n{rows}\n"));
+    let early = qualified
+        .lines()
+        .filter(|line| line.starts_with("#(world/land-checkout-v1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let later = qualified
+        .lines()
+        .filter(|line| !line.starts_with("#(world/land-checkout-v1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_not_native(&format!("{early}\n{later}\n"));
+    assert_not_native(&format!("WORLD_VERSION\n{qualified}"));
+    assert_not_native(&format!("WORLD_VERSION.\n{qualified}"));
+}
+
+#[test]
+fn a_second_specimen_field_does_not_seal() {
+    let mut inputs = native_inputs(&succession_log(true));
+    let gap = crate::deliver::parse_datum(
+        "#(world/fresh-gap-v1 (effects 0) (reason \"construction-specimen\") (resident true) (seal \"unclaimed\") (subprocesses 0))",
+    )
+    .expect("gap");
+    let sim_kernel::Datum::Node { fields, .. } = &mut inputs.2.fresh else {
+        panic!("bundle");
+    };
+    fields.push((
+        sim_kernel::Symbol::new("specimen"),
+        sim_kernel::Datum::Vector(vec![gap]),
+    ));
+    let found = match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+        Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+        Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
+    };
+    assert!(
+        found.iter().any(|item| item == "construction-specimen"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
 }
 
 #[test]
