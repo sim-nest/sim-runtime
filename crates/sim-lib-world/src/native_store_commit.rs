@@ -33,10 +33,11 @@ pub(super) fn commit_case(
         WriterView::Unreadable => return false,
         WriterView::Missing => {}
     }
-    if seen != super::MarkerKind::Committed {
-        // A line already stored under the current seal stays there. An
-        // unsealed ledger is not rewritten before the marker, so one pending
-        // marker cannot drop another sealed law.
+    // A line already stored under the current seal stays there. An
+    // unsealed ledger is not rewritten before the marker, so one pending
+    // marker cannot drop another sealed law. A marker this call creates
+    // is removed again when the seal does not land.
+    let published_marker = if seen != super::MarkerKind::Committed {
         let expected = super::classify(dir, &name);
         if !matches!(
             expected,
@@ -47,9 +48,12 @@ pub(super) fn commit_case(
         if !publish_marker(dir, &name, expected) {
             return false;
         }
+        true
     } else if !super::sync_directory(dir) {
         return false;
-    }
+    } else {
+        false
+    };
     if !super::lock_bound(dir, lock) {
         return false;
     }
@@ -64,9 +68,52 @@ pub(super) fn commit_case(
         return false;
     }
     match add_line(dir, lock, kind, case) {
-        LinePublish::Failed => false,
+        LinePublish::Failed => {
+            if published_marker {
+                hide_new_marker(dir, lock, &name);
+            }
+            false
+        }
         LinePublish::Already => matches!(writer_view(dir, lock, kind, case), WriterView::Held),
         LinePublish::Standing => standing_view(dir, lock, kind, case),
+    }
+}
+
+fn hide_new_marker(dir: &File, lock: &File, name: &str) {
+    use std::io::Read;
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let mut file = File::from(fd);
+    let mut buf = [0_u8; 10];
+    let committed = super::sync_file(&file)
+        && matches!(file.read(&mut buf), Ok(10))
+        && buf.as_slice() == super::MARKER;
+    if !committed || !super::lock_bound(dir, lock) {
+        return;
+    }
+    if super::unlink_if_same(dir, name, &file) {
+        let _ = super::sync_directory(dir);
+    }
+}
+
+fn detach_prior_guard(dir: &File) -> bool {
+    #[cfg(test)]
+    {
+        super::hooks::detach_prior_guard(dir)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+        false
     }
 }
 
@@ -75,10 +122,11 @@ fn standing_view(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     // must not leave that install for a later process to treat as zero work.
     #[cfg(test)]
     super::stage::arm_final_view_fail();
+    #[cfg(test)]
+    super::hooks::arm_final_marker_fail();
     match writer_view(dir, lock, kind, case) {
         WriterView::Held => true,
-        WriterView::Missing => false,
-        WriterView::Unreadable => {
+        WriterView::Missing | WriterView::Unreadable => {
             super::head::withdraw_unconfirmed(dir, lock);
             false
         }
@@ -370,14 +418,19 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
     if !super::lock_bound(dir, lock) {
         return;
     }
+    #[cfg(test)]
+    super::hooks::rewind_prior_guard(dir, prior);
     match prior_seen(dir, prior) {
         // A failed read is not a different ledger. Do not replace the name.
         PriorSeen::Unreadable => return,
-        PriorSeen::Yes if super::lock_bound(dir, lock) => {
-            let _ = super::stage::restore_primary_receipts(dir, lock);
+        // The ledger already matches. Losing the lock must not replace it.
+        PriorSeen::Yes => {
+            if !detach_prior_guard(dir) && super::lock_bound(dir, lock) {
+                let _ = super::stage::restore_primary_receipts(dir, lock);
+            }
             return;
         }
-        PriorSeen::Yes | PriorSeen::No => {}
+        PriorSeen::No => {}
     }
     if !restore_blocked() && put_prior(dir, prior) {
         let _ = plant_empty_ledger(dir);

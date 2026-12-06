@@ -388,7 +388,15 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
     else {
         return HeadPut::Unconfirmed;
     };
-    if read_named(dir, SEAL).as_deref() != Some(expected) || !super::lock_bound(dir, lock) {
+    let sealed = read_named(dir, SEAL);
+    if !super::lock_bound(dir, lock) {
+        return HeadPut::Unconfirmed;
+    }
+    if sealed.as_deref() != Some(expected) {
+        // The seal name was published, but this process did not read it.
+        // Leaving the receipts makes a later writer refuse the directory
+        // after rollback removes an absent prior ledger.
+        withdraw_unconfirmed(dir, lock);
         return HeadPut::Unconfirmed;
     }
     let Some(generation_id) = published_generation(dir, expected) else {
@@ -594,6 +602,14 @@ fn lower_hex(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn sync_reread(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_REREAD").is_some() {
+        return false;
+    }
+    super::sync_file(file)
+}
+
 fn read_named(dir: &File, name: &str) -> Option<String> {
     let file = match openat(
         dir,
@@ -612,7 +628,7 @@ fn read_named(dir: &File, name: &str) -> Option<String> {
     {
         return None;
     }
-    if !super::sync_file(&file) {
+    if !sync_reread(&file) {
         return None;
     }
     let mut bytes = vec![0_u8; 72];

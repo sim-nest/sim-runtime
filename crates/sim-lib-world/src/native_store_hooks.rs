@@ -92,3 +92,74 @@ pub(super) fn arm_next_ledger_read_fail() {
 pub(super) fn consume_next_ledger_miss() -> bool {
     NEXT_LEDGER_MISS.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
+
+static FINAL_MARKER_FAILS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_final_marker_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINAL_MARKER").is_some() {
+        FINAL_MARKER_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_final_marker_fail() -> bool {
+    FINAL_MARKER_FAILS.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn rewind_prior_guard(dir: &File, prior: &[u8]) {
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_ON_PRIOR_GUARD").is_none() || prior.is_empty() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let temp = super::temp_name();
+    let Some(mut file) = super::exclusive_create(dir, &temp) else {
+        return;
+    };
+    if file.write_all(prior).is_err()
+        || renameat_with(dir, temp.as_str(), dir, "ledger", RenameFlags::empty()).is_err()
+    {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+    }
+}
+
+pub(super) fn detach_prior_guard(dir: &File) -> bool {
+    use rustix::fs::{Mode, OFlags, openat};
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_ON_PRIOR_GUARD").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_none() {
+        return false;
+    }
+    if renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let Ok(fd) = openat(
+        dir,
+        "ledger",
+        OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return true;
+    };
+    let mut ledger = File::from(fd);
+    let _ = ledger.set_len(0);
+    let _ = ledger.write_all(b"kept-ledger\n");
+    let _ = ledger.sync_all();
+    true
+}

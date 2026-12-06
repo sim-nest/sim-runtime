@@ -270,7 +270,7 @@ fn classify(dir: &File, name: &str) -> MarkerKind {
         || opened.st_ino != stat.st_ino
         || !private_file(&opened)
         || opened.st_size != MARKER.len() as i64
-        || !sync_file(&file)
+        || !sync_marker_read(&file)
     {
         return MarkerKind::Foreign;
     }
@@ -518,6 +518,17 @@ fn sync_marker(file: &File) -> bool {
         return false;
     }
     sync_file(file)
+}
+
+fn sync_marker_read(file: &File) -> bool {
+    if !sync_file(file) {
+        return false;
+    }
+    #[cfg(test)]
+    if hooks::consume_final_marker_fail() {
+        return false;
+    }
+    true
 }
 
 fn sync_directory(file: &File) -> bool {
