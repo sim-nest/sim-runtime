@@ -20,6 +20,8 @@ use crate::query;
 mod drive;
 #[path = "converge_memory.rs"]
 mod memory;
+#[path = "native_store.rs"]
+pub(crate) mod native_store;
 
 const MARKERS: &[&str] = &[
     "bo-private",
@@ -48,8 +50,26 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
         memory::Reservation::Mine(claim) => claim,
     };
     let rendered = receive(canonical_case(case));
+    if !durable_commit(case, &rendered) {
+        return Ok(gap(case, "native-unretained", ""));
+    }
     claim.commit(&rendered);
     Ok(rendered)
+}
+
+/// Records a committed law for a later process.
+///
+/// A native case and a gap write nothing. A failed record is not retained.
+fn durable_commit(case: &str, rendered: &Datum) -> bool {
+    if case == "native" {
+        return true;
+    }
+    match rendered {
+        Datum::Node { tag, .. } if tag.as_qualified_str() == "world/converge-v1" => {
+            native_store::note_committed("converge", case)
+        }
+        _ => true,
+    }
 }
 
 fn known(case: &str) -> bool {

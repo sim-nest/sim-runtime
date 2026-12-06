@@ -17,9 +17,28 @@ use crate::query;
 
 static SEEN: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn note_native_catalog(record: &Datum) {
-    if tag_of(record) == "world/deliver-v1" {
-        SEEN.store(true, Ordering::SeqCst);
+pub(super) fn note_native_catalog(record: &Datum) -> bool {
+    if tag_of(record) != "world/deliver-v1" {
+        return true;
+    }
+    if !crate::converge::native_store::note_committed("deliver", "native") {
+        return false;
+    }
+    SEEN.store(true, Ordering::SeqCst);
+    true
+}
+
+pub(super) fn unretained_gap() -> Datum {
+    Datum::Node {
+        tag: Symbol::qualified("world", "deliver-gap-v1"),
+        fields: vec![
+            (Symbol::new("effects"), query::count_datum(0)),
+            (Symbol::new("realization"), string("native")),
+            (Symbol::new("reason"), string("native-unretained")),
+            (Symbol::new("resident"), Datum::Bool(true)),
+            (Symbol::new("selector"), string("")),
+            (Symbol::new("subprocesses"), query::count_datum(0)),
+        ],
     }
 }
 
@@ -38,7 +57,7 @@ pub(super) fn native_catalog_seen() -> bool {
     if FORCE_UNSEEN.get() {
         return false;
     }
-    SEEN.load(Ordering::SeqCst)
+    SEEN.load(Ordering::SeqCst) || crate::converge::native_store::has_committed("deliver", "native")
 }
 
 pub(super) fn fixed_record(ready: bool) -> Datum {
