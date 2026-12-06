@@ -4,7 +4,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
 #[test]
 fn cold_setuid_marker_and_setgid_directory_stay_uncommitted() {
@@ -277,4 +277,178 @@ fn ledger_publish_failure_keeps_the_line_unreadable() {
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(stale);
     let _ = fs::remove_dir_all(exited);
+}
+
+#[test]
+fn rejected_publish_windows_leave_no_commit() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("extra") | Some("detach") | Some("after") | Some("restore") | Some("fifo-write") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("fifo") | Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some("mkdir") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::epoch::rejected_publish_windows_leave_no_commit";
+    let extra = super::scratch("extra-link");
+    fs::write(extra.join("converge-preserve"), b"pending!!\n").expect("pending");
+    fs::set_permissions(
+        extra.join("converge-preserve"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .expect("mode");
+    let linked = super::fact(&super::spawn_env(
+        &extra,
+        "extra",
+        name,
+        &[("SIM_WORLD_NATIVE_EXTRA_LINK", "1")],
+    ));
+    assert_eq!(super::value(&linked, "reason"), "native-unretained");
+    let marker = fs::read(extra.join("converge-preserve")).unwrap_or_default();
+    assert_ne!(marker, b"committed\n");
+    assert_line_absent(&extra);
+    let extra_later = super::fact(&super::spawn(&extra, "native", name));
+    assert_eq!(super::value(&extra_later, "reason"), "native-uncommitted");
+
+    let detached = super::scratch("detach-lock");
+    let detach = super::fact(&super::spawn_env(
+        &detached,
+        "detach",
+        name,
+        &[("SIM_WORLD_NATIVE_DETACH_LOCK", "1")],
+    ));
+    assert_eq!(super::value(&detach, "reason"), "native-unretained");
+    assert_line_absent(&detached);
+    let detach_later = super::fact(&super::spawn(&detached, "native", name));
+    assert_eq!(super::value(&detach_later, "reason"), "native-uncommitted");
+
+    let after = super::scratch("detach-after");
+    let published = super::fact(&super::spawn_env(
+        &after,
+        "after",
+        name,
+        &[("SIM_WORLD_NATIVE_DETACH_AFTER_LINE", "1")],
+    ));
+    assert_eq!(super::value(&published, "reason"), "native-unretained");
+    assert_line_absent(&after);
+    let after_later = super::fact(&super::spawn(&after, "native", name));
+    assert_eq!(super::value(&after_later, "reason"), "native-uncommitted");
+
+    let restored = super::scratch("restore-hide");
+    fs::write(restored.join("ledger"), b"converge-honest\n").expect("prior");
+    fs::set_permissions(restored.join("ledger"), fs::Permissions::from_mode(0o600)).expect("mode");
+    let hidden = super::fact(&super::spawn_env(
+        &restored,
+        "restore",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_RESTORE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&hidden, "reason"), "native-unretained");
+    assert_line_absent(&restored);
+    let restore_later = super::fact(&super::spawn(&restored, "native", name));
+    assert_eq!(super::value(&restore_later, "reason"), "native-uncommitted");
+
+    let fifo = super::scratch("fifo-ledger");
+    fs::write(fifo.join(".lock"), b"").expect("lock");
+    fs::set_permissions(fifo.join(".lock"), fs::Permissions::from_mode(0o600)).expect("lock");
+    let fifo_dir = fs::File::open(&fifo).expect("fifo dir");
+    rustix::fs::mkfifoat(&fifo_dir, "ledger", rustix::fs::Mode::from_raw_mode(0o600))
+        .expect("fifo");
+    let fifo_native = super::fact(&spawn_deadline(&fifo, "fifo", name, &[], 5));
+    assert_eq!(super::value(&fifo_native, "reason"), "native-uncommitted");
+    assert!(
+        fs::metadata(fifo.join("ledger"))
+            .expect("fifo")
+            .file_type()
+            .is_fifo()
+    );
+    let fifo_write = super::fact(&spawn_deadline(&fifo, "fifo-write", name, &[], 5));
+    assert_eq!(super::value(&fifo_write, "reason"), "native-unretained");
+    assert!(
+        fs::metadata(fifo.join("ledger"))
+            .expect("fifo")
+            .file_type()
+            .is_fifo()
+    );
+
+    let parent = super::scratch("mkdir-swap");
+    let state = parent.join("state");
+    let created = super::fact(&super::spawn_env(
+        &state,
+        "mkdir",
+        name,
+        &[("SIM_WORLD_NATIVE_REPLACE_MKDIR", "1")],
+    ));
+    assert_eq!(super::value(&created, "reason"), "native-unretained");
+    assert!(!state.exists());
+    let _ = fs::remove_dir_all(extra);
+    let _ = fs::remove_dir_all(detached);
+    let _ = fs::remove_dir_all(after);
+    let _ = fs::remove_dir_all(restored);
+    let _ = fs::remove_dir_all(fifo);
+    let _ = fs::remove_dir_all(parent);
+}
+
+fn assert_line_absent(dir: &std::path::Path) {
+    let ledger = fs::read(dir.join("ledger")).unwrap_or_default();
+    assert!(
+        !ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve")
+    );
+}
+
+fn spawn_deadline(
+    dir: &std::path::Path,
+    role: &str,
+    test: &str,
+    extra: &[(&str, &str)],
+    seconds: u64,
+) -> String {
+    use std::io::Read;
+    let mut command = std::process::Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", role)
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    let mut child = command.spawn().expect("child");
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(seconds) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child blocked past {seconds}s");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stdout.take() {
+        pipe.read_to_string(&mut stdout).expect("stdout");
+    }
+    if let Some(mut pipe) = child.stderr.take() {
+        pipe.read_to_string(&mut stderr).expect("stderr");
+    }
+    assert!(status.success(), "child failed\n{stdout}\n{stderr}");
+    stdout
 }

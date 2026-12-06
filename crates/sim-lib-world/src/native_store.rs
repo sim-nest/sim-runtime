@@ -16,9 +16,12 @@
 //! ledger line is an incomplete operation: a later native command does not
 //! report zero work, and a later attempt of the same law can finish the line.
 //! Readers sync the directory, the ledger file, and the marker before
-//! accepting. The owner of the private directory is the trusted writer. An
-//! early native case writes
-//! nothing. Tests without
+//! accepting. They open the ledger without blocking and accept only a regular
+//! file. A line is added only while the lock file still denotes the locked
+//! inode, and a failed publish removes that line again. The private directory
+//! is opened before its parent is synced and renamed only while its temporary
+//! name still denotes that inode. The owner of the private directory is the
+//! trusted writer. An early native case writes nothing. Tests without
 //! `SIM_WORLD_NATIVE_DIR` keep process memory. A production process with no
 //! home directory does not report retention.
 
@@ -324,10 +327,6 @@ fn ensure_dir(path: &Path) -> Option<File> {
 fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
     let temp = temp_name();
     mkdirat(parent, temp.as_str(), Mode::from_raw_mode(0o700)).ok()?;
-    if !sync_file(parent) {
-        let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
-        return None;
-    }
     let fd = openat(
         parent,
         temp.as_str(),
@@ -337,30 +336,71 @@ fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
     .ok()?;
     let file = File::from(fd);
     let created = fstat(&file).ok()?;
-    if !private_dir(&created) {
-        let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
+    if !same_inode(parent, temp.as_str(), &created) || !private_dir(&created) {
+        remove_dir_if_same(parent, temp.as_str(), &created);
+        return None;
+    }
+    if !sync_file(parent) {
+        remove_dir_if_same(parent, temp.as_str(), &created);
+        return None;
+    }
+    #[cfg(test)]
+    replace_temp_dir(parent, temp.as_str());
+    if !same_inode(parent, temp.as_str(), &created) {
+        remove_dir_if_same(parent, temp.as_str(), &created);
         return None;
     }
     if renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE).is_err() {
-        let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
+        remove_dir_if_same(parent, temp.as_str(), &created);
         let _ = sync_file(parent);
         return None;
     }
     if !sync_directory(parent) {
-        if statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-            .ok()
-            .is_some_and(|stat| stat.st_dev == created.st_dev && stat.st_ino == created.st_ino)
-        {
-            let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
-            let _ = sync_file(parent);
-        }
+        remove_dir_if_same(parent, name, &created);
+        let _ = sync_file(parent);
         return None;
     }
-    let named = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
-    if named.st_dev != created.st_dev || named.st_ino != created.st_ino {
+    if !same_inode(parent, name, &created) || !private_dir_file(&file) {
         return None;
     }
-    private_dir_file(&file).then_some(file)
+    Some(file)
+}
+
+fn same_inode(
+    parent: &File,
+    name: impl AsRef<std::ffi::OsStr>,
+    created: &rustix::fs::Stat,
+) -> bool {
+    statat(parent, name.as_ref(), AtFlags::SYMLINK_NOFOLLOW)
+        .ok()
+        .is_some_and(|stat| stat.st_dev == created.st_dev && stat.st_ino == created.st_ino)
+}
+
+fn remove_dir_if_same(
+    parent: &File,
+    name: impl AsRef<std::ffi::OsStr>,
+    created: &rustix::fs::Stat,
+) {
+    let name = name.as_ref();
+    if same_inode(parent, name, created) {
+        let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
+    }
+}
+
+#[cfg(test)]
+fn replace_temp_dir(parent: &File, temp: &str) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_MKDIR").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let aside = temp_name();
+    if renameat_with(parent, temp, parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
+        return;
+    }
+    let _ = mkdirat(parent, temp, Mode::from_raw_mode(0o700));
 }
 
 fn parent_path(path: &Path) -> &Path {
@@ -443,6 +483,8 @@ fn mode_bits(mode: rustix::fs::RawMode) -> u32 {
 }
 
 fn lock_bound(dir: &File, lock: &File) -> bool {
+    #[cfg(test)]
+    detach_lock_for_test(dir);
     let Ok(opened) = fstat(lock) else {
         return false;
     };
@@ -512,22 +554,50 @@ fn plain_path(path: &Path) -> Option<PathBuf> {
 }
 
 fn read_ledger(dir: &File) -> Option<Vec<String>> {
-    let fd = match openat(
+    parse_ledger(&read_ledger_bytes(dir)?)
+}
+
+fn read_ledger_bytes(dir: &File) -> Option<Vec<u8>> {
+    let file = match openat(
         dir,
         "ledger",
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
-        Ok(fd) => fd,
+        Ok(fd) => File::from(fd),
         Err(Errno::NOENT) => return Some(Vec::new()),
         Err(_) => return None,
     };
-    let file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if !FileType::from_raw_mode(stat.st_mode).is_file() {
+        return None;
+    }
     if !sync_file(&file) {
         return None;
     }
-    let bytes = lock_bytes(&file)?;
-    parse_ledger(&bytes)
+    lock_bytes(&file)
+}
+
+#[cfg(test)]
+fn detach_lock_for_test(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_LOCK").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let replacement = temp_name();
+    if exclusive_create(dir, &replacement).is_none() {
+        return;
+    }
+    let _ = renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    );
 }
 
 fn lock_bytes(lock: &File) -> Option<Vec<u8>> {

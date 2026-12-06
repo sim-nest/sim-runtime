@@ -7,8 +7,9 @@ use std::fs::File;
 use std::io::Write;
 
 use rustix::fs::{
-    AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat, unlinkat,
+    AtFlags, Mode, OFlags, RenameFlags, fstat, linkat, openat, renameat_with, statat, unlinkat,
 };
+use rustix::io::Errno;
 
 const LEDGER: &str = "ledger";
 
@@ -43,15 +44,46 @@ pub(super) fn commit_case(
     } else if !super::sync_directory(dir) {
         return false;
     }
+    if !super::lock_bound(dir, lock) {
+        return false;
+    }
     if super::synced_commit(dir, lock, kind, case) {
         return true;
     }
-    add_line(dir, kind, case) && super::synced_commit(dir, lock, kind, case)
+    if !super::lock_bound(dir, lock)
+        || !matches!(super::classify(dir, &name), super::MarkerKind::Committed)
+    {
+        return false;
+    }
+    match add_line(dir, kind, case) {
+        LinePublish::Failed => {
+            clear_fresh_line(dir, kind, case);
+            false
+        }
+        LinePublish::Already => super::synced_commit(dir, lock, kind, case),
+        LinePublish::Installed => {
+            if super::synced_commit(dir, lock, kind, case) {
+                true
+            } else {
+                clear_fresh_line(dir, kind, case);
+                false
+            }
+        }
+    }
+}
+
+enum LinePublish {
+    Failed,
+    Already,
+    Installed,
 }
 
 #[cfg(test)]
 pub(super) fn publish_ledger_line(dir: &File, kind: &str, case: &str) -> bool {
-    add_line(dir, kind, case)
+    matches!(
+        add_line(dir, kind, case),
+        LinePublish::Already | LinePublish::Installed
+    )
 }
 
 fn publish_marker(dir: &File, name: &str, expected: super::MarkerKind) -> bool {
@@ -114,32 +146,94 @@ fn exchange_pending(dir: &File, name: &str, temp: &str) -> bool {
         let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
         return false;
     }
-    let removed = unlinkat(dir, temp, AtFlags::empty()).is_ok();
-    let gone = fstat(&pending).ok().is_some_and(|stat| stat.st_nlink == 0);
-    if removed && gone {
-        return true;
-    }
-    let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
-    false
-}
-
-fn add_line(dir: &File, kind: &str, case: &str) -> bool {
-    let Some(prior) = current_bytes(dir) else {
+    let Ok(again) = fstat(&pending) else {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
         return false;
     };
-    let Some(mut entries) = super::parse_ledger(&prior) else {
+    if again.st_nlink != 1 || again.st_ino != want.st_ino || again.st_dev != want.st_dev {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
         return false;
+    }
+    let Ok(new_fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
+        return false;
+    };
+    let new_marker = File::from(new_fd);
+    let Ok(new_stat) = fstat(&new_marker) else {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
+        return false;
+    };
+    if new_stat.st_ino == want.st_ino && new_stat.st_dev == want.st_dev {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
+        return false;
+    }
+    // A test may add another link after this check. Unlink then removes only
+    // the temporary name, so a reverse exchange would target a missing path.
+    extra_pending_link(dir, temp);
+    if unlinkat(dir, temp, AtFlags::empty()).is_err() {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
+        return false;
+    }
+    match fstat(&pending) {
+        Ok(stat) if stat.st_nlink == 0 && stat.st_ino == want.st_ino => true,
+        _ => {
+            undo_new_marker(dir, name, &pending, &new_marker);
+            false
+        }
+    }
+}
+
+fn undo_new_marker(dir: &File, name: &str, pending: &File, new_marker: &File) {
+    let hold = super::temp_name();
+    if renameat_with(dir, name, dir, hold.as_str(), RenameFlags::NOREPLACE).is_ok() {
+        let _ = linkat(pending, "", dir, name, AtFlags::EMPTY_PATH);
+        let _ = super::unlink_if_same(dir, &hold, new_marker);
+    }
+    let _ = super::unlink_if_same(dir, name, new_marker);
+}
+
+fn extra_pending_link(dir: &File, temp: &str) {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_EXTRA_LINK").is_some() {
+        let extra = super::temp_name();
+        let _ = linkat(dir, temp, dir, extra.as_str(), AtFlags::empty());
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (dir, temp);
+    }
+}
+
+fn add_line(dir: &File, kind: &str, case: &str) -> LinePublish {
+    let Some(prior) = current_bytes(dir) else {
+        return LinePublish::Failed;
+    };
+    let Some(mut entries) = super::parse_ledger(&prior) else {
+        return LinePublish::Failed;
     };
     let line = format!("{kind}-{case}");
     if entries.iter().any(|entry| entry == &line) {
-        return super::sync_directory(dir);
+        return if super::sync_directory(dir) {
+            LinePublish::Already
+        } else {
+            LinePublish::Failed
+        };
     }
     entries.push(line);
     entries.sort();
     let Some(bytes) = encode(&entries) else {
-        return false;
+        return LinePublish::Failed;
     };
-    install(dir, &bytes, &prior)
+    if !install(dir, &bytes, &prior) {
+        return LinePublish::Failed;
+    }
+    detach_after_line(dir);
+    LinePublish::Installed
 }
 
 fn retract_line(dir: &File, kind: &str, case: &str) -> bool {
@@ -201,55 +295,125 @@ fn replace_ledger(dir: &File, bytes: &[u8], prior: &[u8], commit_sync: bool) -> 
 }
 
 fn restore_prior(dir: &File, prior: &[u8]) {
-    if prior.is_empty() {
-        let _ = remove_ledger(dir);
-        let _ = super::sync_directory(dir);
+    if !restore_blocked() && put_prior(dir, prior) && prior_visible(dir, prior) {
         return;
+    }
+    if prior_visible(dir, prior) {
+        return;
+    }
+    let _ = hide_ledger(dir);
+}
+
+fn restore_blocked() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var_os("SIM_WORLD_NATIVE_FAIL_RESTORE").is_some()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+fn put_prior(dir: &File, prior: &[u8]) -> bool {
+    if prior.is_empty() {
+        return remove_ledger(dir) && super::sync_directory(dir);
     }
     let temp = super::temp_name();
     let Some(mut file) = super::exclusive_create(dir, &temp) else {
-        return;
+        return false;
     };
-    if file.write_all(prior).is_err() || !super::sync_file(&file) {
+    if file.write_all(prior).is_err() || !super::sync_file(&file) || !super::sync_directory(dir) {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        return;
+        return false;
     }
     if renameat_with(dir, temp.as_str(), dir, LEDGER, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        return;
+        return false;
+    }
+    super::sync_directory(dir)
+}
+
+fn prior_visible(dir: &File, prior: &[u8]) -> bool {
+    current_bytes(dir).is_some_and(|bytes| bytes == prior)
+}
+
+fn hide_ledger(dir: &File) -> bool {
+    let hold = super::temp_name();
+    if renameat_with(dir, LEDGER, dir, hold.as_str(), RenameFlags::NOREPLACE).is_err() {
+        return remove_ledger(dir) && super::sync_directory(dir);
     }
     let _ = super::sync_directory(dir);
+    matches!(
+        statat(dir, LEDGER, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
+fn clear_fresh_line(dir: &File, kind: &str, case: &str) {
+    let line = format!("{kind}-{case}");
+    if matches!(ledger_contains(dir, &line), Some(true)) {
+        let _ = retract_line(dir, kind, case);
+    }
+    if matches!(ledger_contains(dir, &line), Some(true)) {
+        let _ = hide_ledger(dir);
+    }
 }
 
 fn remove_ledger(dir: &File) -> bool {
-    let Ok(fd) = openat(
+    let file = match openat(
         dir,
         LEDGER,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
-    ) else {
-        return true;
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) => return true,
+        Err(_) => return false,
     };
-    let file = File::from(fd);
-    super::unlink_if_same(dir, LEDGER, &file)
+    let Ok(opened) = fstat(&file) else {
+        return false;
+    };
+    if !super::unlink_if_same(dir, LEDGER, &file) {
+        return false;
+    }
+    match statat(dir, LEDGER, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => true,
+        Ok(stat) => stat.st_dev != opened.st_dev || stat.st_ino != opened.st_ino,
+        Err(_) => false,
+    }
 }
 
 fn current_bytes(dir: &File) -> Option<Vec<u8>> {
-    let fd = match openat(
-        dir,
-        LEDGER,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT) => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let file = File::from(fd);
-    if !super::sync_file(&file) {
-        return None;
+    super::read_ledger_bytes(dir)
+}
+
+fn detach_after_line(dir: &File) {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_AFTER_LINE").is_none() {
+            return;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let replacement = super::temp_name();
+        if super::exclusive_create(dir, &replacement).is_none() {
+            return;
+        }
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
     }
-    super::lock_bytes(&file)
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+    }
 }
 
 fn ledger_contains(dir: &File, line: &str) -> Option<bool> {
