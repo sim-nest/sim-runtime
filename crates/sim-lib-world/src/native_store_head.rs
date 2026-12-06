@@ -353,13 +353,7 @@ pub(super) fn publish_head(
     match super::lock_after_head(dir, lock) {
         super::LockHold::Same => {}
         super::LockHold::Replaced => return HeadPut::Rejected,
-        super::LockHold::Unreadable => {
-            return if super::release_new_head(dir, &file) {
-                HeadPut::Absent
-            } else {
-                HeadPut::Unconfirmed
-            };
-        }
+        super::LockHold::Unreadable => return released_head(dir, &file),
     }
     if !synced {
         if super::unlink_if_same(dir, HEAD, &file) && super::name_absent(dir, HEAD) {
@@ -409,11 +403,7 @@ fn publish_seal(
         }
         super::LockHold::Unreadable => {
             let _ = super::unlink_if_same(dir, &temp, &file);
-            return if super::release_new_head(dir, head) {
-                HeadPut::Absent
-            } else {
-                HeadPut::Unconfirmed
-            };
+            return released_head(dir, head);
         }
     }
     if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
@@ -457,7 +447,7 @@ fn publish_seal(
     if live.as_deref() != generation_id.as_deref() {
         return HeadPut::Changed;
     }
-    match super::commit::finish_install(dir, lock, head, &file, kind, case) {
+    match super::commit::finish_install(dir, lock, head, &file, kind, case, installed) {
         super::commit::Install::Ready => HeadPut::Durable,
         super::commit::Install::Changed => HeadPut::Changed,
         super::commit::Install::Rejected => {
@@ -503,8 +493,24 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     }
 }
 
+fn released_head(dir: &File, head: &File) -> HeadPut {
+    #[cfg(test)]
+    if super::hooks::fail_head_unlink() {
+        return HeadPut::Unsynced;
+    }
+    if super::release_new_head(dir, head) {
+        return HeadPut::Absent;
+    }
+    if super::name_absent(dir, HEAD) {
+        HeadPut::Unconfirmed
+    } else {
+        HeadPut::Unsynced
+    }
+}
+
 fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
-    if !super::lock_bound(dir, lock) {
+    let hold = super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_DROP_HEAD_LOCK_STAT");
+    if matches!(hold, super::LockHold::Replaced) {
         return HeadPut::Unconfirmed;
     }
     #[cfg(test)]

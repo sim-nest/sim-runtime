@@ -54,7 +54,7 @@ pub(super) fn commit_case(
     } else {
         false
     };
-    match stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_AFTER_MARKER_LOCK_STAT") {
+    match super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_AFTER_MARKER_LOCK_STAT") {
         super::LockHold::Same => {}
         super::LockHold::Replaced => return false,
         super::LockHold::Unreadable => {
@@ -80,12 +80,14 @@ pub(super) fn commit_case(
     }
     #[cfg(test)]
     super::hooks::arm_marker_classify_fail();
-    if !super::lock_bound(dir, lock)
+    // A replaced lock leaves the marker. A stat error still opens it.
+    let hold = super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MISSING_VIEW_LOCK_STAT");
+    let replaced = matches!(hold, super::LockHold::Replaced);
+    if replaced
+        || matches!(hold, super::LockHold::Unreadable)
         || !matches!(super::classify(dir, &name), super::MarkerKind::Committed)
     {
-        // A transient marker read is not a committed marker. Leaving the
-        // name this call just published lets a later reader accept a backup.
-        if published_marker && super::lock_bound(dir, lock) {
+        if published_marker && !replaced {
             hide_new_marker(dir, lock, &name);
         }
         return false;
@@ -132,16 +134,6 @@ fn marker_hold(dir: &File, lock: &File) -> super::LockHold {
     super::lock_hold(dir, lock)
 }
 
-fn stat_hold(dir: &File, lock: &File, env: &str) -> super::LockHold {
-    #[cfg(test)]
-    if std::env::var_os(env).is_some() {
-        return super::LockHold::Unreadable;
-    }
-    #[cfg(not(test))]
-    let _ = env;
-    super::lock_hold(dir, lock)
-}
-
 fn detach_prior_guard(dir: &File) -> bool {
     #[cfg(test)]
     {
@@ -167,8 +159,9 @@ pub(super) fn finish_install(
     seal: &File,
     kind: &str,
     case: &str,
+    installed: Option<&str>,
 ) -> Install {
-    match super::stage::held_decision(dir, lock, head, seal, kind, case) {
+    match super::stage::held_decision(dir, lock, head, seal, kind, case, installed) {
         super::stage::HeldDecision::Ready => Install::Ready,
         super::stage::HeldDecision::Changed => Install::Changed,
         super::stage::HeldDecision::Rejected => Install::Rejected,
@@ -242,7 +235,7 @@ fn publish_marker(dir: &File, lock: &File, name: &str, expected: super::MarkerKi
         return true;
     }
     // A replaced lock leaves the marker. A stat error still removes it.
-    match stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MARKER_SYNC_LOCK_STAT") {
+    match super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MARKER_SYNC_LOCK_STAT") {
         super::LockHold::Replaced => {}
         super::LockHold::Same | super::LockHold::Unreadable => {
             let _ = super::unlink_if_same(dir, name, &file);

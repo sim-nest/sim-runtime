@@ -474,3 +474,18 @@ pub(super) fn mark_withdraw_sync(dir: &File) {
     };
     let _ = file.write_all(b"synced\n");
 }
+
+#[cfg(test)]
+static HELD_LEDGER_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn arm_held_ledger_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HELD_LEDGER").is_some() {
+        HELD_LEDGER_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn held_ledger_blocked() -> bool {
+    HELD_LEDGER_FAILS.load(std::sync::atomic::Ordering::Relaxed)
+}

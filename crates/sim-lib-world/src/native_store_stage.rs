@@ -176,6 +176,7 @@ pub(super) fn held_decision(
     seal: &File,
     kind: &str,
     case: &str,
+    installed: Option<&str>,
 ) -> HeldDecision {
     #[cfg(test)]
     arm_final_view_fail();
@@ -184,8 +185,10 @@ pub(super) fn held_decision(
     #[cfg(test)]
     arm_receipt_reopen_fail();
     #[cfg(test)]
+    super::hooks::arm_held_ledger_fail();
+    #[cfg(test)]
     super::hooks::rewrite_generation_early(lock);
-    let (entries, generation) = match held_view(dir, lock, head, seal) {
+    let (entries, generation) = match held_view(dir, lock, head, seal, installed) {
         HeldView::Sealed(entries, generation) => (entries, generation),
         HeldView::GenerationChanged => return HeldDecision::Changed,
         HeldView::Missing | HeldView::Unreadable => return HeldDecision::Rejected,
@@ -208,7 +211,7 @@ pub(super) fn held_decision(
     arm_standing_view_fail();
     #[cfg(test)]
     super::hooks::extend_held_head(head);
-    match held_view(dir, lock, head, seal) {
+    match held_view(dir, lock, head, seal, installed) {
         HeldView::Unreadable => HeldDecision::Rejected,
         HeldView::GenerationChanged => HeldDecision::Changed,
         HeldView::Missing => standing_decision(dir, lock, &generation, false),
@@ -259,7 +262,13 @@ fn fail_standing_generation() -> bool {
     super::hooks::fail_standing_generation()
 }
 
-pub(super) fn held_view(dir: &File, lock: &File, head: &File, seal: &File) -> HeldView {
+pub(super) fn held_view(
+    dir: &File,
+    lock: &File,
+    head: &File,
+    seal: &File,
+    installed: Option<&str>,
+) -> HeldView {
     #[cfg(test)]
     if consume_final_view_fail() || consume_standing_view_fail() {
         return HeldView::Unreadable;
@@ -279,8 +288,12 @@ pub(super) fn held_view(dir: &File, lock: &File, head: &File, seal: &File) -> He
     if head_bytes != seal_bytes {
         return HeldView::Missing;
     }
+    #[cfg(test)]
+    if super::hooks::held_ledger_blocked() {
+        return moved_or_unreadable(lock, installed);
+    }
     let Body::Bytes(ledger) = read_body(dir, PRIMARY.0) else {
-        return HeldView::Unreadable;
+        return moved_or_unreadable(lock, installed);
     };
     let receipt = format!("sha256 {}\n", super::head::digest_of(&ledger));
     if head_bytes != receipt.into_bytes() {
@@ -657,4 +670,24 @@ pub(super) fn release_hold(dir: &File, lock: &File) -> super::LockHold {
         return super::LockHold::Unreadable;
     }
     super::lock_hold(dir, lock)
+}
+
+pub(super) fn stat_hold(dir: &File, lock: &File, env: &str) -> super::LockHold {
+    #[cfg(test)]
+    if std::env::var_os(env).is_some() {
+        return super::LockHold::Unreadable;
+    }
+    #[cfg(not(test))]
+    let _ = env;
+    super::lock_hold(dir, lock)
+}
+
+fn moved_or_unreadable(lock: &File, installed: Option<&str>) -> HeldView {
+    let Some(expected) = installed else {
+        return HeldView::Unreadable;
+    };
+    match super::head::read_generation(lock) {
+        super::head::GenerationRead::Ready(id) if id != expected => HeldView::GenerationChanged,
+        _ => HeldView::Unreadable,
+    }
 }
