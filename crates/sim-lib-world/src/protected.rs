@@ -16,7 +16,10 @@ use sim_kernel::{ContentId, Datum, Symbol};
 
 use super::{SOURCE_FACT, WorldError, WorldProduct};
 
-const TOOLCHAIN: &str = include_str!("../../../rust-toolchain.toml");
+// The published package has no parent repository. This copy is the
+// toolchain text whose digest the record reports. Workspace tests
+// compare it with the repository pin.
+const TOOLCHAIN: &str = include_str!("toolchain.toml");
 
 pub(crate) const PRODUCT_PURPOSE: &str = "world/product-use-v1";
 pub(crate) const PREVIOUS_OBSERVATION: &str = "retained-baseline";
