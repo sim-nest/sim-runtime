@@ -382,6 +382,48 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn a_scoped_delivery_does_not_publish_the_law_only_journal() {
+        if let Ok(realization) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+            let record = match std::env::var("SIM_WORLD_NATIVE_CHANGE") {
+                Ok(change) => crate::deliver::command(&[realization, change]).expect("deliver"),
+                Err(_) => {
+                    crate::deliver::command(std::slice::from_ref(&realization)).expect("deliver")
+                }
+            };
+            show_deliver(&record);
+            return;
+        }
+        let root = scratch("scoped-alias");
+        let name = "converge::caller_journal::tests::a_scoped_delivery_does_not_publish_the_law_only_journal";
+        let before = fact(&spawn(&root, "native-fixed", name));
+        assert_eq!(value(&before, "tag"), "world/deliver-gap-v1");
+        assert_eq!(value(&before, "reason"), "native-uncommitted");
+        let wrote = fact(&spawn_change(&root, "native", CHANGE_A, name));
+        assert_eq!(value(&wrote, "tag"), "world/deliver-v1");
+        assert_eq!(value(&wrote, "noop"), "false");
+        assert_eq!(entry_count(&root, "deliver", "native", Some(CHANGE_A)), 1);
+        assert_eq!(entry_count(&root, "deliver", "native", None), 0);
+        let same = fact(&spawn_change(&root, "native-fixed", CHANGE_A, name));
+        assert_eq!(value(&same, "noop"), "true");
+        let other = fact(&spawn_change(&root, "native-fixed", CHANGE_B, name));
+        assert_eq!(value(&other, "tag"), "world/deliver-gap-v1");
+        assert_eq!(value(&other, "reason"), "native-uncommitted");
+        let unscoped = fact(&spawn(&root, "native-fixed", name));
+        assert_eq!(value(&unscoped, "tag"), "world/deliver-gap-v1");
+        assert_eq!(value(&unscoped, "reason"), "native-uncommitted");
+        assert_eq!(entry_count(&root, "deliver", "native", None), 0);
+        let bare = scratch("unscoped-positive");
+        let writer = fact(&spawn(&bare, "native", name));
+        assert_eq!(value(&writer, "tag"), "world/deliver-v1");
+        assert_eq!(value(&writer, "noop"), "false");
+        assert_eq!(entry_count(&bare, "deliver", "native", None), 1);
+        let fixed = fact(&spawn(&bare, "native-fixed", name));
+        assert_eq!(value(&fixed, "noop"), "true");
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(bare);
+    }
+
     fn spawn_change(dir: &Path, role: &str, change: &str, test: &str) -> String {
         spawn_env(dir, role, test, &[("SIM_WORLD_NATIVE_CHANGE", change)])
     }

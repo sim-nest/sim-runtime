@@ -20,6 +20,9 @@ mod caller;
 #[path = "native_store_confirm_tests.rs"]
 mod confirm;
 
+#[path = "native_store_receipt_tests.rs"]
+mod receipt;
+
 #[path = "native_store_epoch_tests.rs"]
 mod epoch;
 

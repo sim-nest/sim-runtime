@@ -91,7 +91,7 @@ pub(super) fn commit_case(
             false
         }
         LinePublish::Already => matches!(writer_view(dir, lock, kind, case), WriterView::Held),
-        LinePublish::Standing => standing_view(dir, lock, kind, case),
+        LinePublish::Standing => true,
     }
 }
 
@@ -125,34 +125,48 @@ fn detach_prior_guard(dir: &File) -> bool {
     }
 }
 
-pub(super) fn installed_view(dir: &File, lock: &File) -> bool {
+pub(super) enum Install {
+    Ready,
+    Changed,
+    Rejected,
+}
+
+pub(super) fn finish_install(dir: &File, lock: &File, kind: &str, case: &str) -> Install {
     #[cfg(test)]
     super::stage::arm_final_view_fail();
     #[cfg(test)]
     super::hooks::arm_final_marker_fail();
     let (entries, generation) = match super::stage::primary_observed(dir, lock) {
         super::stage::Observed::Sealed(entries, generation) => (entries, generation),
-        super::stage::Observed::Open | super::stage::Observed::Unreadable => return false,
+        super::stage::Observed::Open | super::stage::Observed::Unreadable => {
+            return Install::Rejected;
+        }
     };
     let markers = !entries.is_empty()
         && entries
             .iter()
             .all(|entry| matches!(super::classify(dir, entry), super::MarkerKind::Committed));
-    markers && super::same_generation(lock, &generation) && super::lock_bound(dir, lock)
-}
-
-fn standing_view(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    // This check runs only after the new seal is installed. A failed read
-    // must not leave that install for a later process to treat as zero work.
+    if !markers || !super::lock_bound(dir, lock) {
+        return Install::Rejected;
+    }
     #[cfg(test)]
-    super::stage::arm_final_view_fail();
+    super::hooks::rewrite_generation(lock);
+    match super::head::generation(lock) {
+        Some(live) if live == generation => {}
+        Some(_) => return Install::Changed,
+        None => return Install::Rejected,
+    }
     #[cfg(test)]
-    super::hooks::arm_final_marker_fail();
+    super::stage::arm_standing_view_fail();
     match writer_view(dir, lock, kind, case) {
-        WriterView::Held => true,
-        WriterView::Missing | WriterView::Unreadable => {
-            super::head::withdraw_unconfirmed(dir, lock);
-            false
+        WriterView::Held => Install::Ready,
+        WriterView::Unreadable => Install::Rejected,
+        WriterView::Missing => {
+            if super::lock_bound(dir, lock) && super::same_generation(lock, &generation) {
+                Install::Rejected
+            } else {
+                Install::Changed
+            }
         }
     }
 }
@@ -385,7 +399,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     if still.st_dev != locked.st_dev || still.st_ino != locked.st_ino {
         return LinePublish::Failed;
     }
-    match super::head::publish_head(dir, lock, &bytes) {
+    match super::head::publish_head(dir, lock, &bytes, kind, case) {
         super::head::HeadPut::Durable => LinePublish::Standing,
         _ => {
             restore_prior(dir, lock, &prior.bytes);
@@ -625,26 +639,7 @@ fn remove_ledger(dir: &File) -> bool {
 
 fn detach_after_line(dir: &File) {
     #[cfg(test)]
-    {
-        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_AFTER_LINE").is_none() {
-            return;
-        }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let replacement = super::temp_name();
-        if super::exclusive_create(dir, &replacement).is_none() {
-            return;
-        }
-        let _ = renameat_with(
-            dir,
-            replacement.as_str(),
-            dir,
-            ".lock",
-            RenameFlags::empty(),
-        );
-    }
+    super::hooks::detach_after_line(dir);
     #[cfg(not(test))]
     {
         let _ = dir;

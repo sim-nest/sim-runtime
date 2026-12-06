@@ -303,7 +303,13 @@ pub(super) fn digest_of(bytes: &[u8]) -> String {
     digest(bytes)
 }
 
-pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
+pub(super) fn publish_head(
+    dir: &File,
+    lock: &File,
+    ledger: &[u8],
+    kind: &str,
+    case: &str,
+) -> HeadPut {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD").is_some() {
         std::process::exit(91);
@@ -333,8 +339,16 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
     }
     detach_after_head_rename(dir);
     let synced = head_directory_synced(dir);
-    if !super::lock_bound(dir, lock) {
-        return HeadPut::Rejected;
+    match super::lock_after_head(dir, lock) {
+        super::LockHold::Same => {}
+        super::LockHold::Replaced => return HeadPut::Rejected,
+        super::LockHold::Unreadable => {
+            return if super::release_new_head(dir, &file) {
+                HeadPut::Absent
+            } else {
+                HeadPut::Unconfirmed
+            };
+        }
     }
     if !synced {
         if super::unlink_if_same(dir, HEAD, &file) && super::name_absent(dir, HEAD) {
@@ -343,10 +357,17 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
         }
         return HeadPut::Unconfirmed;
     }
-    publish_seal(dir, lock, &file, &text)
+    publish_seal(dir, lock, &file, &text, kind, case)
 }
 
-fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
+fn publish_seal(
+    dir: &File,
+    lock: &File,
+    head: &File,
+    text: &str,
+    kind: &str,
+    case: &str,
+) -> HeadPut {
     let temp = super::temp_name();
     #[cfg(test)]
     let blocked = super::hooks::fail_seal_create();
@@ -418,11 +439,13 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
     if live.as_deref() != generation_id.as_deref() {
         return HeadPut::Unconfirmed;
     }
-    if super::commit::installed_view(dir, lock) {
-        HeadPut::Durable
-    } else {
-        let _ = clear_live_receipts(dir, lock, head, &file);
-        HeadPut::Unconfirmed
+    match super::commit::finish_install(dir, lock, kind, case) {
+        super::commit::Install::Ready => HeadPut::Durable,
+        super::commit::Install::Changed => HeadPut::Unconfirmed,
+        super::commit::Install::Rejected => {
+            let _ = clear_live_receipts(dir, lock, head, &file);
+            HeadPut::Unconfirmed
+        }
     }
 }
 
@@ -432,27 +455,6 @@ fn drop_head(dir: &File, lock: &File, head: &File) {
     if removed && super::lock_bound(dir, lock) {
         let _ = super::sync_directory(dir);
     }
-}
-
-pub(super) fn withdraw_unconfirmed(dir: &File, lock: &File) {
-    if !super::lock_bound(dir, lock) {
-        return;
-    }
-    unlink_name(dir, SEAL);
-    if !super::lock_bound(dir, lock) {
-        return;
-    }
-    #[cfg(test)]
-    if super::hooks::detach_before_head_withdraw(dir) {
-        return;
-    }
-    withdraw_head(dir);
-    if !super::lock_bound(dir, lock) {
-        return;
-    }
-    #[cfg(test)]
-    mark_withdraw_sync(dir);
-    let _ = super::sync_directory(dir);
 }
 
 fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) {
@@ -499,40 +501,6 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> boo
     mark_withdraw_sync(dir);
     let _ = super::sync_directory(dir);
     super::name_absent(dir, SEAL) && super::name_absent(dir, HEAD)
-}
-
-fn unlink_name(dir: &File, name: &str) {
-    #[cfg(test)]
-    if super::hooks::withdraw_open_blocked() {
-        return;
-    }
-    let Ok(fd) = openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return;
-    };
-    let file = File::from(fd);
-    let _ = super::unlink_if_same(dir, name, &file);
-}
-
-fn withdraw_head(dir: &File) {
-    #[cfg(test)]
-    if super::hooks::withdraw_open_blocked() {
-        return;
-    }
-    let Ok(fd) = openat(
-        dir,
-        HEAD,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return;
-    };
-    let head = File::from(fd);
-    let _ = super::unlink_if_same(dir, HEAD, &head);
 }
 
 #[cfg(test)]
@@ -589,41 +557,21 @@ fn head_directory_synced(dir: &File) -> bool {
 }
 
 fn detach_after_head_rename(dir: &File) {
-    #[cfg(test)]
-    {
-        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_AFTER_HEAD").is_none() {
-            return;
-        }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let replacement = super::temp_name();
-        if super::exclusive_create(dir, &replacement).is_none() {
-            return;
-        }
-        let _ = renameat_with(
-            dir,
-            replacement.as_str(),
-            dir,
-            ".lock",
-            RenameFlags::empty(),
-        );
-    }
-    #[cfg(not(test))]
-    {
-        let _ = dir;
-    }
+    replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", true);
 }
 
 fn detach_before_head_rename(dir: &File) {
+    replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", false);
+}
+
+fn replace_named_lock(dir: &File, env: &str, after: bool) {
     #[cfg(test)]
     {
-        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD").is_none() {
-            return;
-        }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static AFTER: AtomicBool = AtomicBool::new(false);
+        static BEFORE: AtomicBool = AtomicBool::new(false);
+        let once = if after { &AFTER } else { &BEFORE };
+        if std::env::var_os(env).is_none() || once.swap(true, Ordering::Relaxed) {
             return;
         }
         let replacement = super::temp_name();
@@ -640,7 +588,7 @@ fn detach_before_head_rename(dir: &File) {
     }
     #[cfg(not(test))]
     {
-        let _ = dir;
+        let _ = (dir, env, after);
     }
 }
 

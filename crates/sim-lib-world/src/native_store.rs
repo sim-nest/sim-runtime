@@ -447,19 +447,46 @@ fn mode_bits(mode: rustix::fs::RawMode) -> u32 {
     Mode::from_raw_mode(mode).bits() & 0o7777
 }
 
-fn lock_bound(dir: &File, lock: &File) -> bool {
+pub(super) enum LockHold {
+    Same,
+    Replaced,
+    Unreadable,
+}
+
+pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
     #[cfg(test)]
     detach_lock_for_test(dir);
     let Ok(opened) = fstat(lock) else {
-        return false;
+        return LockHold::Unreadable;
     };
     let Ok(named) = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW) else {
-        return false;
+        return LockHold::Unreadable;
     };
-    opened.st_dev == named.st_dev
+    if opened.st_dev == named.st_dev
         && opened.st_ino == named.st_ino
         && lock_ok(&opened)
         && lock_ok(&named)
+    {
+        LockHold::Same
+    } else {
+        LockHold::Replaced
+    }
+}
+
+fn lock_bound(dir: &File, lock: &File) -> bool {
+    matches!(lock_hold(dir, lock), LockHold::Same)
+}
+
+pub(super) fn lock_after_head(dir: &File, lock: &File) -> LockHold {
+    #[cfg(test)]
+    if hooks::fail_post_head_lock_stat() {
+        return LockHold::Unreadable;
+    }
+    lock_hold(dir, lock)
+}
+
+pub(super) fn release_new_head(dir: &File, head: &File) -> bool {
+    unlink_if_same(dir, "head", head) && name_absent(dir, "head") && sync_directory(dir)
 }
 
 fn sync_file(file: &File) -> bool {

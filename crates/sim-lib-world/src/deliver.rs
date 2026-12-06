@@ -58,7 +58,7 @@ fn catalog_for(realization: &str, change: Option<&str>) -> Result<Datum, WorldEr
         return attach_view(native_pass::fixed_record(native_pass::native_catalog_seen()));
     }
     let record = attach_view(project(&release::plan_catalog(realization)?)?)?;
-    if realization == "native" && !native_pass::note_native_catalog(&record) {
+    if realization == "native" && change.is_none() && !native_pass::note_native_catalog(&record) {
         return Ok(native_pass::unretained_gap());
     }
     if !native_pass::publish_caller(realization, change, &record) {

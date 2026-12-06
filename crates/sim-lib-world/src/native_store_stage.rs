@@ -122,9 +122,25 @@ fn consume_final_view_fail() -> bool {
     FINAL_VIEW_FAILS.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(test)]
+static STANDING_VIEW_FAILS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn arm_standing_view_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_STANDING_VIEW").is_some() {
+        STANDING_VIEW_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+fn consume_standing_view_fail() -> bool {
+    STANDING_VIEW_FAILS.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn primary_observed(dir: &File, lock: &File) -> Observed {
     #[cfg(test)]
-    if consume_final_view_fail() {
+    if consume_final_view_fail() || consume_standing_view_fail() {
         return Observed::Unreadable;
     }
     if !super::sync_directory(dir) {
