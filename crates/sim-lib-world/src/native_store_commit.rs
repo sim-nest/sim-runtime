@@ -377,7 +377,8 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     match super::head::publish_head(dir, lock, &bytes, kind, case) {
         super::head::HeadPut::Durable => LinePublish::Standing,
         // A read generation change leaves the receipts this call published.
-        super::head::HeadPut::Changed => LinePublish::Failed,
+        // A failed withdrawal sync keeps the ledger until that removal is durable.
+        super::head::HeadPut::Changed | super::head::HeadPut::Unsynced => LinePublish::Failed,
         _ => {
             restore_prior(dir, lock, &prior.bytes);
             LinePublish::Failed

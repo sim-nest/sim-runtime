@@ -29,6 +29,8 @@ pub(super) enum HeadPut {
     Unconfirmed,
     Rejected,
     Changed,
+    /// Receipt names were removed, but the directory sync failed.
+    Unsynced,
 }
 
 pub(super) fn fresh_id() -> Option<String> {
@@ -427,11 +429,7 @@ fn publish_seal(
         return put;
     }
     if !synced {
-        return if clear_live_receipts(dir, lock, head, &file) {
-            HeadPut::Absent
-        } else {
-            HeadPut::Unconfirmed
-        };
+        return put_cleared(dir, lock, head, &file, HeadPut::Absent);
     }
     let Some(expected) = text
         .strip_prefix("sha256 ")
@@ -444,14 +442,12 @@ fn publish_seal(
         return put;
     }
     if sealed.as_deref() != Some(expected) {
-        let _ = clear_live_receipts(dir, lock, head, &file);
-        return HeadPut::Unconfirmed;
+        return put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed);
     }
     let generation_id = published_generation(dir, expected);
     let live = seal_generation(lock);
     if live.is_none() {
-        let _ = clear_live_receipts(dir, lock, head, &file);
-        return HeadPut::Unconfirmed;
+        return put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed);
     }
     if generation_id.is_none() {
         withdraw_held(dir, lock, head, &file);
@@ -464,8 +460,7 @@ fn publish_seal(
         super::commit::Install::Ready => HeadPut::Durable,
         super::commit::Install::Changed => HeadPut::Changed,
         super::commit::Install::Rejected => {
-            let _ = clear_live_receipts(dir, lock, head, &file);
-            HeadPut::Unconfirmed
+            put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed)
         }
     }
 }
@@ -481,22 +476,34 @@ fn pre_seal_hold(dir: &File, lock: &File) -> super::LockHold {
 fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<HeadPut> {
     #[cfg(test)]
     if super::hooks::fail_post_seal_lock_stat() {
-        return Some(released(dir, head, seal));
+        return Some(released(dir, lock, head, seal));
     }
     match super::lock_hold(dir, lock) {
         super::LockHold::Same => None,
         super::LockHold::Replaced => Some(HeadPut::Unconfirmed),
-        super::LockHold::Unreadable => Some(released(dir, head, seal)),
+        super::LockHold::Unreadable => Some(released(dir, lock, head, seal)),
     }
 }
 
-fn released(dir: &File, head: &File, seal: &File) -> HeadPut {
+fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     let seal_gone = super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL);
+    if !seal_gone {
+        return HeadPut::Unconfirmed;
+    }
+    #[cfg(test)]
+    super::hooks::replace_lock_during_release(dir);
+    // The head stays once the lock inode has changed.
+    if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
+        return HeadPut::Unconfirmed;
+    }
     let head_gone = super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
-    if seal_gone && head_gone && super::sync_directory(dir) {
+    if !head_gone {
+        return HeadPut::Unconfirmed;
+    }
+    if withdraw_synced(dir) {
         HeadPut::Absent
     } else {
-        HeadPut::Unconfirmed
+        HeadPut::Unsynced
     }
 }
 
@@ -525,45 +532,70 @@ fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) {
         return;
     }
     #[cfg(test)]
-    mark_withdraw_sync(dir);
+    super::hooks::mark_withdraw_sync(dir);
     let _ = super::sync_directory(dir);
 }
 
-fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> bool {
-    if !super::lock_bound(dir, lock) {
-        return false;
+enum Clear {
+    Synced,
+    Unsynced,
+    Stopped,
+}
+
+fn put_cleared(dir: &File, lock: &File, head: &File, seal: &File, when_synced: HeadPut) -> HeadPut {
+    match clear_live_receipts(dir, lock, head, seal) {
+        Clear::Synced => when_synced,
+        Clear::Unsynced => HeadPut::Unsynced,
+        Clear::Stopped => HeadPut::Unconfirmed,
+    }
+}
+
+fn receipt_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::standing_lock_unreadable() {
+        return super::LockHold::Unreadable;
+    }
+    super::lock_hold(dir, lock)
+}
+
+fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Clear {
+    // A replaced lock stops. A stat error still withdraws through the held fds.
+    if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
+        return Clear::Stopped;
     }
     #[cfg(test)]
     super::hooks::drop_seal_before_clear(dir);
     let seal_kept = !super::name_absent(dir, SEAL);
     if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
-        return false;
+        return Clear::Stopped;
     }
-    if !super::lock_bound(dir, lock) {
-        return false;
+    if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
+        return Clear::Stopped;
     }
     if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
-        return false;
+        return Clear::Stopped;
     }
-    if !super::lock_bound(dir, lock) {
-        return false;
+    if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
+        return Clear::Stopped;
     }
     #[cfg(test)]
-    mark_withdraw_sync(dir);
-    let _ = super::sync_directory(dir);
-    super::name_absent(dir, SEAL) && super::name_absent(dir, HEAD)
+    super::hooks::mark_withdraw_sync(dir);
+    if !withdraw_synced(dir) {
+        return Clear::Unsynced;
+    }
+    if super::name_absent(dir, SEAL) && super::name_absent(dir, HEAD) {
+        Clear::Synced
+    } else {
+        Clear::Stopped
+    }
 }
 
-#[cfg(test)]
-fn mark_withdraw_sync(dir: &File) {
-    use std::io::Write;
-    if std::env::var_os("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC").is_none() {
-        return;
+fn withdraw_synced(dir: &File) -> bool {
+    #[cfg(test)]
+    if super::hooks::fail_withdraw_directory_sync() {
+        return false;
     }
-    let Some(mut file) = super::exclusive_create(dir, "withdraw-synced") else {
-        return;
-    };
-    let _ = file.write_all(b"synced\n");
+    super::sync_directory(dir)
 }
 
 fn published_generation(dir: &File, expected: &str) -> Option<String> {
@@ -576,25 +608,8 @@ fn published_generation(dir: &File, expected: &str) -> Option<String> {
 
 fn seal_directory_synced(dir: &File) -> bool {
     #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC").is_some() {
+    if super::hooks::seal_directory_blocked(dir) {
         return false;
-    }
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_DURING_SEAL_SYNC").is_some() {
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            let replacement = super::temp_name();
-            if super::exclusive_create(dir, &replacement).is_some() {
-                let _ = renameat_with(
-                    dir,
-                    replacement.as_str(),
-                    dir,
-                    ".lock",
-                    RenameFlags::empty(),
-                );
-            }
-            return false;
-        }
     }
     super::sync_directory(dir)
 }
@@ -608,39 +623,17 @@ fn head_directory_synced(dir: &File) -> bool {
 }
 
 fn detach_after_head_rename(dir: &File) {
-    replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", true);
+    #[cfg(test)]
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", true);
+    #[cfg(not(test))]
+    let _ = dir;
 }
 
 fn detach_before_head_rename(dir: &File) {
-    replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", false);
-}
-
-fn replace_named_lock(dir: &File, env: &str, after: bool) {
     #[cfg(test)]
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static AFTER: AtomicBool = AtomicBool::new(false);
-        static BEFORE: AtomicBool = AtomicBool::new(false);
-        let once = if after { &AFTER } else { &BEFORE };
-        if std::env::var_os(env).is_none() || once.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        let replacement = super::temp_name();
-        if super::exclusive_create(dir, &replacement).is_none() {
-            return;
-        }
-        let _ = renameat_with(
-            dir,
-            replacement.as_str(),
-            dir,
-            ".lock",
-            RenameFlags::empty(),
-        );
-    }
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", false);
     #[cfg(not(test))]
-    {
-        let _ = (dir, env, after);
-    }
+    let _ = dir;
 }
 
 fn digest(bytes: &[u8]) -> String {

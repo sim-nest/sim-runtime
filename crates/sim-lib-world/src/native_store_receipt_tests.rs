@@ -379,6 +379,98 @@ fn a_oversized_receipt_is_not_success() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_standing_lock_stat_does_not_leave_the_receipts() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::receipt::a_standing_lock_stat_does_not_leave_the_receipts";
+    let dir = super::scratch("standing-lock-stat");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_STANDING_LOCK_STAT", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "a stat error left the head");
+    assert!(!dir.join("seal").exists(), "a stat error left the seal");
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_lock_during_release_keeps_the_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::receipt::a_replaced_lock_during_release_keeps_the_head";
+    let dir = super::scratch("release-replaced");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_LOCK_DURING_RELEASE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "a replaced lock lost the head");
+    assert!(
+        !dir.join("seal").exists(),
+        "the seal stayed after withdrawal"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_withdrawal_sync_keeps_the_first_ledger() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::receipt::a_failed_withdrawal_sync_keeps_the_first_ledger";
+    let dir = super::scratch("withdraw-sync");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_WITHDRAW_DIR_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the first ledger"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn assert_kept_attempt(dir: &std::path::Path, failed: &str) {
     assert_eq!(super::value(failed, "reason"), "native-unretained");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");

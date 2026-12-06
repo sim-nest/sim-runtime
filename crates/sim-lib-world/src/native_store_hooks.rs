@@ -363,3 +363,88 @@ pub(super) fn detach_during_marker_sync(dir: &File) -> bool {
     )
     .is_ok()
 }
+
+pub(super) fn standing_lock_unreadable() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_STANDING_LOCK_STAT").is_some()
+}
+
+pub(super) fn fail_withdraw_directory_sync() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_DIR_SYNC").is_some()
+}
+
+pub(super) fn replace_lock_during_release(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_LOCK_DURING_RELEASE").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_none() {
+        return;
+    }
+    let _ = renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    );
+}
+
+pub(super) fn replace_named_lock(dir: &File, env: &str, after: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static AFTER: AtomicBool = AtomicBool::new(false);
+    static BEFORE: AtomicBool = AtomicBool::new(false);
+    let once = if after { &AFTER } else { &BEFORE };
+    if std::env::var_os(env).is_none() || once.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_none() {
+        return;
+    }
+    let _ = renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    );
+}
+
+pub(super) fn seal_directory_blocked(dir: &File) -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC").is_some() {
+        return true;
+    }
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_DURING_SEAL_SYNC").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_some() {
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
+    }
+    true
+}
+
+pub(super) fn mark_withdraw_sync(dir: &File) {
+    use std::io::Write;
+    if std::env::var_os("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC").is_none() {
+        return;
+    }
+    let Some(mut file) = super::exclusive_create(dir, "withdraw-synced") else {
+        return;
+    };
+    let _ = file.write_all(b"synced\n");
+}
