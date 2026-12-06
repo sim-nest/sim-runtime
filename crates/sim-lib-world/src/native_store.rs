@@ -634,6 +634,23 @@ fn lock_bytes(lock: &File) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+pub(super) fn name_absent(dir: &File, name: &str) -> bool {
+    matches!(
+        statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
+pub(super) fn hex_bytes(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0xf) as usize] as char);
+    }
+    out
+}
+
 #[path = "native_store_dir.rs"]
 mod dir;
 

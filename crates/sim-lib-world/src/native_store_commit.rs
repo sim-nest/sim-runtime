@@ -96,7 +96,6 @@ pub(super) fn commit_case(
 }
 
 fn hide_new_marker(dir: &File, lock: &File, name: &str) {
-    use std::io::Read;
     if !super::lock_bound(dir, lock) {
         return;
     }
@@ -108,15 +107,8 @@ fn hide_new_marker(dir: &File, lock: &File, name: &str) {
     ) else {
         return;
     };
-    let mut file = File::from(fd);
-    let mut buf = [0_u8; 10];
-    let committed = super::sync_file(&file)
-        && matches!(file.read(&mut buf), Ok(10))
-        && buf.as_slice() == super::MARKER;
-    if !committed || !super::lock_bound(dir, lock) {
-        return;
-    }
-    if super::unlink_if_same(dir, name, &file) {
+    let file = File::from(fd);
+    if super::lock_bound(dir, lock) && super::unlink_if_same(dir, name, &file) {
         let _ = super::sync_directory(dir);
     }
 }

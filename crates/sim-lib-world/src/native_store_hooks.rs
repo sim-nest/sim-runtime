@@ -8,7 +8,7 @@
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 
-use rustix::fs::{RenameFlags, renameat_with};
+use rustix::fs::{AtFlags, RenameFlags, renameat_with, unlinkat};
 
 pub(super) fn plant_ready_lock(dir: &File) {
     if std::env::var_os("SIM_WORLD_NATIVE_PLANT_READY_LOCK").is_none() {
@@ -191,6 +191,16 @@ pub(super) fn consume_marker_classify_fail() -> bool {
 
 pub(super) fn withdraw_open_blocked() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_OPEN").is_some()
+}
+
+pub(super) fn fail_post_seal_generation() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_POST_SEAL_GENERATION").is_some()
+}
+
+pub(super) fn drop_seal_before_clear(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_SEAL_BEFORE_CLEAR").is_some() {
+        let _ = unlinkat(dir, "seal", AtFlags::empty());
+    }
 }
 
 pub(super) fn fail_seal_create() -> bool {

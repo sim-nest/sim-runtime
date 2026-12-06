@@ -10,7 +10,6 @@ use rustix::fs::{
     AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, fchmod, flock, fstat, openat,
     renameat_with, statat,
 };
-use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
 const HEAD: &str = "head";
@@ -35,7 +34,7 @@ pub(super) fn fresh_id() -> Option<String> {
     let mut bytes = [0_u8; 32];
     let mut file = File::open("/dev/urandom").ok()?;
     file.read_exact(&mut bytes).ok()?;
-    Some(hex(&bytes))
+    Some(super::hex_bytes(&bytes))
 }
 
 pub(super) fn encode(
@@ -119,6 +118,14 @@ pub(super) fn generation(lock: &File) -> Option<String> {
         GenerationRead::Ready(id) => Some(id),
         GenerationRead::Invalid | GenerationRead::Unreadable => None,
     }
+}
+
+fn seal_generation(lock: &File) -> Option<String> {
+    #[cfg(test)]
+    if super::hooks::fail_post_seal_generation() {
+        return None;
+    }
+    generation(lock)
 }
 
 pub(super) fn read_generation(lock: &File) -> GenerationRead {
@@ -330,7 +337,7 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
         return HeadPut::Rejected;
     }
     if !synced {
-        if super::unlink_if_same(dir, HEAD, &file) && name_absent(dir, HEAD) {
+        if super::unlink_if_same(dir, HEAD, &file) && super::name_absent(dir, HEAD) {
             let _ = head_directory_synced(dir);
             return HeadPut::Absent;
         }
@@ -398,11 +405,17 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
         let _ = clear_live_receipts(dir, lock, head, &file);
         return HeadPut::Unconfirmed;
     }
-    let Some(generation_id) = published_generation(dir, expected) else {
+    let generation_id = published_generation(dir, expected);
+    let live = seal_generation(lock);
+    if live.is_none() {
+        let _ = clear_live_receipts(dir, lock, head, &file);
+        return HeadPut::Unconfirmed;
+    }
+    if generation_id.is_none() {
         withdraw_unconfirmed(dir, lock);
         return HeadPut::Unconfirmed;
-    };
-    if generation(lock).as_deref() != Some(generation_id.as_str()) {
+    }
+    if live.as_deref() != generation_id.as_deref() {
         return HeadPut::Unconfirmed;
     }
     if super::commit::installed_view(dir, lock) {
@@ -415,7 +428,7 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
 
 fn drop_head(dir: &File, lock: &File, head: &File) {
     let held = super::lock_bound(dir, lock);
-    let removed = held && super::unlink_if_same(dir, HEAD, head) && name_absent(dir, HEAD);
+    let removed = held && super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
     if removed && super::lock_bound(dir, lock) {
         let _ = super::sync_directory(dir);
     }
@@ -442,13 +455,16 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> boo
     if !super::lock_bound(dir, lock) {
         return false;
     }
-    if !(super::unlink_if_same(dir, SEAL, seal) && name_absent(dir, SEAL)) {
+    #[cfg(test)]
+    super::hooks::drop_seal_before_clear(dir);
+    let seal_kept = !super::name_absent(dir, SEAL);
+    if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
         return false;
     }
     if !super::lock_bound(dir, lock) {
         return false;
     }
-    if !(super::unlink_if_same(dir, HEAD, head) && name_absent(dir, HEAD)) {
+    if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
         return false;
     }
     if !super::lock_bound(dir, lock) {
@@ -457,7 +473,7 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> boo
     #[cfg(test)]
     mark_withdraw_sync(dir);
     let _ = super::sync_directory(dir);
-    name_absent(dir, SEAL) && name_absent(dir, HEAD)
+    super::name_absent(dir, SEAL) && super::name_absent(dir, HEAD)
 }
 
 fn unlink_name(dir: &File, name: &str) {
@@ -634,7 +650,7 @@ fn detach_before_head_rename(dir: &File) {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    hex(Sha256::digest(bytes).as_slice())
+    super::hex_bytes(Sha256::digest(bytes).as_slice())
 }
 
 fn lower_hex(id: &str) -> bool {
@@ -679,21 +695,4 @@ fn read_named(dir: &File, name: &str) -> Option<String> {
     let text = std::str::from_utf8(&bytes).ok()?;
     let id = text.strip_prefix("sha256 ")?.strip_suffix('\n')?;
     lower_hex(id).then(|| id.to_owned())
-}
-
-fn name_absent(dir: &File, name: &str) -> bool {
-    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => true,
-        Ok(_) | Err(_) => false,
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0xf) as usize] as char);
-    }
-    out
 }

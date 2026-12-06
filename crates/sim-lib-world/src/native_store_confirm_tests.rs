@@ -566,3 +566,89 @@ fn a_second_stat_error_keeps_the_created_directory() {
     assert!(state.is_dir(), "a stat error removed the created directory");
     let _ = fs::remove_dir_all(parent);
 }
+
+#[test]
+fn a_marker_without_the_journal_is_not_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("deliver") => {
+            super::print_record(&crate::deliver::catalog("native").expect("deliver"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::confirm::a_marker_without_the_journal_is_not_zero_work";
+    let dir = super::scratch("marker-only");
+    let delivered = super::fact(&super::spawn(&dir, "deliver", name));
+    assert_eq!(super::value(&delivered, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&delivered, "noop"), "false");
+    assert!(dir.join("head").is_file());
+    fs::remove_dir_all(dir.join("caller").join("deliver").join("native")).expect("journal");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "reason"), "native-uncommitted");
+    assert!(dir.join("head").is_file());
+    assert!(dir.join("seal").is_file());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_post_seal_generation_failure_does_not_block_the_next_writer() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::confirm::a_post_seal_generation_failure_does_not_block_the_next_writer";
+    let dir = super::scratch("post-seal-generation");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_POST_SEAL_GENERATION", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "head blocked the next writer");
+    assert!(!dir.join("seal").exists(), "seal blocked the next writer");
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_missing_seal_does_not_keep_the_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::confirm::a_missing_seal_does_not_keep_the_head";
+    let dir = super::scratch("missing-seal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_DROP_SEAL_BEFORE_CLEAR", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("seal").exists());
+    assert!(!dir.join("head").exists(), "a missing seal left the head");
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}

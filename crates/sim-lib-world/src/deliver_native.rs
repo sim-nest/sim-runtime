@@ -24,6 +24,9 @@ pub(super) fn note_native_catalog(record: &Datum) -> bool {
     if !crate::converge::native_store::note_committed("deliver", "native") {
         return false;
     }
+    if !crate::converge::caller_journal::publish("deliver", "native", None) {
+        return false;
+    }
     SEEN.store(true, Ordering::SeqCst);
     true
 }
@@ -57,7 +60,9 @@ pub(super) fn native_catalog_seen() -> bool {
     if FORCE_UNSEEN.get() {
         return false;
     }
-    SEEN.load(Ordering::SeqCst) || crate::converge::native_store::has_committed("deliver", "native")
+    SEEN.load(Ordering::SeqCst)
+        || (crate::converge::caller_journal::owns("deliver", "native", None)
+            && crate::converge::native_store::has_committed("deliver", "native"))
 }
 
 pub(super) fn fixed_record(ready: bool) -> Datum {
@@ -91,7 +96,8 @@ pub(super) fn fixed_record(ready: bool) -> Datum {
 /// The change-scoped record already published by the matching writer.
 ///
 /// `native-fixed` reads the native catalog's change, not the unscoped
-/// marker. A different change stays a gap. No change keeps the marker path.
+/// marker. A different change stays a gap. No change needs both the
+/// law-only journal head and the marker. The marker alone is not zero work.
 pub(super) fn retained(realization: &str, change: Option<&str>) -> Option<Datum> {
     let id = change?;
     if !crate::converge::caller_journal::change_id(id) {
@@ -113,8 +119,9 @@ pub(super) fn retained(realization: &str, change: Option<&str>) -> Option<Datum>
 
 /// Publishes the delivery the caller selected.
 ///
-/// A call with no change does not write a journal. A gap is not a commit.
-/// The native-fixed reader does not publish its own key.
+/// A call with no change does not write a second key. The native catalog
+/// publishes the law-only key after the marker commits. A gap is not a
+/// commit. The native-fixed reader does not publish its own key.
 pub(super) fn publish_caller(realization: &str, change: Option<&str>, record: &Datum) -> bool {
     let Some(id) = change else {
         return true;
