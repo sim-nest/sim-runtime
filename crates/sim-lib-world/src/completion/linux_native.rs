@@ -19,8 +19,9 @@ const POLICY: &str = "policy/no-v3-disclosure";
 /// Parses `#(world/...)` records from a succession log into one bundle.
 ///
 /// Header `WORLD_VERSION` is kept. A line that starts a record and does
-/// not parse is refused. Prose lines are ignored. A failed converge,
-/// deliver, recover, checkout, or succession attempt stays in that pass.
+/// not parse is refused. Prose lines are ignored. A failed fresh,
+/// converge, deliver, recover, checkout, or succession attempt stays
+/// in that pass.
 /// The bundle is not a seal.
 ///
 /// # Errors
@@ -32,7 +33,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut converge = Vec::new();
     let mut deliver = Vec::new();
     let mut recover = Vec::new();
-    let mut specimen = Vec::new();
+    let specimen = Vec::new();
     let mut succession = Vec::new();
     let mut world_version = String::new();
     for line in log.lines() {
@@ -49,12 +50,11 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
         };
         let tag = record_tag(&record);
         match tag.as_str() {
-            "world/fresh-v1" => fresh.push(record),
+            "world/fresh-v1" | "world/fresh-gap-v1" => fresh.push(record),
             "world/land-checkout-v1" | "world/land-checkout-gap-v1" => land.push(record),
             "world/converge-v1" | "world/converge-gap-v1" => converge.push(record),
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
-            "world/fresh-gap-v1" => specimen.push(record),
             "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
             _ => {}
         }
@@ -259,7 +259,7 @@ fn support_specimen(
     succession: &[&Datum],
     gaps: &mut Vec<CompletionGap>,
 ) {
-    let construction = specimen.iter().any(|record| {
+    let construction = specimen.iter().chain(fresh.iter()).any(|record| {
         row(record, "world/fresh-gap-v1")
             .and_then(|fields| string_field(fields, "reason"))
             .as_deref()

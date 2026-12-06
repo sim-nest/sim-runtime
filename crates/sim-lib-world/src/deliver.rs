@@ -52,6 +52,15 @@ pub(crate) fn catalog(realization: &str) -> Result<Datum, WorldError> {
     Ok(record)
 }
 
+/// Forces the calling thread to observe one native-catalog state.
+///
+/// Production reads the process flag. A test uses this so the uncommitted
+/// delivery gap is the record the command returns.
+#[cfg(test)]
+pub(crate) fn force_native_catalog_seen(value: Option<bool>) {
+    native_pass::force_catalog_seen(value);
+}
+
 /// Qualifies one desired value against the bound model service.
 ///
 /// # Errors

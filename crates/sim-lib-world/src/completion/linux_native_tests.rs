@@ -64,6 +64,14 @@ fn native_inputs(
     inputs
 }
 
+fn insert_before(log: &str, prefix: &str, line: &str) -> String {
+    let marker = log
+        .lines()
+        .find(|item| item.starts_with(prefix))
+        .unwrap_or_else(|| panic!("missing {prefix}"));
+    log.replacen(marker, &format!("{line}\n{marker}"), 1)
+}
+
 fn reasons(log: &str) -> Vec<String> {
     let inputs = native_inputs(log);
     match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
@@ -178,7 +186,9 @@ fn a_failed_command_before_the_pair_does_not_seal() {
     let recover_line = crate::command_steps::render(&recover_gap);
     assert!(converge_line.contains("converge-gap-v1"), "{converge_line}");
     assert!(recover_line.contains("recover-gap-v1"), "{recover_line}");
-    let log = format!("{converge_line}\n{recover_line}\n{}", succession_log(true));
+    assert!(!converge_line.contains('\n') && !recover_line.contains('\n'));
+    let log = insert_before(&succession_log(true), "#(world/converge-v1", &converge_line);
+    let log = insert_before(&log, "#(world/recover-v1", &recover_line);
     let found = reasons(&log);
     assert!(
         found.iter().any(|item| item == "second-pass-work"),
@@ -186,6 +196,57 @@ fn a_failed_command_before_the_pair_does_not_seal() {
     );
     assert!(
         found.iter().any(|item| item == "repeated-action"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_failed_fresh_before_the_pair_does_not_seal() {
+    let export = "\
+export world/succession-export-v1
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project bramble
+input provider/widget observed widget-body
+input remote/hostile uncertain -
+";
+    let gap = crate::fresh::run(
+        export,
+        "drift9a bramble provider/marker observed marker-next",
+    )
+    .expect("fresh command");
+    let line = crate::command_steps::render(&gap);
+    assert!(line.contains("fresh-gap-v1"), "{line}");
+    assert!(line.contains("succession-open"), "{line}");
+    assert!(!line.contains('\n'), "{line}");
+    let log = insert_before(&succession_log(true), "#(world/fresh-v1", &line);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "support-10"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+struct ClearNativeCatalog;
+
+impl Drop for ClearNativeCatalog {
+    fn drop(&mut self) {
+        crate::deliver::force_native_catalog_seen(None);
+    }
+}
+
+#[test]
+fn a_failed_delivery_before_the_pair_does_not_seal() {
+    let _clear = ClearNativeCatalog;
+    crate::deliver::force_native_catalog_seen(Some(false));
+    let gap = crate::deliver::catalog("native-fixed").expect("delivery command");
+    let line = crate::command_steps::render(&gap);
+    assert!(line.contains("deliver-gap-v1"), "{line}");
+    assert!(!line.contains('\n'), "{line}");
+    let log = insert_before(&succession_log(true), "#(world/deliver-v1", &line);
+    let found = reasons(&log);
+    assert!(
+        found.iter().any(|item| item == "second-pass-work"),
         "{found:?}"
     );
     assert!(found.iter().all(|item| !item.starts_with("ok ")));
