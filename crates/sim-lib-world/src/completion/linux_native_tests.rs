@@ -445,6 +445,14 @@ fn specimen_member_is_a_gap(text: &str) {
     assert!(found.iter().all(|item| !item.starts_with("ok ")));
 }
 
+fn second_header_is_refused(log: &str) {
+    let found = native_bundle_from_log(log).expect_err("second header");
+    assert!(
+        found.iter().any(|gap| gap.reason == "support-2"),
+        "{found:?}"
+    );
+}
+
 fn assert_not_native(log: &str) {
     let found = match native_bundle_from_log(log) {
         Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
@@ -470,7 +478,8 @@ fn a_second_world_version_does_not_pool_records() {
         "{}\nWORLD_VERSION 0.1.32\n",
         qualified.replacen("WORLD_VERSION 0.1.32", "WORLD_VERSION .", 1)
     );
-    assert_not_native(&trailed);
+    second_header_is_refused(&trailed);
+    second_header_is_refused(&format!("{qualified}\n{qualified}"));
     let body = qualified
         .lines()
         .filter(|line| !line.starts_with("#(world/succession-v1"))
@@ -481,7 +490,7 @@ fn a_second_world_version_does_not_pool_records() {
         .filter(|line| line.starts_with("#(world/succession-v1"))
         .collect::<Vec<_>>()
         .join("\n");
-    assert_not_native(&format!("{body}\nWORLD_VERSION 0.1.32\n{rows}\n"));
+    second_header_is_refused(&format!("{body}\nWORLD_VERSION 0.1.32\n{rows}\n"));
     let early = qualified
         .lines()
         .filter(|line| line.starts_with("#(world/land-checkout-v1"))
