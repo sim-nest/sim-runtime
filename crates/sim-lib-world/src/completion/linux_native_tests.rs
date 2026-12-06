@@ -171,6 +171,27 @@ fn a_succession_change_must_match_the_fresh_records() {
 }
 
 #[test]
+fn a_failed_command_before_the_pair_does_not_seal() {
+    let converge_gap = crate::converge::run("invented").expect("converge command");
+    let recover_gap = crate::recover::run("invented").expect("recover command");
+    let converge_line = crate::command_steps::render(&converge_gap);
+    let recover_line = crate::command_steps::render(&recover_gap);
+    assert!(converge_line.contains("converge-gap-v1"), "{converge_line}");
+    assert!(recover_line.contains("recover-gap-v1"), "{recover_line}");
+    let log = format!("{converge_line}\n{recover_line}\n{}", succession_log(true));
+    let found = reasons(&log);
+    assert!(
+        found.iter().any(|item| item == "second-pass-work"),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|item| item == "repeated-action"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
 fn an_empty_first_case_does_not_seal() {
     let log = succession_log(true)
         .replacen("(case \"preserve\")", "(case \"\")", 1)
