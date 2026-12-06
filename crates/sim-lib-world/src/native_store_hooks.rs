@@ -32,6 +32,28 @@ pub(super) fn plant_ready_lock(dir: &File) {
     }
 }
 
+pub(super) fn replace_lock_after_flock(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_LOCK_AFTER_FLOCK").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let temp = super::temp_name();
+    let Some(mut file) = super::exclusive_create(dir, &temp) else {
+        return;
+    };
+    let text = format!("{}\n", "e".repeat(64));
+    if file.write_all(text.as_bytes()).is_err() || !super::sync_file(&file) {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return;
+    }
+    if renameat_with(dir, temp.as_str(), dir, ".lock", RenameFlags::empty()).is_err() {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+    }
+}
+
 pub(super) fn rewrite_generation(lock: &File) {
     if std::env::var_os("SIM_WORLD_NATIVE_REWRITE_GENERATION").is_none() {
         return;

@@ -101,6 +101,26 @@ pub(super) fn laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
     super::lock_bound(dir, lock).then_some((parsed.laws, parsed.generation))
 }
 
+pub(super) enum Observed {
+    Sealed(Vec<String>, String),
+    Open,
+    Unreadable,
+}
+
+pub(super) fn primary_observed(dir: &File, lock: &File) -> Observed {
+    if !super::sync_directory(dir) {
+        return Observed::Unreadable;
+    }
+    match seal_of(dir, lock, PRIMARY) {
+        Seal::Unreadable => Observed::Unreadable,
+        Seal::Absent => Observed::Open,
+        Seal::Match(bytes) => match super::head::parse(&bytes) {
+            Some(parsed) => Observed::Sealed(parsed.laws, parsed.generation),
+            None => Observed::Unreadable,
+        },
+    }
+}
+
 pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
     matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
@@ -172,13 +192,11 @@ fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
     let Some(parsed) = super::head::parse(&bytes) else {
         return Seal::Absent;
     };
-    if fstat(lock).is_err() {
-        return Seal::Unreadable;
+    match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
+        super::head::LockMatch::Yes => Seal::Match(bytes),
+        super::head::LockMatch::No => Seal::Absent,
+        super::head::LockMatch::Unreadable => Seal::Unreadable,
     }
-    if !super::head::matches_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
-        return Seal::Absent;
-    }
-    Seal::Match(bytes)
 }
 
 fn receipt_hex(dir: &File, name: &str) -> Result<String, Seal> {
@@ -248,7 +266,7 @@ fn read_body(dir: &File, name: &str) -> Body {
     {
         return Body::Absent;
     }
-    if !super::sync_file(&file) {
+    if !sync_body(&file, name) {
         return Body::Unreadable;
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
@@ -259,6 +277,28 @@ fn read_body(dir: &File, name: &str) -> Body {
         return Body::Unreadable;
     }
     Body::Bytes(bytes)
+}
+
+fn sync_body(file: &File, name: &str) -> bool {
+    #[cfg(test)]
+    if fail_receipt_sync(name) {
+        return false;
+    }
+    #[cfg(not(test))]
+    let _ = name;
+    super::sync_file(file)
+}
+
+#[cfg(test)]
+fn fail_receipt_sync(name: &str) -> bool {
+    if name != "head" && name != "seal" {
+        return false;
+    }
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_RECEIPT_SYNC").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

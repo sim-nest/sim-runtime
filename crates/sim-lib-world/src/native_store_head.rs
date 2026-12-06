@@ -13,10 +13,11 @@
 //! id or that generation.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, fchmod, flock, fstat, openat,
+    renameat_with, statat,
 };
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
@@ -110,18 +111,175 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
     })
 }
 
-pub(super) fn generation(lock: &File) -> Option<String> {
-    let bytes = super::lock_bytes(lock)?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    let id = text.strip_suffix('\n')?;
-    (lower_hex(id) && bytes.len() == PUB_LEN + 1).then(|| id.to_owned())
+pub(super) enum GenerationRead {
+    Ready(String),
+    Invalid,
+    Unreadable,
 }
 
-pub(super) fn matches_lock(lock: &File, dev: u64, ino: u64, generation_id: &str) -> bool {
+pub(super) enum LockMatch {
+    Yes,
+    No,
+    Unreadable,
+}
+
+pub(super) fn generation(lock: &File) -> Option<String> {
+    match read_generation(lock) {
+        GenerationRead::Ready(id) => Some(id),
+        GenerationRead::Invalid | GenerationRead::Unreadable => None,
+    }
+}
+
+pub(super) fn read_generation(lock: &File) -> GenerationRead {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LOCK_READ").is_some() {
+        return GenerationRead::Unreadable;
+    }
     let Ok(stat) = fstat(lock) else {
+        return GenerationRead::Unreadable;
+    };
+    if !FileType::from_raw_mode(stat.st_mode).is_file()
+        || super::mode_bits(stat.st_mode) != 0o600
+        || stat.st_nlink != 1
+        || stat.st_size != (PUB_LEN + 1) as i64
+    {
+        return GenerationRead::Invalid;
+    }
+    let mut owned = match lock.try_clone() {
+        Ok(file) => file,
+        Err(_) => return GenerationRead::Unreadable,
+    };
+    if owned.seek(SeekFrom::Start(0)).is_err() {
+        return GenerationRead::Unreadable;
+    }
+    let mut bytes = vec![0_u8; PUB_LEN + 1];
+    match owned.read(&mut bytes) {
+        Ok(n) if n == bytes.len() => {}
+        _ => return GenerationRead::Unreadable,
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return GenerationRead::Invalid;
+    };
+    let Some(id) = text.strip_suffix('\n') else {
+        return GenerationRead::Invalid;
+    };
+    if lower_hex(id) {
+        GenerationRead::Ready(id.to_owned())
+    } else {
+        GenerationRead::Invalid
+    }
+}
+
+pub(super) fn match_lock(lock: &File, dev: u64, ino: u64, generation_id: &str) -> LockMatch {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_GENERATION_MATCH").is_some() {
+        return LockMatch::Unreadable;
+    }
+    let Ok(stat) = fstat(lock) else {
+        return LockMatch::Unreadable;
+    };
+    if stat.st_dev != dev || stat.st_ino != ino {
+        return LockMatch::No;
+    }
+    match read_generation(lock) {
+        GenerationRead::Ready(id) if id == generation_id => LockMatch::Yes,
+        GenerationRead::Ready(_) | GenerationRead::Invalid => LockMatch::No,
+        GenerationRead::Unreadable => LockMatch::Unreadable,
+    }
+}
+
+pub(super) fn ensure_ready_lock(dir: &File) -> Option<()> {
+    if super::lock_ready(dir) {
+        return Some(());
+    }
+    #[cfg(test)]
+    super::hooks::plant_ready_lock(dir);
+    if super::lock_ready(dir) {
+        return Some(());
+    }
+    if let Some(existing) = super::open_lock(dir) {
+        flock(&existing, FlockOperation::LockExclusive).ok()?;
+        #[cfg(test)]
+        super::hooks::replace_lock_after_flock(dir);
+        let opened = fstat(&existing).ok()?;
+        let named = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if opened.st_dev != named.st_dev || opened.st_ino != named.st_ino {
+            return super::lock_ready(dir).then_some(());
+        }
+        match read_generation(&existing) {
+            GenerationRead::Ready(_) => return Some(()),
+            GenerationRead::Unreadable => return None,
+            GenerationRead::Invalid => {
+                if !rewrite_lock(&existing, dir) {
+                    return super::lock_ready(dir).then_some(());
+                }
+            }
+        }
+    }
+    install_lock(dir)
+}
+
+fn rewrite_lock(file: &File, dir: &File) -> bool {
+    let Ok(stat) = fstat(file) else {
         return false;
     };
-    stat.st_dev == dev && stat.st_ino == ino && generation(lock).as_deref() == Some(generation_id)
+    if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_nlink != 1 {
+        return false;
+    }
+    if fchmod(file, Mode::from_raw_mode(0o600)).is_err() {
+        return false;
+    }
+    let Some(generation_id) = fresh_id() else {
+        return false;
+    };
+    let text = format!("{generation_id}\n");
+    let mut owned = match file.try_clone() {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    if owned.seek(SeekFrom::Start(0)).is_err()
+        || owned.set_len(0).is_err()
+        || owned.write_all(text.as_bytes()).is_err()
+        || !super::sync_file(&owned)
+        || !super::sync_directory(dir)
+    {
+        return false;
+    }
+    let Ok(opened) = fstat(file) else {
+        return false;
+    };
+    let Ok(named) = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    opened.st_dev == named.st_dev
+        && opened.st_ino == named.st_ino
+        && matches!(read_generation(file), GenerationRead::Ready(_))
+}
+
+fn install_lock(dir: &File) -> Option<()> {
+    let temp = super::temp_name();
+    let mut file = super::exclusive_create(dir, &temp)?;
+    let generation_id = fresh_id()?;
+    let text = format!("{generation_id}\n");
+    if file.write_all(text.as_bytes()).is_err()
+        || !super::sync_file(&file)
+        || !super::sync_directory(dir)
+    {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return None;
+    }
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_LOCK").is_some() {
+        std::process::exit(91);
+    }
+    if renameat_with(dir, temp.as_str(), dir, ".lock", RenameFlags::NOREPLACE).is_err() {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return super::lock_ready(dir).then_some(());
+    }
+    if !super::sync_directory(dir) {
+        return None;
+    }
+    super::lock_ready(dir).then_some(())
 }
 
 pub(super) fn digest_of(bytes: &[u8]) -> String {
@@ -146,24 +304,19 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
         return HeadPut::Absent;
     }
     if !super::lock_bound(dir, lock) {
-        let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Absent;
     }
     detach_before_head_rename(dir);
     if !super::lock_bound(dir, lock) {
-        let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Absent;
     }
     if renameat_with(dir, temp.as_str(), dir, HEAD, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Absent;
     }
+    detach_after_head_rename(dir);
     let synced = head_directory_synced(dir);
     if !super::lock_bound(dir, lock) {
-        if super::unlink_if_same(dir, HEAD, &file) && name_absent(dir, HEAD) {
-            let _ = head_directory_synced(dir);
-            return HeadPut::Absent;
-        }
         return HeadPut::Rejected;
     }
     if !synced {
@@ -184,16 +337,21 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
     if file.write_all(text.as_bytes()).is_err()
         || !super::sync_file(&file)
         || !super::sync_directory(dir)
-        || !super::lock_bound(dir, lock)
     {
         let _ = super::unlink_if_same(dir, &temp, &file);
+        return HeadPut::Unconfirmed;
+    }
+    if !super::lock_bound(dir, lock) {
         return HeadPut::Unconfirmed;
     }
     if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Unconfirmed;
     }
-    if !super::sync_directory(dir) || !super::lock_bound(dir, lock) {
+    if !super::lock_bound(dir, lock) {
+        return HeadPut::Unconfirmed;
+    }
+    if !super::sync_directory(dir) {
         if super::unlink_if_same(dir, SEAL, &file) && name_absent(dir, SEAL) {
             let _ = super::sync_directory(dir);
             return HeadPut::Absent;
@@ -233,6 +391,34 @@ fn head_directory_synced(dir: &File) -> bool {
         return false;
     }
     super::sync_directory(dir)
+}
+
+fn detach_after_head_rename(dir: &File) {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_AFTER_HEAD").is_none() {
+            return;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let replacement = super::temp_name();
+        if super::exclusive_create(dir, &replacement).is_none() {
+            return;
+        }
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+    }
 }
 
 fn detach_before_head_rename(dir: &File) {

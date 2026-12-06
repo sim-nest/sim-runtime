@@ -26,6 +26,13 @@ pub(super) fn commit_case(
     if ledger_contains(dir, &name).is_none() {
         return false;
     }
+    // A backup seal can satisfy a later reader. This writer reports
+    // retention only when the primary head and seal match.
+    match writer_view(dir, lock, kind, case) {
+        WriterView::Held => return true,
+        WriterView::Unreadable => return false,
+        WriterView::Missing => {}
+    }
     if seen != super::MarkerKind::Committed {
         // A line already stored under the current seal stays there. An
         // unsealed ledger is not rewritten before the marker, so one pending
@@ -35,7 +42,7 @@ pub(super) fn commit_case(
             expected,
             super::MarkerKind::Absent | super::MarkerKind::Pending
         ) {
-            return super::synced_commit(dir, lock, kind, case);
+            return false;
         }
         if !publish_marker(dir, &name, expected) {
             return false;
@@ -46,8 +53,10 @@ pub(super) fn commit_case(
     if !super::lock_bound(dir, lock) {
         return false;
     }
-    if super::synced_commit(dir, lock, kind, case) {
-        return true;
+    match writer_view(dir, lock, kind, case) {
+        WriterView::Held => return true,
+        WriterView::Unreadable => return false,
+        WriterView::Missing => {}
     }
     if !super::lock_bound(dir, lock)
         || !matches!(super::classify(dir, &name), super::MarkerKind::Committed)
@@ -56,19 +65,37 @@ pub(super) fn commit_case(
     }
     match add_line(dir, lock, kind, case) {
         LinePublish::Failed => false,
-        LinePublish::Already => super::synced_commit(dir, lock, kind, case),
-        LinePublish::Standing => super::synced_commit(dir, lock, kind, case),
-        LinePublish::Installed => {
-            clear_fresh_line(dir, lock);
-            false
+        LinePublish::Already | LinePublish::Standing => {
+            matches!(writer_view(dir, lock, kind, case), WriterView::Held)
         }
+    }
+}
+
+enum WriterView {
+    Held,
+    Missing,
+    Unreadable,
+}
+
+fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
+    let (entries, generation) = match super::stage::primary_observed(dir, lock) {
+        super::stage::Observed::Unreadable => return WriterView::Unreadable,
+        super::stage::Observed::Open => return WriterView::Missing,
+        super::stage::Observed::Sealed(entries, generation) => (entries, generation),
+    };
+    let name = format!("{kind}-{case}");
+    let matched = entries.iter().any(|entry| entry == &name)
+        && matches!(super::classify(dir, &name), super::MarkerKind::Committed);
+    if matched && super::same_generation(lock, &generation) && super::lock_bound(dir, lock) {
+        WriterView::Held
+    } else {
+        WriterView::Missing
     }
 }
 
 enum LinePublish {
     Failed,
     Already,
-    Installed,
     Standing,
 }
 
@@ -85,7 +112,7 @@ pub(super) fn publish_ledger_line(dir: &File, kind: &str, case: &str) -> bool {
     let lock = File::from(fd);
     matches!(
         add_line(dir, &lock, kind, case),
-        LinePublish::Already | LinePublish::Installed | LinePublish::Standing
+        LinePublish::Already | LinePublish::Standing
     )
 }
 
@@ -270,13 +297,9 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     }
     match super::head::publish_head(dir, lock, &bytes) {
         super::head::HeadPut::Durable => LinePublish::Standing,
-        super::head::HeadPut::Unconfirmed => LinePublish::Failed,
-        super::head::HeadPut::Absent | super::head::HeadPut::Rejected => {
-            if super::lock_bound(dir, lock) {
-                LinePublish::Installed
-            } else {
-                LinePublish::Failed
-            }
+        _ => {
+            restore_prior(dir, lock, &prior.bytes);
+            LinePublish::Failed
         }
     }
 }
@@ -440,19 +463,6 @@ fn hide_blocked() -> bool {
     {
         false
     }
-}
-
-fn clear_fresh_line(dir: &File, lock: &File) {
-    if !super::lock_bound(dir, lock) {
-        return;
-    }
-    if !matches!(
-        super::stage::recover(dir, lock),
-        super::stage::Recover::Open
-    ) {
-        return;
-    }
-    let _ = hide_ledger(dir);
 }
 
 fn remove_ledger(dir: &File) -> bool {

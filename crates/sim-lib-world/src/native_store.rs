@@ -22,13 +22,15 @@
 //! home directory does not report retention.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, fchmod, flock, fstat, fsync,
-    open, openat, renameat_with, statat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, open, openat,
+    statat, unlinkat,
 };
+#[cfg(test)]
+use rustix::fs::{RenameFlags, renameat_with};
 use rustix::io::Errno;
 
 const MARKER: &[u8] = b"committed\n";
@@ -403,43 +405,7 @@ fn lock_file(dir: &File, write: bool) -> Option<File> {
 }
 
 fn ensure_lock(dir: &File) -> Option<()> {
-    if lock_ready(dir) {
-        return Some(());
-    }
-    #[cfg(test)]
-    hooks::plant_ready_lock(dir);
-    if lock_ready(dir) {
-        return Some(());
-    }
-    if let Some(existing) = open_lock(dir) {
-        if lock_fd_ready(&existing) {
-            return Some(());
-        }
-        let _ = unlink_if_same(dir, ".lock", &existing);
-    }
-    if lock_ready(dir) {
-        return Some(());
-    }
-    let temp = temp_name();
-    let mut file = exclusive_create(dir, &temp)?;
-    let generation_id = head::fresh_id()?;
-    let text = format!("{generation_id}\n");
-    if file.write_all(text.as_bytes()).is_err() || !sync_file(&file) || !sync_directory(dir) {
-        let _ = unlink_if_same(dir, &temp, &file);
-        return None;
-    }
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_LOCK").is_some() {
-        std::process::exit(91);
-    }
-    if renameat_with(dir, temp.as_str(), dir, ".lock", RenameFlags::NOREPLACE).is_err() {
-        let _ = unlink_if_same(dir, &temp, &file);
-        return lock_ready(dir).then_some(());
-    }
-    if !sync_directory(dir) {
-        return None;
-    }
-    lock_ready(dir).then_some(())
+    head::ensure_ready_lock(dir)
 }
 
 fn open_lock(dir: &File) -> Option<File> {
@@ -451,13 +417,6 @@ fn open_lock(dir: &File) -> Option<File> {
     )
     .ok()?;
     Some(File::from(fd))
-}
-
-fn lock_fd_ready(file: &File) -> bool {
-    let Ok(stat) = fstat(file) else {
-        return false;
-    };
-    lock_ok(&stat) && head::generation(file).is_some()
 }
 
 fn lock_ready(dir: &File) -> bool {

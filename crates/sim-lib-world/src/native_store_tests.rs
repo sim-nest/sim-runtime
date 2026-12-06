@@ -14,6 +14,9 @@ use sim_kernel::Datum;
 #[path = "native_store_authority_tests.rs"]
 mod authority;
 
+#[path = "native_store_caller_tests.rs"]
+mod caller;
+
 #[path = "native_store_epoch_tests.rs"]
 mod epoch;
 
