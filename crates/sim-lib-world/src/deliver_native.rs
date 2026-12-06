@@ -88,6 +88,72 @@ pub(super) fn fixed_record(ready: bool) -> Datum {
     }
 }
 
+/// The change-scoped record already published by the matching writer.
+///
+/// `native-fixed` reads the native catalog's change, not the unscoped
+/// marker. A different change stays a gap. No change keeps the marker path.
+pub(super) fn retained(realization: &str, change: Option<&str>) -> Option<Datum> {
+    let id = change?;
+    if !crate::converge::caller_journal::change_id(id) {
+        return Some(caller_gap(realization, "native-unretained"));
+    }
+    if realization == "native-fixed" {
+        let ready = crate::converge::caller_journal::owns("deliver", "native", Some(id));
+        return Some(if ready {
+            retained_record("native")
+        } else {
+            caller_gap("native", "native-uncommitted")
+        });
+    }
+    if crate::converge::caller_journal::owns("deliver", realization, Some(id)) {
+        return Some(retained_record(realization));
+    }
+    None
+}
+
+/// Publishes the delivery the caller selected.
+///
+/// A call with no change does not write a journal. A gap is not a commit.
+/// The native-fixed reader does not publish its own key.
+pub(super) fn publish_caller(realization: &str, change: Option<&str>, record: &Datum) -> bool {
+    let Some(id) = change else {
+        return true;
+    };
+    if realization == "native-fixed" || tag_of(record) != "world/deliver-v1" {
+        return true;
+    }
+    crate::converge::caller_journal::publish("deliver", realization, Some(id))
+}
+
+fn retained_record(realization: &str) -> Datum {
+    Datum::Node {
+        tag: Symbol::qualified("world", "deliver-v1"),
+        fields: vec![
+            (Symbol::new("actions"), Datum::Vector(Vec::new())),
+            (Symbol::new("disclosure"), string(DISCLOSURE_FACT)),
+            (Symbol::new("effects"), query::count_datum(0)),
+            (Symbol::new("noop"), Datum::Bool(true)),
+            (Symbol::new("realization"), string(realization)),
+            (Symbol::new("resident"), Datum::Bool(true)),
+            (Symbol::new("subprocesses"), query::count_datum(0)),
+        ],
+    }
+}
+
+fn caller_gap(realization: &str, reason: &str) -> Datum {
+    Datum::Node {
+        tag: Symbol::qualified("world", "deliver-gap-v1"),
+        fields: vec![
+            (Symbol::new("effects"), query::count_datum(0)),
+            (Symbol::new("realization"), string(realization)),
+            (Symbol::new("reason"), string(reason)),
+            (Symbol::new("resident"), Datum::Bool(true)),
+            (Symbol::new("selector"), string("")),
+            (Symbol::new("subprocesses"), query::count_datum(0)),
+        ],
+    }
+}
+
 fn tag_of(record: &Datum) -> String {
     match record {
         Datum::Node { tag, .. } => tag.as_qualified_str(),

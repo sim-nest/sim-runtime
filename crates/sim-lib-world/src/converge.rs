@@ -16,6 +16,8 @@ use sim_kernel::{Datum, Symbol};
 use crate::WorldError;
 use crate::query;
 
+#[path = "caller_journal.rs"]
+pub(crate) mod caller_journal;
 #[path = "converge_drive.rs"]
 mod drive;
 #[path = "converge_memory.rs"]
@@ -36,21 +38,50 @@ const MARKERS: &[&str] = &[
 /// # Errors
 /// Returns an error when the revision record cannot be represented.
 pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
-    if leaked(case) {
+    run_for(case, None)
+}
+
+/// Runs the command arguments after the converge verb.
+///
+/// The optional second argument is the selected change.
+///
+/// # Errors
+/// Returns an error when the revision record cannot be represented.
+pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
+    let Some(case) = argv.first() else {
+        return Ok(gap("", "unknown-case", ""));
+    };
+    run_for(case, argv.get(1).map(String::as_str))
+}
+
+fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
+    if leaked(case) || change.is_some_and(leaked) {
         return Ok(gap("", "private-leakage", ""));
     }
     if !known(case) {
         return Ok(gap(case, "unknown-case", ""));
     }
+    if change.is_some_and(|id| !caller_journal::change_id(id)) {
+        return Ok(gap(case, "native-unretained", ""));
+    }
     if case == "native" && !memory::has_ready_other("native") {
         return Ok(native_record(false));
     }
-    let claim = match memory::claim(case) {
+    let reserved = match change {
+        Some(id) => format!("{case}\n{id}"),
+        None => case.to_owned(),
+    };
+    let claim = match memory::claim(&reserved) {
         memory::Reservation::Ready(found) => return Ok(found),
         memory::Reservation::Mine(claim) => claim,
     };
+    if case != "native" && caller_journal::owns("converge", canonical_case(case), change) {
+        let rendered = retained_zero(canonical_case(case));
+        claim.commit(&rendered);
+        return Ok(rendered);
+    }
     let rendered = receive(canonical_case(case));
-    if !durable_commit(case, &rendered) {
+    if !durable_commit(case, change, &rendered) {
         return Ok(gap(case, "native-unretained", ""));
     }
     claim.commit(&rendered);
@@ -60,13 +91,15 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
 /// Records a committed law for a later process.
 ///
 /// A native case and a gap write nothing. A failed record is not retained.
-fn durable_commit(case: &str, rendered: &Datum) -> bool {
+/// The selected change is part of the journal identity.
+fn durable_commit(case: &str, change: Option<&str>, rendered: &Datum) -> bool {
     if case == "native" {
         return true;
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/converge-v1" => {
             native_store::note_committed("converge", canonical_case(case))
+                && caller_journal::publish("converge", canonical_case(case), change)
         }
         _ => true,
     }
@@ -109,10 +142,20 @@ fn receive(case: &str) -> Datum {
     }
 }
 
-/// A native case records zero work only after another revision is committed.
+/// A native case records zero work only for its own journal commit.
 ///
-/// It does not call a revision law. An early native case is a gap and is
-/// not retained, so a later committed revision can still open the fixed point.
+/// It does not call a revision law. Another law of this kind is a different
+/// operation. An early native case is a gap and is not retained.
+fn retained_zero(case: &str) -> Datum {
+    success(
+        case,
+        &drive::Law {
+            detail: "retained".to_owned(),
+            invokes: 0,
+        },
+    )
+}
+
 fn native_record(ready: bool) -> Datum {
     if !ready {
         return gap("native", "native-uncommitted", "");

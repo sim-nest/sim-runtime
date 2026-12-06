@@ -48,9 +48,12 @@ fn second_law_failure_keeps_the_sealed_law() {
     );
     let again = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&again, "case"), "preserve");
+    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
-    assert_eq!(super::value(&native, "effects"), "0");
+    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -138,12 +141,12 @@ fn lock_generation_mismatch_is_not_zero_work() {
 #[test]
 fn reader_rechecks_the_lock_after_the_laws() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("preserve") => {
-            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+        Some("deliver") => {
+            super::print_record(&crate::deliver::catalog("native").expect("deliver"));
             return;
         }
-        Some("native") | Some("detached") => {
-            super::print_record(&crate::converge::run("native").expect("native"));
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
             return;
         }
         Some(other) => panic!("unexpected child {other}"),
@@ -151,18 +154,21 @@ fn reader_rechecks_the_lock_after_the_laws() {
     }
     let name = "converge::native_store::tests::authority::reader_rechecks_the_lock_after_the_laws";
     let dir = super::scratch("recheck-lock");
-    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let delivered = super::fact(&super::spawn(&dir, "deliver", name));
+    assert_eq!(super::value(&delivered, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&delivered, "noop"), "false");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let inode = fs::metadata(dir.join(".lock")).expect("lock").ino();
     let detached = super::fact(&super::spawn_env(
         &dir,
-        "detached",
+        "fixed",
         name,
         &[("SIM_WORLD_NATIVE_DETACH_AFTER_LAWS", "1")],
     ));
     assert_eq!(super::value(&detached, "reason"), "native-uncommitted");
     assert_eq!(fs::read(dir.join("ledger")).expect("kept"), ledger);
     assert!(dir.join("seal").is_file());
+    assert_ne!(fs::metadata(dir.join(".lock")).expect("lock").ino(), inode);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -229,8 +235,7 @@ fn lock_name_is_absent_until_its_mode_is_private() {
             & 0o777,
         0o600
     );
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -264,9 +269,7 @@ fn unsynced_head_is_not_success() {
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
     assert_ne!(super::value(&preserved, "invokes"), "0");
-    let later = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&later, "invokes"), "0");
-    assert_eq!(super::value(&later, "effects"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -301,20 +304,19 @@ fn a_ready_lock_from_a_cooperator_is_kept() {
         &fs::read(dir.join("ledger")).expect("ledger"),
         &expected[..64]
     ));
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn generation_changed_during_the_read_is_not_zero_work() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("preserve") => {
-            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+        Some("deliver") => {
+            super::print_record(&crate::deliver::catalog("native").expect("deliver"));
             return;
         }
-        Some("native") => {
-            super::print_record(&crate::converge::run("native").expect("native"));
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
             return;
         }
         Some(other) => panic!("unexpected child {other}"),
@@ -322,17 +324,18 @@ fn generation_changed_during_the_read_is_not_zero_work() {
     }
     let name = "converge::native_store::tests::authority::generation_changed_during_the_read_is_not_zero_work";
     let dir = super::scratch("generation-read");
-    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let delivered = super::fact(&super::spawn(&dir, "deliver", name));
+    assert_eq!(super::value(&delivered, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&delivered, "noop"), "false");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let inode = fs::metadata(dir.join(".lock")).expect("lock").ino();
-    let native = super::fact(&super::spawn_env(
+    let fixed = super::fact(&super::spawn_env(
         &dir,
-        "native",
+        "fixed",
         name,
         &[("SIM_WORLD_NATIVE_REWRITE_GENERATION", "1")],
     ));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&fixed, "reason"), "native-uncommitted");
     assert_eq!(fs::read(dir.join("ledger")).expect("kept"), ledger);
     assert_eq!(fs::metadata(dir.join(".lock")).expect("lock").ino(), inode);
     let mut rewritten = vec![b'c'; 64];
@@ -372,8 +375,7 @@ fn a_seal_read_failure_keeps_the_committed_law() {
     assert_eq!(fs::read(dir.join("ledger")).expect("kept"), ledger);
     assert!(contains(&ledger, b"converge-preserve"));
     assert!(!contains(&ledger, b"converge-honest"));
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -423,8 +425,7 @@ fn failed_sync_keeps_the_interrupted_publication_id() {
     assert_eq!(fs::read(&ledger).expect("entry"), interrupted);
     assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
     assert!(!contains(&interrupted, b"converge-honest"));
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 

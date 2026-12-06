@@ -125,7 +125,7 @@ pub(super) fn has_ready_other(case: &str) -> bool {
             .iter()
             .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
     };
-    remembered || super::native_store::other_committed("converge", case)
+    remembered || super::caller_journal::owns("converge", case, None)
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Table> {

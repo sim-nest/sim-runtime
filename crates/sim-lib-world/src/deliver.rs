@@ -42,11 +42,26 @@ const PRIVATE_MARKERS: &[&str] = &[
 /// # Errors
 /// Returns an error when a release row or lifecycle result breaks its contract.
 pub(crate) fn catalog(realization: &str) -> Result<Datum, WorldError> {
+    catalog_for(realization, None)
+}
+
+pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
+    let realization = argv.first().map(String::as_str).unwrap_or("");
+    catalog_for(realization, argv.get(1).map(String::as_str))
+}
+
+fn catalog_for(realization: &str, change: Option<&str>) -> Result<Datum, WorldError> {
+    if let Some(found) = native_pass::retained(realization, change) {
+        return attach_view(found);
+    }
     if realization == "native-fixed" {
         return attach_view(native_pass::fixed_record(native_pass::native_catalog_seen()));
     }
     let record = attach_view(project(&release::plan_catalog(realization)?)?)?;
     if realization == "native" && !native_pass::note_native_catalog(&record) {
+        return Ok(native_pass::unretained_gap());
+    }
+    if !native_pass::publish_caller(realization, change, &record) {
         return Ok(native_pass::unretained_gap());
     }
     Ok(record)

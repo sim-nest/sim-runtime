@@ -337,7 +337,7 @@ impl WorldEntrypoint {
             Some("release-why") if argv.len() == 4 => release::why(&argv[2], &argv[3])
                 .map(Outcome::Value)
                 .map_err(eval_error),
-            Some("deliver") if argv.len() == 3 => deliver::catalog(&argv[2])
+            Some("deliver") if matches!(argv.len(), 3 | 4) => deliver::command(&argv[2..])
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("deliver") if argv.len() == 5 => deliver::one(&argv[2], &argv[3], &argv[4])
@@ -369,7 +369,7 @@ impl WorldEntrypoint {
             Some("schedule") if argv.len() == 3 => schedule::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
-            Some("converge") if argv.len() == 3 => converge::run(&argv[2])
+            Some("converge") if matches!(argv.len(), 3 | 4) => converge::command(&argv[2..])
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("fixed") if argv.len() == 3 => {
@@ -381,7 +381,7 @@ impl WorldEntrypoint {
             Some("land") if matches!(argv.len(), 3 | 4) => land::run_args(&argv[2..])
                 .map(Outcome::Value)
                 .map_err(eval_error),
-            Some("recover") if argv.len() == 3 => recover::run(&argv[2])
+            Some("recover") if matches!(argv.len(), 3 | 4) => recover::command(&argv[2..])
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("manifest") if argv.len() == 3 => manifest::run(&argv[2])

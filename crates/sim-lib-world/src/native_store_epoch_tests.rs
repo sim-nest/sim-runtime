@@ -73,7 +73,7 @@ fn cold_marker_sync_failure_publishes_no_commit() {
             super::print_record(&crate::converge::run("native").expect("native"));
             return;
         }
-        Some("post") | Some("recover") => {
+        Some("post") | Some("recover") | Some("preserve") => {
             super::print_record(&crate::converge::run("preserve").expect("preserve"));
             return;
         }
@@ -116,9 +116,7 @@ fn cold_marker_sync_failure_publishes_no_commit() {
     let recovered = super::fact(&super::spawn(&post_dir, "recover", name));
     assert_eq!(super::value(&recovered, "tag"), "world/converge-v1");
     assert_ne!(super::value(&recovered, "invokes"), "0");
-    let later = super::fact(&super::spawn(&post_dir, "native", name));
-    assert_eq!(super::value(&later, "invokes"), "0");
-    assert_eq!(super::value(&later, "effects"), "0");
+    super::assert_matching_retained(&post_dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(failed_dir);
     let _ = fs::remove_dir_all(post_dir);
 }
@@ -171,9 +169,14 @@ fn cold_relative_directories_retain_across_processes() {
         fs::read(dot.join("converge-preserve")).expect("dot marker"),
         b"committed\n"
     );
+    let again = super::fact(&super::spawn_rel(&dot, ".", "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&again, "case"), "preserve");
+    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn_rel(&dot, ".", "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
-    assert_eq!(super::value(&native, "effects"), "0");
+    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
     let parent = super::scratch("relative");
     let created = super::fact(&super::spawn_rel(&parent, "state", "preserve", name));
     assert_eq!(super::value(&created, "tag"), "world/converge-v1");
@@ -186,9 +189,14 @@ fn cold_relative_directories_retain_across_processes() {
         fs::read(state.join("converge-preserve")).expect("marker"),
         b"committed\n"
     );
-    let later = super::fact(&super::spawn_rel(&parent, "state", "native", name));
+    let later = super::fact(&super::spawn_rel(&parent, "state", "preserve", name));
+    assert_eq!(super::value(&later, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&later, "case"), "preserve");
     assert_eq!(super::value(&later, "invokes"), "0");
     assert_eq!(super::value(&later, "effects"), "0");
+    let native = super::fact(&super::spawn_rel(&parent, "state", "native", name));
+    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
     let names = fs::read_dir(&parent).expect("parent").flatten().count();
     assert_eq!(names, 1);
     let _ = fs::remove_dir_all(dot);
@@ -473,6 +481,7 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
         &[
             ("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1"),
             ("SIM_WORLD_NATIVE_FAIL_RESTORE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HIDE", "1"),
         ],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
@@ -498,19 +507,14 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
             .windows(b"converge-honest".len())
             .any(|window| window == b"converge-honest")
     );
-    let replayed = super::fact(&super::spawn_env(
-        &dir,
-        "replay",
-        name,
-        &[
-            ("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1"),
-            ("SIM_WORLD_NATIVE_FAIL_RESTORE", "1"),
-            ("SIM_WORLD_NATIVE_FAIL_HIDE", "1"),
-        ],
-    ));
+    let replayed = super::fact(&super::spawn(&dir, "replay", name));
     assert_eq!(super::value(&replayed, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&replayed, "case"), "preserve");
+    assert_eq!(super::value(&replayed, "invokes"), "0");
+    assert_eq!(super::value(&replayed, "effects"), "0");
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
     let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
     let mut mutated = saved;
     assert_eq!(&mutated[..4], b"pub ");
@@ -524,6 +528,10 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     assert!(dir.join("head").is_file());
     let stale = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&stale, "reason"), "native-uncommitted");
+    assert_eq!(fs::read(&ledger).expect("kept"), mutated);
+    let kept = super::fact(&super::spawn(&dir, "replay", name));
+    assert_eq!(super::value(&kept, "case"), "preserve");
+    assert_eq!(super::value(&kept, "invokes"), "0");
     assert_eq!(fs::read(&ledger).expect("kept"), mutated);
     let _ = fs::remove_dir_all(dir);
 }

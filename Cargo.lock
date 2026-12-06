@@ -1456,6 +1456,7 @@ dependencies = [
  "sim-roadmap-exec-core",
  "sim-run-core",
  "sim-source-deck",
+ "sim-table-fs",
  "sim-work-core",
 ]
 
@@ -1603,13 +1604,14 @@ dependencies = [
 
 [[package]]
 name = "sim-table-fs"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "348bc30e9bc3c7088572f145b3d3560775147dd60846da5c6b91bd22422afe8f"
+checksum = "8ae79d446d4034610697e2ebfd156b59d72b3aee3d3048abeaad0ee1b7e416af"
 dependencies = [
  "globset",
  "regex",
  "rustix",
+ "sha2",
  "sim-citizen",
  "sim-citizen-derive",
  "sim-codec",

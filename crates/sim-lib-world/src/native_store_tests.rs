@@ -54,7 +54,7 @@ fn an_empty_home_does_not_report_retention() {
 }
 
 #[test]
-fn cold_converge_native_is_zero_work_in_a_later_process() {
+fn cold_matching_converge_commit_is_zero_work() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("preserve") => {
             print_record(&crate::converge::run("preserve").expect("preserve"));
@@ -68,8 +68,7 @@ fn cold_converge_native_is_zero_work_in_a_later_process() {
         None => {}
     }
     let dir = scratch("converge");
-    let name =
-        "converge::native_store::tests::cold_converge_native_is_zero_work_in_a_later_process";
+    let name = "converge::native_store::tests::cold_matching_converge_commit_is_zero_work";
     let preserved = spawn(&dir, "preserve", name);
     let preserve_line = fact(&preserved);
     assert_eq!(value(&preserve_line, "tag"), "world/converge-v1");
@@ -78,16 +77,12 @@ fn cold_converge_native_is_zero_work_in_a_later_process() {
         fs::read(dir.join("converge-preserve")).expect("marker"),
         b"committed\n"
     );
-    let native_line = fact(&spawn(&dir, "native", name));
-    assert_eq!(value(&native_line, "tag"), "world/converge-v1");
-    assert_eq!(value(&native_line, "case"), "native");
-    assert_eq!(value(&native_line, "invokes"), "0");
-    assert_eq!(value(&native_line, "effects"), "0");
+    assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
-fn cold_recover_native_is_zero_work_in_a_later_process() {
+fn cold_matching_recover_commit_is_zero_work() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("admit") => {
             print_record(&crate::recover::run("admit").expect("admit"));
@@ -101,15 +96,11 @@ fn cold_recover_native_is_zero_work_in_a_later_process() {
         None => {}
     }
     let dir = scratch("recover");
-    let name = "converge::native_store::tests::cold_recover_native_is_zero_work_in_a_later_process";
+    let name = "converge::native_store::tests::cold_matching_recover_commit_is_zero_work";
     let admit_line = fact(&spawn(&dir, "admit", name));
     assert_eq!(value(&admit_line, "tag"), "world/recover-v1");
     assert_ne!(value(&admit_line, "invokes"), "0");
-    let native_line = fact(&spawn(&dir, "native", name));
-    assert_eq!(value(&native_line, "tag"), "world/recover-v1");
-    assert_eq!(value(&native_line, "case"), "native");
-    assert_eq!(value(&native_line, "invokes"), "0");
-    assert_eq!(value(&native_line, "effects"), "0");
+    assert_matching_retained(&dir, "admit", "recover", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -565,6 +556,17 @@ fn spawn_env(dir: &Path, role: &str, test: &str, extra: &[(&str, &str)]) -> Stri
         "later process failed\n{stdout}\n{stderr}"
     );
     stdout
+}
+
+fn assert_matching_retained(dir: &Path, case: &str, family: &str, test: &str) {
+    let again = fact(&spawn(dir, case, test));
+    assert_eq!(value(&again, "tag"), format!("world/{family}-v1"));
+    assert_eq!(value(&again, "case"), case);
+    assert_eq!(value(&again, "invokes"), "0");
+    assert_eq!(value(&again, "effects"), "0");
+    let native = fact(&spawn(dir, "native", test));
+    assert_eq!(value(&native, "tag"), format!("world/{family}-gap-v1"));
+    assert_eq!(value(&native, "reason"), "native-uncommitted");
 }
 
 fn fact(stdout: &str) -> String {

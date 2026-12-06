@@ -78,8 +78,7 @@ fn interrupted_publication_does_not_commit_another_law() {
             & 0o777,
         0o600
     );
-    let umask_later = super::fact(&super::spawn(&umask_dir, "native", name));
-    assert_eq!(super::value(&umask_later, "invokes"), "0");
+    super::assert_matching_retained(&umask_dir, "preserve", "converge", name);
 
     let interrupted = super::scratch("interrupted-deliver");
     let stopped = std::process::Command::new(std::env::current_exe().expect("test executable"))

@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One journal commit for one World operation.
+//!
+//! The operation is the law plus the selected change when the caller
+//! supplies one. Two changes of one law do not share a head. A fresh
+//! process reports an operation only when the journal head names it. A
+//! failed publish leaves the earlier head in place. A later attempt reads
+//! that head before it publishes again.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sim_kernel::Symbol;
+use sim_lib_journal::{
+    BackendCapabilities, HostDirJournalBackend, Journal, JournalEntry, JournalObject,
+};
+use sim_table_fs::UbuntuHostDirPort;
+
+const BOUND: usize = 64;
+
+enum Bind {
+    Memory,
+    Directory(PathBuf),
+    Unavailable,
+}
+
+/// Reports whether this operation's journal head is already committed.
+pub(crate) fn owns(kind: &str, case: &str, change: Option<&str>) -> bool {
+    let Bind::Directory(root) = bind() else {
+        return false;
+    };
+    owns_in(&root, kind, case, change)
+}
+
+/// Publishes this operation, or keeps the head when it is already committed.
+///
+/// A missing native directory in a test is process memory and publishes
+/// nothing. A production process with no home directory does not report a
+/// commit. When publication returns an error, the original head is read
+/// before the failure is accepted. A change id selects a different commit
+/// from the same law with another change, and from the law with no change.
+pub(crate) fn publish(kind: &str, case: &str, change: Option<&str>) -> bool {
+    if !operation_name(kind, case, change) {
+        return false;
+    }
+    match bind() {
+        Bind::Memory => true,
+        Bind::Unavailable => false,
+        Bind::Directory(root) => publish_in(&root, kind, case, change),
+    }
+}
+
+fn owns_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
+    if !operation_name(kind, case, change) {
+        return false;
+    }
+    let dir = operation_dir(root, kind, case, change);
+    dir.is_dir() && open(&dir).is_some_and(|journal| one_match(&journal, kind, case, change))
+}
+
+fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
+    let dir = operation_dir(root, kind, case, change);
+    if owns_in(root, kind, case, change) {
+        return true;
+    }
+    let Some(journal) = open(&dir) else {
+        return false;
+    };
+    let Ok(head) = journal.head() else {
+        return false;
+    };
+    if head.is_some() {
+        return one_match(&journal, kind, case, change);
+    }
+    let Ok(lease) = journal.acquire_lease() else {
+        return false;
+    };
+    let object = JournalObject::from_bytes(identity(kind, case, change));
+    let entry = JournalEntry::new(
+        0,
+        None,
+        Symbol::qualified("world", "caller"),
+        vec![object.id.clone()],
+    );
+    let published = journal.publish(&lease, None, vec![object], vec![entry]);
+    if published.is_ok() {
+        return true;
+    }
+    open(&dir).is_some_and(|reopened| one_match(&reopened, kind, case, change))
+}
+
+fn one_match(
+    journal: &Journal<HostDirJournalBackend>,
+    kind: &str,
+    case: &str,
+    change: Option<&str>,
+) -> bool {
+    let Ok(snapshot) = journal.verified_snapshot() else {
+        return false;
+    };
+    let entries = snapshot.entries();
+    if entries.len() != 1 {
+        return false;
+    }
+    let entry = &entries[0];
+    if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
+        return false;
+    }
+    let expected = JournalObject::from_bytes(identity(kind, case, change));
+    snapshot.datum(&entry.payloads[0]) == Some(expected.datum())
+}
+
+fn identity(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
+    match change {
+        Some(id) => format!("{kind}/{case}/{id}").into_bytes(),
+        None => format!("{kind}/{case}").into_bytes(),
+    }
+}
+
+#[cfg(test)]
+fn entry_count(root: &Path, kind: &str, case: &str, change: Option<&str>) -> usize {
+    let dir = operation_dir(root, kind, case, change);
+    open(&dir)
+        .and_then(|journal| journal.verified_snapshot().ok())
+        .map(|snapshot| snapshot.entries().len())
+        .unwrap_or(0)
+}
+
+fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
+    let port = UbuntuHostDirPort::open(dir.to_path_buf()).ok()?;
+    let backend = HostDirJournalBackend::open(
+        Arc::new(port),
+        BackendCapabilities {
+            linearizable_cas: true,
+            durable_publish: true,
+        },
+        BOUND,
+    )
+    .ok()?;
+    Some(Journal::new(backend))
+}
+
+fn operation_dir(root: &Path, kind: &str, case: &str, change: Option<&str>) -> PathBuf {
+    let mut path = root.join("caller").join(kind).join(case);
+    if let Some(id) = change {
+        path.push(id);
+    }
+    path
+}
+
+fn operation_name(kind: &str, case: &str, change: Option<&str>) -> bool {
+    named(kind, case) && change.is_none_or(change_id)
+}
+
+/// Reports whether `value` can name one selected change.
+pub(crate) fn change_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn bind() -> Bind {
+    if let Some(value) = std::env::var_os("SIM_WORLD_NATIVE_DIR").filter(|value| !value.is_empty())
+    {
+        return Bind::Directory(PathBuf::from(value));
+    }
+    if cfg!(test) {
+        return Bind::Memory;
+    }
+    match std::env::var_os("HOME") {
+        Some(value) if !value.is_empty() => {
+            let mut path = PathBuf::from(value);
+            path.extend([".local", "state", "sim", "world-native"]);
+            Bind::Directory(path)
+        }
+        _ => Bind::Unavailable,
+    }
+}
+
+fn named(kind: &str, case: &str) -> bool {
+    [kind, case].into_iter().all(|value| {
+        let mut bytes = value.bytes();
+        matches!(bytes.next(), Some(b'a'..=b'z'))
+            && value.len() <= 32
+            && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+
+    use sim_kernel::{Datum, Symbol};
+    use sim_lib_journal::{JournalEntry, JournalError, JournalObject};
+
+    use super::{
+        change_id, entry_count, named, one_match, open, operation_dir, owns_in, publish_in,
+    };
+
+    #[test]
+    fn a_retry_reads_the_original_and_a_rival_does_not_replace_it() {
+        let root = scratch("retry");
+        assert!(publish_in(&root, "converge", "preserve", None));
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        assert!(publish_in(&root, "converge", "preserve", None));
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        assert!(owns_in(&root, "converge", "preserve", None));
+        assert!(!owns_in(&root, "converge", "honest", None));
+
+        let dir = operation_dir(&root, "converge", "preserve", None);
+        let journal = open(&dir).expect("journal");
+        let lease = journal.acquire_lease().expect("lease");
+        let object = JournalObject::from_bytes(b"converge/honest");
+        let entry = JournalEntry::new(
+            0,
+            None,
+            Symbol::qualified("world", "caller"),
+            vec![object.id.clone()],
+        );
+        let refused = journal.publish(&lease, None, vec![object], vec![entry]);
+        assert!(matches!(refused, Err(JournalError::ConflictingDelivery)));
+        let reopened = open(&dir).expect("reopen");
+        assert!(one_match(&reopened, "converge", "preserve", None));
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        assert!(publish_in(&root, "converge", "honest", None));
+        assert!(owns_in(&root, "converge", "honest", None));
+        assert!(owns_in(&root, "converge", "preserve", None));
+        assert!(named("converge", "preserve"));
+        assert!(!named("converge", "../preserve"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_fresh_process_accepts_only_the_matching_commit() {
+        match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+            Some("preserve" | "honest" | "parallel") => {
+                let case = std::env::var("SIM_WORLD_NATIVE_CHILD").expect("child");
+                show(&crate::converge::run(&case).expect("case"));
+                return;
+            }
+            Some("native") => {
+                show(&crate::converge::run("native").expect("native"));
+                return;
+            }
+            Some(other) => panic!("unexpected child {other}"),
+            None => {}
+        }
+        let root = scratch("fresh");
+        let name =
+            "converge::caller_journal::tests::a_fresh_process_accepts_only_the_matching_commit";
+        let first = fact(&spawn(&root, "preserve", name));
+        assert_eq!(value(&first, "tag"), "world/converge-v1");
+        assert_eq!(value(&first, "case"), "preserve");
+        assert_ne!(value(&first, "invokes"), "0");
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        let matched = fact(&spawn(&root, "preserve", name));
+        assert_eq!(value(&matched, "tag"), "world/converge-v1");
+        assert_eq!(value(&matched, "case"), "preserve");
+        assert_eq!(value(&matched, "invokes"), "0");
+        assert_eq!(value(&matched, "effects"), "0");
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        let other = fact(&spawn(&root, "honest", name));
+        assert_eq!(value(&other, "tag"), "world/converge-v1");
+        assert_eq!(value(&other, "case"), "honest");
+        assert_ne!(value(&other, "invokes"), "0");
+        let native = fact(&spawn(&root, "native", name));
+        assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
+        assert_eq!(value(&native, "reason"), "native-uncommitted");
+        let failed = fact(&spawn_env(
+            &root,
+            "parallel",
+            name,
+            &[("SIM_WORLD_NATIVE_FAIL_SYNC", "1")],
+        ));
+        assert_eq!(value(&failed, "reason"), "native-unretained");
+        let kept = fact(&spawn(&root, "preserve", name));
+        assert_eq!(value(&kept, "case"), "preserve");
+        assert_eq!(value(&kept, "invokes"), "0");
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        assert!(!operation_dir(&root, "converge", "parallel", None).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    const CHANGE_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const CHANGE_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn a_different_change_is_a_different_commit() {
+        if let Ok(case) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+            let change = std::env::var("SIM_WORLD_NATIVE_CHANGE").ok();
+            let mut args = vec![case];
+            if let Some(id) = change {
+                args.push(id);
+            }
+            show(&crate::converge::command(&args).expect("converge"));
+            return;
+        }
+        assert!(change_id(CHANGE_A));
+        assert!(!change_id("not-a-change"));
+        assert!(!named("converge", CHANGE_A));
+        let root = scratch("change");
+        let name = "converge::caller_journal::tests::a_different_change_is_a_different_commit";
+        let first = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
+        assert_eq!(value(&first, "tag"), "world/converge-v1");
+        assert_ne!(value(&first, "invokes"), "0");
+        assert_eq!(
+            entry_count(&root, "converge", "preserve", Some(CHANGE_A)),
+            1
+        );
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 0);
+        let matched = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
+        assert_eq!(value(&matched, "invokes"), "0");
+        assert_eq!(value(&matched, "effects"), "0");
+        assert_eq!(
+            entry_count(&root, "converge", "preserve", Some(CHANGE_A)),
+            1
+        );
+        let other = fact(&spawn_change(&root, "preserve", CHANGE_B, name));
+        assert_eq!(value(&other, "case"), "preserve");
+        assert_ne!(value(&other, "invokes"), "0");
+        assert_eq!(
+            entry_count(&root, "converge", "preserve", Some(CHANGE_B)),
+            1
+        );
+        assert_eq!(
+            entry_count(&root, "converge", "preserve", Some(CHANGE_A)),
+            1
+        );
+        let bare = fact(&spawn(&root, "preserve", name));
+        assert_ne!(value(&bare, "invokes"), "0");
+        assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
+        let honest = fact(&spawn_change(&root, "honest", CHANGE_A, name));
+        assert_eq!(value(&honest, "case"), "honest");
+        assert_ne!(value(&honest, "invokes"), "0");
+        let native = fact(&spawn_change(&root, "native", CHANGE_A, name));
+        assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
+        assert_eq!(value(&native, "reason"), "native-uncommitted");
+        assert!(!operation_dir(&root, "converge", "native", Some(CHANGE_A)).exists());
+        let again = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
+        assert_eq!(value(&again, "invokes"), "0");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_delivery_change_binds_the_writer_and_the_reader() {
+        if let Ok(realization) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+            let change = std::env::var("SIM_WORLD_NATIVE_CHANGE").expect("change");
+            show_deliver(&crate::deliver::command(&[realization, change]).expect("deliver"));
+            return;
+        }
+        let root = scratch("deliver-change");
+        let name =
+            "converge::caller_journal::tests::a_delivery_change_binds_the_writer_and_the_reader";
+        let native = fact(&spawn_change(&root, "native", CHANGE_A, name));
+        assert_eq!(value(&native, "tag"), "world/deliver-v1");
+        assert_eq!(value(&native, "noop"), "false");
+        assert_eq!(entry_count(&root, "deliver", "native", Some(CHANGE_A)), 1);
+        let other = fact(&spawn_change(&root, "native-fixed", CHANGE_B, name));
+        assert_eq!(value(&other, "tag"), "world/deliver-gap-v1");
+        assert_eq!(value(&other, "reason"), "native-uncommitted");
+        let fixed = fact(&spawn_change(&root, "native-fixed", CHANGE_A, name));
+        assert_eq!(value(&fixed, "tag"), "world/deliver-v1");
+        assert_eq!(value(&fixed, "noop"), "true");
+        assert_eq!(value(&fixed, "realization"), "native");
+        let model = fact(&spawn_change(&root, "model", CHANGE_A, name));
+        assert_eq!(value(&model, "noop"), "false");
+        assert_eq!(entry_count(&root, "deliver", "model", Some(CHANGE_A)), 1);
+        let model_again = fact(&spawn_change(&root, "model", CHANGE_A, name));
+        assert_eq!(value(&model_again, "noop"), "true");
+        assert_eq!(entry_count(&root, "deliver", "model", Some(CHANGE_A)), 1);
+        let model_other = fact(&spawn_change(&root, "model", CHANGE_B, name));
+        assert_eq!(value(&model_other, "noop"), "false");
+        assert_eq!(entry_count(&root, "deliver", "model", Some(CHANGE_B)), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn spawn_change(dir: &Path, role: &str, change: &str, test: &str) -> String {
+        spawn_env(dir, role, test, &[("SIM_WORLD_NATIVE_CHANGE", change)])
+    }
+
+    fn show_deliver(record: &Datum) {
+        println!(
+            "NATIVE_RESULT tag={} realization={} noop={} reason={}",
+            text(record, "tag"),
+            text(record, "realization"),
+            flag(record, "noop"),
+            text(record, "reason")
+        );
+    }
+
+    fn flag(record: &Datum, name: &str) -> String {
+        match field(record, name) {
+            Some(Datum::Bool(value)) => value.to_string(),
+            _ => "-".to_owned(),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sim-world-caller-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("scratch");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("mode");
+        dir
+    }
+
+    fn spawn(dir: &Path, role: &str, test: &str) -> String {
+        spawn_env(dir, role, test, &[])
+    }
+
+    fn spawn_env(dir: &Path, role: &str, test: &str, extra: &[(&str, &str)]) -> String {
+        let mut command = Command::new(std::env::current_exe().expect("test executable"));
+        command
+            .args(["--exact", test, "--nocapture", "--test-threads=1"])
+            .env("SIM_WORLD_NATIVE_CHILD", role)
+            .env("SIM_WORLD_NATIVE_DIR", dir)
+            .stdin(Stdio::null());
+        for (key, value) in extra {
+            command.env(key, value);
+        }
+        let output = command.output().expect("later process");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "later process failed\n{stdout}\n{stderr}"
+        );
+        stdout
+    }
+
+    fn fact(stdout: &str) -> String {
+        let (_, rest) = stdout
+            .split_once("NATIVE_RESULT ")
+            .unwrap_or_else(|| panic!("missing native result\n{stdout}"));
+        rest.lines().next().unwrap_or(rest).to_owned()
+    }
+
+    fn value<'a>(line: &'a str, key: &str) -> &'a str {
+        line.split_whitespace()
+            .find_map(|field| field.strip_prefix(&format!("{key}=")))
+            .unwrap_or_else(|| panic!("missing {key} in {line}"))
+    }
+
+    fn show(record: &Datum) {
+        println!(
+            "NATIVE_RESULT tag={} case={} invokes={} effects={} reason={}",
+            text(record, "tag"),
+            text(record, "case"),
+            number(record, "invokes"),
+            number(record, "effects"),
+            text(record, "reason")
+        );
+    }
+
+    fn text(record: &Datum, name: &str) -> String {
+        if name == "tag" {
+            return match record {
+                Datum::Node { tag, .. } => tag.as_qualified_str(),
+                _ => "-".to_owned(),
+            };
+        }
+        match field(record, name) {
+            Some(Datum::String(value)) => value.clone(),
+            _ => "-".to_owned(),
+        }
+    }
+
+    fn number(record: &Datum, name: &str) -> String {
+        match field(record, name) {
+            Some(Datum::Number(value)) => value.canonical.clone(),
+            _ => "-".to_owned(),
+        }
+    }
+
+    fn field<'a>(record: &'a Datum, name: &str) -> Option<&'a Datum> {
+        let Datum::Node { fields, .. } = record else {
+            return None;
+        };
+        fields
+            .iter()
+            .find(|(symbol, _)| symbol.as_qualified_str() == name)
+            .map(|(_, value)| value)
+    }
+}

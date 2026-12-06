@@ -39,8 +39,7 @@ fn a_lock_read_error_does_not_unlink_a_ready_lock() {
     assert_eq!(fs::read(dir.join(".lock")).expect("lock"), lock);
     assert_eq!(fs::metadata(dir.join(".lock")).expect("lock").ino(), inode);
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -77,16 +76,16 @@ fn a_replaced_lock_after_flock_is_kept() {
         &fs::read(dir.join("ledger")).expect("ledger"),
         &expected[..64]
     ));
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn a_missing_primary_head_is_not_writer_success() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("preserve") => {
-            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+        Some("preserve") | Some("honest") => {
+            let case = std::env::var("SIM_WORLD_NATIVE_CHILD").expect("child");
+            super::print_record(&crate::converge::run(&case).expect("case"));
             return;
         }
         Some("native") => {
@@ -106,12 +105,19 @@ fn a_missing_primary_head_is_not_writer_success() {
     copy_private(&dir, "seal", "seal.bak");
     let saved = fs::read(dir.join("ledger.bak")).expect("copy");
     fs::remove_file(dir.join("head")).expect("head");
+    let retained = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&retained, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&retained, "case"), "preserve");
+    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert!(!dir.join("head").exists());
+    fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let retried = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&retried, "reason"), "native-unretained");
     assert!(!dir.join("head").exists());
     assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -146,8 +152,7 @@ fn a_generation_read_failure_keeps_the_sealed_law() {
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
     assert!(contains(&ledger, b"converge-preserve"));
     assert!(!contains(&ledger, b"converge-honest"));
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -191,16 +196,16 @@ fn a_failed_head_sync_keeps_the_entry_publication_id() {
     assert_eq!(fs::read(dir.join("ledger")).expect("entry"), interrupted);
     assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
     assert!(!contains(&interrupted, b"converge-honest"));
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn a_receipt_sync_failure_is_not_writer_success() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("preserve") => {
-            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+        Some("preserve") | Some("honest") => {
+            let case = std::env::var("SIM_WORLD_NATIVE_CHILD").expect("child");
+            super::print_record(&crate::converge::run(&case).expect("case"));
             return;
         }
         Some("native") => {
@@ -218,14 +223,13 @@ fn a_receipt_sync_failure_is_not_writer_success() {
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let retried = super::fact(&super::spawn_env(
         &dir,
-        "preserve",
+        "honest",
         name,
         &[("SIM_WORLD_NATIVE_FAIL_RECEIPT_SYNC", "1")],
     ));
     assert_eq!(super::value(&retried, "reason"), "native-unretained");
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -261,8 +265,7 @@ fn cleanup_after_the_lock_detaches_leaves_the_head() {
     assert!(dir.join("head").exists());
     assert_eq!(fs::read(dir.join("seal")).expect("seal"), seal);
     assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
     let _ = fs::remove_dir_all(dir);
 }
@@ -298,8 +301,7 @@ fn a_published_ledger_read_error_keeps_the_primary_bytes() {
     assert!(contains(&ledger, b"converge-honest"));
     assert_ne!(ledger, saved);
     assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
-    let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "invokes"), "0");
+    super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
 

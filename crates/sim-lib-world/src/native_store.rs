@@ -71,23 +71,6 @@ fn note_at(place: Place, kind: &str, case: &str) -> bool {
     }
 }
 
-/// Reports whether a different published law of this kind is committed.
-pub(crate) fn other_committed(kind: &str, case: &str) -> bool {
-    if !token(kind) || !token(case) {
-        return false;
-    }
-    let Place::Dir(dir) = place() else {
-        return false;
-    };
-    let Some(dir) = open_state(&dir, false) else {
-        return false;
-    };
-    let Some(lock) = lock_file(&dir, false) else {
-        return false;
-    };
-    observe(&dir, &lock, kind, case)
-}
-
 /// Reports whether this exact published law is committed on disk.
 pub(crate) fn has_committed(kind: &str, case: &str) -> bool {
     if !law(kind, case) {
@@ -147,13 +130,6 @@ fn laws(kind: &str) -> &'static [&'static str] {
     }
 }
 
-fn token(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && value.len() <= 32
-        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
 fn retain(dir: &Path, kind: &str, case: &str) -> bool {
     let Some(dir) = open_state(dir, true) else {
         return false;
@@ -169,24 +145,6 @@ fn retain(dir: &Path, kind: &str, case: &str) -> bool {
         MarkerKind::Foreign => false,
         seen => commit::commit_case(&dir, &lock, kind, case, seen),
     }
-}
-
-fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    let Some((entries, generation)) = committed_laws(dir, lock) else {
-        return false;
-    };
-    let found = laws(kind).iter().any(|found| {
-        *found != case
-            && entries
-                .iter()
-                .any(|entry| entry == &format!("{kind}-{found}"))
-            && classify(dir, &format!("{kind}-{found}")) == MarkerKind::Committed
-    });
-    #[cfg(test)]
-    detach_after_laws(dir);
-    #[cfg(test)]
-    hooks::rewrite_generation(lock);
-    found && lock_bound(dir, lock) && same_generation(lock, &generation)
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
