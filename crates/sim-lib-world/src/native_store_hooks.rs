@@ -176,6 +176,39 @@ pub(super) fn consume_second_view_sync() -> bool {
     SECOND_VIEW_SYNC.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+static SECOND_MARKER_READ: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_second_marker_read() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_MARKER_READ").is_some() {
+        SECOND_MARKER_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_second_marker_read() -> bool {
+    SECOND_MARKER_READ.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+static ALREADY_VIEW_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_already_view_sync() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_ALREADY_VIEW_SYNC").is_some() {
+        ALREADY_VIEW_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_already_view_sync() -> bool {
+    ALREADY_VIEW_SYNC.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn consume_marker_read_fail() -> bool {
+    consume_final_marker_fail() || consume_marker_classify_fail() || consume_second_marker_read()
+}
+
+pub(super) fn consume_directory_view_sync() -> bool {
+    consume_second_view_sync() || consume_already_view_sync() || consume_drop_head_sync()
+}
+
 static MARKER_CLASSIFY_FAILS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -388,6 +421,40 @@ pub(super) fn drop_seal_before_release(dir: &File) {
 
 pub(super) fn fail_head_unlink() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_HEAD_UNLINK").is_some()
+}
+
+pub(super) fn fail_head_directory_sync() -> bool {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static CALLS: AtomicU8 = AtomicU8::new(0);
+        let call = CALLS.fetch_add(1, Ordering::Relaxed);
+        if call == 0 {
+            std::env::var_os("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC").is_some()
+        } else {
+            std::env::var_os("SIM_WORLD_NATIVE_FAIL_HEAD_WITHDRAW_SYNC").is_some()
+        }
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+pub(super) fn fail_seal_unlink() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK").is_some()
+}
+
+static DROP_HEAD_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_drop_head_sync() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_DROP_HEAD_SYNC").is_some() {
+        DROP_HEAD_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_drop_head_sync() -> bool {
+    DROP_HEAD_SYNC.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) fn marker_lock_unreadable() -> bool {

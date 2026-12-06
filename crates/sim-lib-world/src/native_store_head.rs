@@ -29,7 +29,7 @@ pub(super) enum HeadPut {
     Unconfirmed,
     Rejected,
     Changed,
-    /// Receipt names were removed, but the directory sync failed.
+    /// A removal is partial or not durable. The prior ledger stays.
     Unsynced,
 }
 
@@ -47,7 +47,7 @@ pub(super) fn encode(
     id: &str,
     laws: &[String],
 ) -> Option<Vec<u8>> {
-    if !lower_hex(id) || !lower_hex(generation_id) {
+    if !super::stage::lower_hex(id) || !super::stage::lower_hex(generation_id) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -70,7 +70,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
     let id = lines.next()?.strip_prefix("pub ")?;
-    if !lower_hex(id) {
+    if !super::stage::lower_hex(id) {
         return None;
     }
     let mut lock = lines.next()?.split(' ');
@@ -80,7 +80,7 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
     let dev = lock.next()?.parse::<u64>().ok()?;
     let ino = lock.next()?.parse::<u64>().ok()?;
     let generation_id = lock.next()?;
-    if !lower_hex(generation_id) || lock.next().is_some() {
+    if !super::stage::lower_hex(generation_id) || lock.next().is_some() {
         return None;
     }
     let mut laws = Vec::new();
@@ -167,7 +167,7 @@ pub(super) fn read_generation(lock: &File) -> GenerationRead {
     let Some(id) = text.strip_suffix('\n') else {
         return GenerationRead::Invalid;
     };
-    if lower_hex(id) {
+    if super::stage::lower_hex(id) {
         #[cfg(test)]
         if super::hooks::repeated_generation_fails(id) {
             return GenerationRead::Unreadable;
@@ -356,11 +356,17 @@ pub(super) fn publish_head(
         super::LockHold::Unreadable => return released_head(dir, &file),
     }
     if !synced {
-        if super::unlink_if_same(dir, HEAD, &file) && super::name_absent(dir, HEAD) {
-            let _ = head_directory_synced(dir);
+        #[cfg(test)]
+        if super::hooks::fail_head_unlink() {
+            return HeadPut::Unsynced;
+        }
+        if super::unlink_if_same(dir, HEAD, &file)
+            && super::name_absent(dir, HEAD)
+            && head_directory_synced(dir)
+        {
             return HeadPut::Absent;
         }
-        return HeadPut::Unconfirmed;
+        return HeadPut::Unsynced;
     }
     let installed = parse(ledger).map(|parsed| parsed.generation);
     publish_seal(dir, lock, &file, &text, kind, case, installed.as_deref())
@@ -518,13 +524,13 @@ fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
         return HeadPut::Unsynced;
     }
     let removed = super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
-    if !removed {
-        return HeadPut::Unsynced;
+    #[cfg(test)]
+    super::hooks::arm_drop_head_sync();
+    if removed && super::lock_bound(dir, lock) && super::sync_directory(dir) {
+        HeadPut::Absent
+    } else {
+        HeadPut::Unsynced
     }
-    if super::lock_bound(dir, lock) {
-        let _ = super::sync_directory(dir);
-    }
-    HeadPut::Unconfirmed
 }
 
 fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
@@ -544,9 +550,9 @@ enum Clear {
     Stopped,
 }
 
-fn put_cleared(dir: &File, lock: &File, head: &File, seal: &File, when_synced: HeadPut) -> HeadPut {
+fn put_cleared(dir: &File, lock: &File, head: &File, seal: &File, _: HeadPut) -> HeadPut {
     match clear_live_receipts(dir, lock, head, seal) {
-        Clear::Synced => when_synced,
+        Clear::Synced => HeadPut::Absent,
         Clear::Unsynced => HeadPut::Unsynced,
         Clear::Stopped => HeadPut::Unconfirmed,
     }
@@ -568,6 +574,10 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     #[cfg(test)]
     super::hooks::drop_seal_before_clear(dir);
     let seal_kept = !super::name_absent(dir, SEAL);
+    #[cfg(test)]
+    if seal_kept && super::hooks::fail_seal_unlink() {
+        return Clear::Stopped;
+    }
     if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
         return Clear::Stopped;
     }
@@ -626,7 +636,7 @@ fn seal_directory_synced(dir: &File) -> bool {
 
 fn head_directory_synced(dir: &File) -> bool {
     #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC").is_some() {
+    if super::hooks::fail_head_directory_sync() {
         return false;
     }
     super::sync_directory(dir)
@@ -648,13 +658,6 @@ fn detach_before_head_rename(dir: &File) {
 
 fn digest(bytes: &[u8]) -> String {
     super::hex_bytes(Sha256::digest(bytes).as_slice())
-}
-
-fn lower_hex(id: &str) -> bool {
-    id.len() == PUB_LEN
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn sync_reread(file: &File) -> bool {
@@ -691,5 +694,5 @@ fn read_named(dir: &File, name: &str) -> Option<String> {
     owned.read_exact(&mut bytes).ok()?;
     let text = std::str::from_utf8(&bytes).ok()?;
     let id = text.strip_prefix("sha256 ")?.strip_suffix('\n')?;
-    lower_hex(id).then(|| id.to_owned())
+    super::stage::lower_hex(id).then(|| id.to_owned())
 }

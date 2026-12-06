@@ -510,7 +510,7 @@ fn sync_marker_read(file: &File) -> bool {
         return false;
     }
     #[cfg(test)]
-    if hooks::consume_final_marker_fail() || hooks::consume_marker_classify_fail() {
+    if hooks::consume_marker_read_fail() {
         return false;
     }
     true
@@ -522,7 +522,7 @@ fn sync_directory(file: &File) -> bool {
         return false;
     }
     #[cfg(test)]
-    if hooks::consume_second_view_sync() {
+    if hooks::consume_directory_view_sync() {
         return false;
     }
     sync_file(file)

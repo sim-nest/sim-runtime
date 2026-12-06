@@ -682,6 +682,13 @@ pub(super) fn stat_hold(dir: &File, lock: &File, env: &str) -> super::LockHold {
     super::lock_hold(dir, lock)
 }
 
+pub(super) fn lower_hex(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn moved_or_unreadable(lock: &File, installed: Option<&str>) -> HeldView {
     let Some(expected) = installed else {
         return HeldView::Unreadable;

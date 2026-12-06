@@ -68,6 +68,8 @@ pub(super) fn commit_case(
     // directory sync must not leave that marker for a later reader.
     #[cfg(test)]
     super::hooks::arm_second_view_sync();
+    #[cfg(test)]
+    super::hooks::arm_second_marker_read();
     match writer_view(dir, lock, kind, case) {
         WriterView::Held => return true,
         WriterView::Unreadable => {
@@ -99,7 +101,15 @@ pub(super) fn commit_case(
             }
             false
         }
-        LinePublish::Already => matches!(writer_view(dir, lock, kind, case), WriterView::Held),
+        LinePublish::Already => {
+            #[cfg(test)]
+            super::hooks::arm_already_view_sync();
+            let held = matches!(writer_view(dir, lock, kind, case), WriterView::Held);
+            if published_marker && !held {
+                hide_new_marker(dir, lock, &name);
+            }
+            held
+        }
         LinePublish::Standing => true,
     }
 }
@@ -400,13 +410,14 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     }
     match super::head::publish_head(dir, lock, &bytes, kind, case) {
         super::head::HeadPut::Durable => LinePublish::Standing,
-        // A read generation change leaves the receipts this call published.
-        // A failed withdrawal sync keeps the ledger until that removal is durable.
-        super::head::HeadPut::Changed | super::head::HeadPut::Unsynced => LinePublish::Failed,
-        _ => {
+        super::head::HeadPut::Absent => {
             restore_prior(dir, lock, &prior.bytes);
             LinePublish::Failed
         }
+        super::head::HeadPut::Unconfirmed
+        | super::head::HeadPut::Rejected
+        | super::head::HeadPut::Changed
+        | super::head::HeadPut::Unsynced => LinePublish::Failed,
     }
 }
 
