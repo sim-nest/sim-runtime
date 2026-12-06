@@ -375,6 +375,92 @@ fn one_succession_record_does_not_bind_the_release() {
 }
 
 #[test]
+fn a_repeated_succession_count_does_not_seal() {
+    for row in [0, 1] {
+        for name in ["converge-second", "deliver-second", "holds"] {
+            let mut inputs = native_inputs(&succession_log(true));
+            contradict(&mut inputs.2.fresh, row, name);
+            let found =
+                match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+                    Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+                    Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect(),
+                };
+            assert!(
+                found.iter().any(|item| item == "second-pass-work"),
+                "row {row} {name} -> {found:?}"
+            );
+            assert!(found.iter().all(|item| !item.starts_with("ok ")));
+        }
+    }
+}
+
+fn contradict(bundle: &mut sim_kernel::Datum, row: usize, name: &str) {
+    let sim_kernel::Datum::Node { fields, .. } = bundle else {
+        panic!("bundle");
+    };
+    let Some((_, sim_kernel::Datum::Vector(rows))) = fields
+        .iter_mut()
+        .find(|(symbol, _)| symbol.as_qualified_str() == "succession")
+    else {
+        panic!("succession");
+    };
+    let sim_kernel::Datum::Node {
+        fields: row_fields, ..
+    } = &mut rows[row]
+    else {
+        panic!("row");
+    };
+    let donor = crate::deliver::parse_datum(&format!("#(world/marker ({name} 1))")).expect("donor");
+    let sim_kernel::Datum::Node {
+        fields: donor_fields,
+        ..
+    } = donor
+    else {
+        panic!("donor");
+    };
+    row_fields.push(donor_fields.into_iter().next().expect("field"));
+}
+
+fn assert_not_native(log: &str) {
+    let found = match native_bundle_from_log(log) {
+        Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
+        Ok(bundle) => {
+            let mut inputs = native_inputs(&succession_log(true));
+            inputs.2.fresh = bundle;
+            match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+                Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+                Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect(),
+            }
+        }
+    };
+    assert!(
+        found.iter().all(|item| !item.starts_with("ok ")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_second_world_version_does_not_pool_records() {
+    let qualified = succession_log(true);
+    let trailed = format!(
+        "{}\nWORLD_VERSION 0.1.32\n",
+        qualified.replacen("WORLD_VERSION 0.1.32", "WORLD_VERSION .", 1)
+    );
+    assert_not_native(&trailed);
+    let body = qualified
+        .lines()
+        .filter(|line| !line.starts_with("#(world/succession-v1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let rows = qualified
+        .lines()
+        .filter(|line| line.starts_with("#(world/succession-v1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_not_native(&format!("{body}\nWORLD_VERSION 0.1.32\n{rows}\n"));
+}
+
+#[test]
 fn linux_absent_is_not_portable_success_for_a_native_bundle() {
     let mut inputs = proved();
     inputs.2.fresh = native_bundle_from_log(&succession_log(false)).expect("bundle");

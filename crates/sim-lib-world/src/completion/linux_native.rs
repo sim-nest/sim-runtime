@@ -18,15 +18,17 @@ const POLICY: &str = "policy/no-v3-disclosure";
 
 /// Parses `#(world/...)` records from a succession log into one bundle.
 ///
-/// Header `WORLD_VERSION` is kept. A line that starts a record and does
-/// not parse is refused. Prose lines are ignored. A failed fresh,
-/// converge, deliver, recover, checkout, or succession attempt stays
-/// in that pass.
+/// One `WORLD_VERSION` header is kept. A second header is refused, so
+/// rows from an earlier transcript cannot join a later one. A line that
+/// starts a record and does not parse is refused. Prose lines are
+/// ignored. A failed fresh, converge, deliver, recover, checkout, or
+/// succession attempt stays in that pass.
 /// The bundle is not a seal.
 ///
 /// # Errors
 ///
-/// Returns one gap when a record line does not parse.
+/// Returns one gap when a record line does not parse, or when a second
+/// world version header appears.
 pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut fresh = Vec::new();
     let mut land = Vec::new();
@@ -36,9 +38,14 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let specimen = Vec::new();
     let mut succession = Vec::new();
     let mut world_version = String::new();
+    let mut saw_version = false;
     for line in log.lines() {
         let line = line.trim();
         if let Some(version) = line.strip_prefix("WORLD_VERSION ") {
+            if saw_version {
+                return Err(vec![gap(2, "support-2")]);
+            }
+            saw_version = true;
             world_version = version.trim().to_owned();
             continue;
         }
@@ -510,8 +517,15 @@ fn bool_field(fields: &[(Symbol, Datum)], name: &str) -> Option<bool> {
 }
 
 fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    fields
-        .iter()
-        .find(|(symbol, _)| symbol.as_qualified_str() == name)
-        .map(|(_, value)| value)
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }
