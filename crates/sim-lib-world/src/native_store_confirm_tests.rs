@@ -266,3 +266,161 @@ fn a_lost_lock_does_not_replace_the_prior_ledger() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_failed_second_view_removes_the_new_marker() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::confirm::a_failed_second_view_removes_the_new_marker";
+    let dir = super::scratch("second-view");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    for part in ["ledger", "head", "seal"] {
+        let bytes = fs::read(dir.join(part)).expect(part);
+        let copy = dir.join(format!("{part}.bak"));
+        fs::write(&copy, bytes).expect(part);
+        let mut perms = fs::metadata(&copy).expect(part).permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(&copy, perms).expect(part);
+    }
+    fs::remove_file(dir.join("head")).expect("head");
+    fs::remove_file(dir.join("seal")).expect("seal");
+    fs::remove_file(dir.join("converge-preserve")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_SECOND_VIEW_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("converge-preserve").exists());
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert!(dir.join("seal.bak").is_file());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_seal_directory_sync_leaves_no_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::confirm::a_failed_seal_directory_sync_leaves_no_head";
+    let dir = super::scratch("seal-dir-sync");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists());
+    assert!(!dir.join("seal").exists());
+    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_seal_reread_ignores_a_blocked_withdraw_open() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::confirm::a_failed_seal_reread_ignores_a_blocked_withdraw_open";
+    let dir = super::scratch("withdraw-open");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_REREAD", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_WITHDRAW_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists());
+    assert!(!dir.join("seal").exists());
+    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_directory_is_not_left_after_a_failed_sync() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("mkdir") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            println!("REPLACED {}", super::super::dir::swapped_during_remove());
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::confirm::a_replaced_directory_is_not_left_after_a_failed_sync";
+    let parent = super::scratch("swap-remove");
+    let state = parent.join("state");
+    let output = super::spawn_env(
+        &state,
+        "mkdir",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_SWAP_DURING_REMOVE", "1"),
+        ],
+    );
+    let created = super::fact(&output);
+    assert_eq!(super::value(&created, "reason"), "native-unretained");
+    assert!(output.contains("REPLACED true"), "{output}");
+    assert!(!state.exists(), "replacement remained at the final name");
+    let _ = fs::remove_dir_all(parent);
+}
+
+#[test]
+fn a_second_stat_error_keeps_the_created_directory() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("mkdir") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::confirm::a_second_stat_error_keeps_the_created_directory";
+    let parent = super::scratch("second-stat");
+    let state = parent.join("state");
+    let failed = super::fact(&super::spawn_env(
+        &state,
+        "mkdir",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REMOVE_STAT", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(state.is_dir(), "a stat error removed the created directory");
+    let _ = fs::remove_dir_all(parent);
+}

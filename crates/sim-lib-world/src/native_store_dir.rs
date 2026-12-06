@@ -79,7 +79,13 @@ pub(super) fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<Fil
     }
     if !finish_sync(parent, name) {
         match named_inode(parent, name, &created) {
-            Named::Same => remove_dir_if_same(parent, name, &created),
+            Named::Same => match second_stat(parent, name, &created) {
+                SecondStat::Same => {
+                    let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
+                }
+                SecondStat::Other => discard_other(parent, name),
+                SecondStat::Unreadable => {}
+            },
             Named::Other => discard_other(parent, name),
             Named::Unreadable => {}
         }
@@ -203,6 +209,10 @@ fn finish_sync(parent: &File, name: &std::ffi::OsStr) -> bool {
     if swap_final_for_test(parent, name) {
         return false;
     }
+    #[cfg(test)]
+    if fail_finish_sync() {
+        return false;
+    }
     #[cfg(not(test))]
     let _ = name;
     super::sync_directory(parent)
@@ -226,6 +236,28 @@ fn remove_dir_if_same(
     let name = name.as_ref();
     if same_inode(parent, name, created) {
         let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
+    }
+}
+
+enum SecondStat {
+    Same,
+    Other,
+    Unreadable,
+}
+
+fn second_stat(parent: &File, name: &std::ffi::OsStr, created: &rustix::fs::Stat) -> SecondStat {
+    #[cfg(test)]
+    if fail_second_stat() {
+        return SecondStat::Unreadable;
+    }
+    #[cfg(test)]
+    swap_during_remove(parent, name);
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if stat.st_dev == created.st_dev && stat.st_ino == created.st_ino => {
+            SecondStat::Same
+        }
+        Ok(_) => SecondStat::Other,
+        Err(_) => SecondStat::Unreadable,
     }
 }
 
@@ -272,6 +304,51 @@ fn replace_temp_dir(parent: &File, temp: &str) {
         return;
     }
     let _ = mkdirat(parent, temp, Mode::from_raw_mode(0o700));
+}
+
+#[cfg(test)]
+fn fail_second_stat() -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_REMOVE_STAT").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn fail_finish_sync() -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+static SWAPPED_DURING_REMOVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn swapped_during_remove() -> bool {
+    SWAPPED_DURING_REMOVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn swap_during_remove(parent: &File, name: &std::ffi::OsStr) {
+    if std::env::var_os("SIM_WORLD_NATIVE_SWAP_DURING_REMOVE").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let aside = super::temp_name();
+    if renameat_with(parent, name, parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
+        return;
+    }
+    if mkdirat(parent, name, Mode::from_raw_mode(0o700)).is_ok() {
+        SWAPPED_DURING_REMOVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

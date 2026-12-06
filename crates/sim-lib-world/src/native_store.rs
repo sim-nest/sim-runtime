@@ -536,6 +536,10 @@ fn sync_directory(file: &File) -> bool {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_POST_SYNC").is_some() {
         return false;
     }
+    #[cfg(test)]
+    if hooks::consume_second_view_sync() {
+        return false;
+    }
     sync_file(file)
 }
 

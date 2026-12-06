@@ -163,3 +163,19 @@ pub(super) fn detach_prior_guard(dir: &File) -> bool {
     let _ = ledger.sync_all();
     true
 }
+
+static SECOND_VIEW_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_second_view_sync() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_VIEW_SYNC").is_some() {
+        SECOND_VIEW_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_second_view_sync() -> bool {
+    SECOND_VIEW_SYNC.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn withdraw_open_blocked() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_OPEN").is_some()
+}

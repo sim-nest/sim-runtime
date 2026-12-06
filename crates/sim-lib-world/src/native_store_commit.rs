@@ -57,9 +57,18 @@ pub(super) fn commit_case(
     if !super::lock_bound(dir, lock) {
         return false;
     }
+    // This view runs after the marker this call published. A failed
+    // directory sync must not leave that marker for a later reader.
+    #[cfg(test)]
+    super::hooks::arm_second_view_sync();
     match writer_view(dir, lock, kind, case) {
         WriterView::Held => return true,
-        WriterView::Unreadable => return false,
+        WriterView::Unreadable => {
+            if published_marker {
+                hide_new_marker(dir, lock, &name);
+            }
+            return false;
+        }
         WriterView::Missing => {}
     }
     if !super::lock_bound(dir, lock)

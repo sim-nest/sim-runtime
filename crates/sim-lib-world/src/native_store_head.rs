@@ -346,10 +346,10 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
         }
         return HeadPut::Unconfirmed;
     }
-    publish_seal(dir, lock, &text)
+    publish_seal(dir, lock, &file, &text)
 }
 
-fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
+fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
     let temp = super::temp_name();
     let Some(mut file) = super::exclusive_create(dir, &temp) else {
         return HeadPut::Unconfirmed;
@@ -376,11 +376,13 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
         return HeadPut::Unconfirmed;
     }
     if !synced {
-        if super::unlink_if_same(dir, SEAL, &file) && name_absent(dir, SEAL) {
-            let _ = super::sync_directory(dir);
-            return HeadPut::Absent;
-        }
-        return HeadPut::Unconfirmed;
+        // The head is already published. Rollback of an absent ledger
+        // must not leave that head as the only receipt.
+        return if clear_live_receipts(dir, lock, head, &file) {
+            HeadPut::Absent
+        } else {
+            HeadPut::Unconfirmed
+        };
     }
     let Some(expected) = text
         .strip_prefix("sha256 ")
@@ -394,9 +396,10 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
     }
     if sealed.as_deref() != Some(expected) {
         // The seal name was published, but this process did not read it.
-        // Leaving the receipts makes a later writer refuse the directory
-        // after rollback removes an absent prior ledger.
-        withdraw_unconfirmed(dir, lock);
+        // Unlink through the descriptors already held. A later open can
+        // fail while those descriptors are still live, and the receipts
+        // would then survive rollback of an absent ledger.
+        let _ = clear_live_receipts(dir, lock, head, &file);
         return HeadPut::Unconfirmed;
     }
     let Some(generation_id) = published_generation(dir, expected) else {
@@ -430,7 +433,31 @@ pub(super) fn withdraw_unconfirmed(dir: &File, lock: &File) {
     let _ = super::sync_directory(dir);
 }
 
+fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> bool {
+    if !super::lock_bound(dir, lock) {
+        return false;
+    }
+    if !(super::unlink_if_same(dir, SEAL, seal) && name_absent(dir, SEAL)) {
+        return false;
+    }
+    if !super::lock_bound(dir, lock) {
+        return false;
+    }
+    if !(super::unlink_if_same(dir, HEAD, head) && name_absent(dir, HEAD)) {
+        return false;
+    }
+    if !super::lock_bound(dir, lock) {
+        return false;
+    }
+    let _ = super::sync_directory(dir);
+    name_absent(dir, SEAL) && name_absent(dir, HEAD)
+}
+
 fn unlink_name(dir: &File, name: &str) {
+    #[cfg(test)]
+    if super::hooks::withdraw_open_blocked() {
+        return;
+    }
     let Ok(fd) = openat(
         dir,
         name,
@@ -444,6 +471,10 @@ fn unlink_name(dir: &File, name: &str) {
 }
 
 fn withdraw_head(dir: &File) {
+    #[cfg(test)]
+    if super::hooks::withdraw_open_blocked() {
+        return;
+    }
     let Ok(fd) = openat(
         dir,
         HEAD,
@@ -507,6 +538,10 @@ fn published_generation(dir: &File, expected: &str) -> Option<String> {
 }
 
 fn seal_directory_synced(dir: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC").is_some() {
+        return false;
+    }
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_DETACH_DURING_SEAL_SYNC").is_some() {
         static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
