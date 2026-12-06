@@ -40,7 +40,8 @@ fn admit(record: Datum) -> Result<Datum, WorldError> {
         "world/succession-v1" if construction_change(fields) => {
             Ok(gap_record("construction-specimen"))
         }
-        "world/succession-v1" if qualified(fields) => Ok(admitted(fields)),
+        "world/succession-v1" if native_succession(fields) => Ok(admitted(fields, true)),
+        "world/succession-v1" if qualified(fields) => Ok(admitted(fields, false)),
         "world/succession-v1" => Ok(gap_record("succession-open")),
         other => Err(WorldError::Qualification(format!("fresh record {other}"))),
     }
@@ -51,18 +52,30 @@ fn construction_change(fields: &[(Symbol, Datum)]) -> bool {
 }
 
 fn qualified(fields: &[(Symbol, Datum)]) -> bool {
-    string_field(fields, "closed").as_deref() == Some("portable")
-        && number_field(fields, "converge-second") == Some(0)
+    quiet(fields)
+        && string_field(fields, "closed").as_deref() == Some("portable")
+        && string_field(fields, "linux").as_deref() == Some("absent")
+}
+
+fn native_succession(fields: &[(Symbol, Datum)]) -> bool {
+    quiet(fields)
+        && string_field(fields, "closed").as_deref() == Some("linux")
+        && string_field(fields, "linux").as_deref() == Some("native")
+}
+
+fn quiet(fields: &[(Symbol, Datum)]) -> bool {
+    number_field(fields, "converge-second") == Some(0)
         && number_field(fields, "deliver-second") == Some(0)
         && number_field(fields, "holds") == Some(0)
         && number_field(fields, "effects") == Some(0)
         && number_field(fields, "subprocesses") == Some(0)
-        && string_field(fields, "linux").as_deref() == Some("absent")
         && string_field(fields, "recovery").as_deref() == Some("match")
         && bool_field(fields, "resident") == Some(true)
 }
 
-fn admitted(fields: &[(Symbol, Datum)]) -> Datum {
+fn admitted(fields: &[(Symbol, Datum)], native: bool) -> Datum {
+    let linux = if native { "native" } else { "absent" };
+    let succession = if native { "native" } else { "portable" };
     node(
         "fresh-v1",
         vec![
@@ -73,7 +86,7 @@ fn admitted(fields: &[(Symbol, Datum)]) -> Datum {
             ("converge-second", crate::query::count_datum(0)),
             ("deliver-second", crate::query::count_datum(0)),
             ("effects", crate::query::count_datum(0)),
-            ("linux", Datum::String("absent".to_owned())),
+            ("linux", Datum::String(linux.to_owned())),
             (
                 "project",
                 Datum::String(string_field(fields, "project").unwrap_or_default()),
@@ -81,7 +94,7 @@ fn admitted(fields: &[(Symbol, Datum)]) -> Datum {
             ("resident", Datum::Bool(true)),
             ("seal", Datum::String("unclaimed".to_owned())),
             ("subprocesses", crate::query::count_datum(0)),
-            ("succession", Datum::String("portable".to_owned())),
+            ("succession", Datum::String(succession.to_owned())),
         ],
     )
 }
@@ -230,5 +243,32 @@ input remote/hostile unavailable -
             text(&private, "world/fresh-gap-v1", "reason"),
             "private-material"
         );
+    }
+
+    #[test]
+    fn a_linux_export_admits_a_native_succession() {
+        let export = export("bramble").replacen(
+            "export world/succession-export-v1\n",
+            "export world/succession-export-v1\nlinux native\n",
+            1,
+        );
+        let change = "drift9a bramble provider/marker observed marker-next";
+        let succeeded = succeed::run(&export, change).expect("succession");
+        assert_eq!(text(&succeeded, "world/succession-v1", "closed"), "linux");
+        assert_eq!(text(&succeeded, "world/succession-v1", "linux"), "native");
+        assert_eq!(
+            text(&succeeded, "world/succession-v1", "origin"),
+            "registry"
+        );
+        let fresh = run(&export, change).expect("fresh");
+        let fields = rows(&fresh, "world/fresh-v1");
+        assert_eq!(string_field(fields, "linux").as_deref(), Some("native"));
+        assert_eq!(
+            string_field(fields, "succession").as_deref(),
+            Some("native")
+        );
+        assert_eq!(string_field(fields, "seal").as_deref(), Some("unclaimed"));
+        assert_eq!(string_field(fields, "project").as_deref(), Some("bramble"));
+        assert_eq!(string_field(fields, "change").as_deref(), Some("drift9a"));
     }
 }

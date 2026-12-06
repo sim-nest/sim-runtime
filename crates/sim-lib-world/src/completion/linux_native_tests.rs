@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use super::super::{LinuxBoundary, SealDomain, derive_completion, native_bundle_from_log};
+use super::proved;
+
+const POSTIMAGE: &str = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
+const HEAD: &str = "e178aeacff702e626af81f3e92f9bd7facd17b2a";
+const CHANGE_ID: &str = "e6fd7b2628f1ec1fdc643e42ce0b43cfa29426a3debfdf67aa4222c46f8d02ce";
+
+fn succession_log(native: bool) -> String {
+    let (linux, succession, closed) = if native {
+        ("native", "native", "linux")
+    } else {
+        ("absent", "portable", "portable")
+    };
+    let (second_case, second_invokes, realization, noop) = if native {
+        ("native", 0, "native", "true")
+    } else {
+        ("preserve", 5, "model", "false")
+    };
+    let specimen = if native {
+        String::new()
+    } else {
+        "#(world/fresh-gap-v1 (effects 0) (reason \"construction-specimen\") (resident true) (seal \"unclaimed\") (subprocesses 0))\n".to_owned()
+    };
+    let recover_second = if native { 0 } else { 8 };
+    format!(
+        "\
+WORLD_VERSION 0.1.32
+#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
+#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (effects 0) (linux \"{linux}\") (origin \"registry\") (resident true) (subprocesses 0))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (effects 0) (linux \"{linux}\") (origin \"registry\") (resident true) (subprocesses 0))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
+{specimen}\
+#(world/converge-v1 (case \"preserve\") (effects 0) (invokes 5) (resident true) (subprocesses 0))
+#(world/converge-v1 (case \"{second_case}\") (effects 0) (invokes {second_invokes}) (resident true) (subprocesses 0))
+#(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop false) (realization \"native\") (resident true) (subprocesses 0))
+#(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop {noop}) (realization \"{realization}\") (resident true) (subprocesses 0))
+#(world/recover-v1 (effects 0) (invokes 8) (resident true) (subprocesses 0))
+#(world/recover-v1 (effects 0) (invokes {recover_second}) (resident true) (subprocesses 0))
+"
+    )
+}
+
+fn native_inputs(
+    log: &str,
+) -> (
+    super::super::SelectedRoadmap,
+    super::super::RebuiltExecution,
+    super::super::EvidenceCatalog,
+    super::super::CheckerCatalog,
+    Vec<super::super::AuthorityTransfer>,
+) {
+    let mut inputs = proved();
+    inputs.2.fresh = native_bundle_from_log(log).expect("bundle");
+    inputs.2.linux = LinuxBoundary::Native;
+    inputs.1.artifacts[0].postimage = POSTIMAGE.to_owned();
+    inputs.4[0].scope = "linux".to_owned();
+    inputs
+}
+
+fn reasons(log: &str) -> Vec<String> {
+    let inputs = native_inputs(log);
+    match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+        Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+        Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect(),
+    }
+}
+
+#[test]
+fn the_retained_guest_log_is_not_a_native_seal() {
+    let found = reasons(&succession_log(false));
+    for reason in [
+        "linux-absent",
+        "construction-specimen",
+        "model-seal",
+        "second-pass-work",
+        "repeated-action",
+        "support-10",
+    ] {
+        assert!(found.iter().any(|item| item == reason), "{found:?}");
+    }
+    assert!(
+        found
+            .iter()
+            .all(|item| item != "ok SealDomain::LinuxNative")
+    );
+    assert!(
+        found
+            .iter()
+            .all(|item| item != "ok SealDomain::PortableClosed")
+    );
+}
+
+#[test]
+fn the_qualified_native_log_derives_only_the_linux_domain() {
+    let inputs = native_inputs(&succession_log(true));
+    let seal = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect("qualified native log");
+    assert_eq!(seal.domain, SealDomain::LinuxNative);
+    assert_eq!(seal.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+    assert_ne!(seal.domain, SealDomain::PortableClosed);
+}
+
+#[test]
+fn a_model_second_pass_stays_a_gap_on_an_otherwise_native_log() {
+    let mut log = succession_log(true);
+    log = log.replace(
+        "(case \"native\") (effects 0) (invokes 0)",
+        "(case \"preserve\") (effects 0) (invokes 5)",
+    );
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "model-seal"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn two_zero_work_passes_do_not_qualify() {
+    let mut log = succession_log(true);
+    log = log.replacen(
+        "(case \"preserve\") (effects 0) (invokes 5)",
+        "(case \"native\") (effects 0) (invokes 0)",
+        1,
+    );
+    log = log.replacen("(invokes 8)", "(invokes 0)", 1);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "model-seal"), "{found:?}");
+    assert!(
+        found.iter().any(|item| item == "repeated-action"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn linux_absent_is_not_portable_success_for_a_native_bundle() {
+    let mut inputs = proved();
+    inputs.2.fresh = native_bundle_from_log(&succession_log(false)).expect("bundle");
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("absent bundle is not portable");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.reason == "fresh-record-unreadable")
+    );
+    assert!(gaps.iter().all(|gap| gap.reason != "linux-absent"));
+}

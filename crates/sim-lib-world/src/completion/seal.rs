@@ -57,7 +57,16 @@ pub(super) fn from_proved(
         digest: CompletionSealId {
             value: digest(selected, state, evidence, checks, transfers),
         },
-        domain: SealDomain::PortableClosed,
+        domain: domain(evidence.linux),
+    }
+}
+
+fn domain(boundary: LinuxBoundary) -> SealDomain {
+    match boundary {
+        LinuxBoundary::Native => SealDomain::LinuxNative,
+        LinuxBoundary::Unselected | LinuxBoundary::Absent | LinuxBoundary::SelectedUnfinished => {
+            SealDomain::PortableClosed
+        }
     }
 }
 
@@ -140,6 +149,9 @@ fn digest(
         );
     }
     push(&mut text, "linux", linux_token(evidence.linux));
+    if evidence.linux == LinuxBoundary::Native {
+        push(&mut text, "linux-supports", "1,2,3,4,5,6,7,8,9,10");
+    }
     push(
         &mut text,
         "provider-credential",
@@ -172,6 +184,7 @@ fn linux_token(boundary: LinuxBoundary) -> &'static str {
         LinuxBoundary::Unselected => "unselected",
         LinuxBoundary::Absent => "absent",
         LinuxBoundary::SelectedUnfinished => "selected-unfinished",
+        LinuxBoundary::Native => "native",
     }
 }
 

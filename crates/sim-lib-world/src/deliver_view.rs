@@ -56,7 +56,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
     Some((revision, body))
 }
 
-fn parse_datum(text: &str) -> Option<Datum> {
+pub(crate) fn parse_datum(text: &str) -> Option<Datum> {
     let mut cursor = Cursor { text, at: 0 };
     let value = parse_value(&mut cursor)?;
     cursor.skip();

@@ -20,10 +20,14 @@ use crate::query;
 use crate::release;
 use crate::service;
 
+#[path = "deliver_native.rs"]
+mod native_pass;
 #[path = "deliver_run.rs"]
 mod run;
 #[path = "deliver_view.rs"]
 mod view;
+
+pub(crate) use view::parse_datum;
 
 const PRIVATE_MARKERS: &[&str] = &[
     "bo-private",
@@ -38,7 +42,14 @@ const PRIVATE_MARKERS: &[&str] = &[
 /// # Errors
 /// Returns an error when a release row or lifecycle result breaks its contract.
 pub(crate) fn catalog(realization: &str) -> Result<Datum, WorldError> {
-    attach_view(project(&release::plan_catalog(realization)?)?)
+    if realization == "native-fixed" {
+        return attach_view(native_pass::fixed_record(native_pass::native_catalog_seen()));
+    }
+    let record = attach_view(project(&release::plan_catalog(realization)?)?)?;
+    if realization == "native" {
+        native_pass::note_native_catalog(&record);
+    }
+    Ok(record)
 }
 
 /// Qualifies one desired value against the bound model service.
@@ -658,3 +669,7 @@ fn field_datum(fields: &[(Symbol, Datum)], name: &str) -> Result<Datum, WorldErr
 fn string(value: &str) -> Datum {
     Datum::String(value.to_owned())
 }
+
+#[cfg(test)]
+#[path = "deliver_native_tests.rs"]
+mod native_tests;

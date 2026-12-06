@@ -1,6 +1,6 @@
 [package]
 name = "sim-lib-world"
-version = "0.1.31"
+version = "0.1.32"
 edition.workspace = true
 license.workspace = true
 readme = "README.md"
@@ -27,6 +27,11 @@ sim-roadmap-exec-core = "0.3.0"
 sim-run-core = { version = "0.5.0" }
 sim-source-deck = "0.2.0"
 sim-work-core = "0.3.0"
+
+[features]
+# Completion tests admit the owner catalog through this feature.
+# Production builds leave it off. Enabling it does not derive a seal.
+test-support = []
 
 [dev-dependencies]
 rustix = { version = "1.1.4", features = ["fs", "process"] }

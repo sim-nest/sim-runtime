@@ -132,6 +132,7 @@ fn admit_one(
 ///
 /// The returned checker id is that support owner. The claim receipt keeps
 /// its own scope and checker.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn scoped_release_with_foreign_support(
     world: &str,
     scope: &str,
@@ -144,6 +145,7 @@ pub(crate) fn scoped_release_with_foreign_support(
 ///
 /// The returned checker id is that support owner. Each selected claim keeps
 /// its own checker. The revocation map records the support owner as current.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn scoped_release_with_shared_support(
     world: &str,
     scope: &str,

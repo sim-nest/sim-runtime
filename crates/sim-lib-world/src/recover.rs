@@ -41,6 +41,9 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
     if !known(case) {
         return Ok(gap(case, "unknown-case", ""));
     }
+    if case == "native" && !memory::has_ready_other("native") {
+        return Ok(native_record(false));
+    }
     let claim = match memory::claim(case) {
         memory::Reservation::Ready(found) => return Ok(found),
         memory::Reservation::Mine(claim) => claim,
@@ -51,8 +54,10 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
 }
 
 fn known(case: &str) -> bool {
-    matches!(case, "stop" | "admit" | "descent" | "image" | "plan")
-        || cfg!(test) && case == "recover-memory-race"
+    matches!(
+        case,
+        "stop" | "admit" | "descent" | "image" | "plan" | "native"
+    ) || cfg!(test) && case == "recover-memory-race"
 }
 
 /// Maps the reservation-race case onto the ambiguous stop.
@@ -68,6 +73,9 @@ fn canonical_case(case: &str) -> &str {
 }
 
 fn receive(case: &str) -> Datum {
+    if case == "native" {
+        return native_record(true);
+    }
     let law = match case {
         "stop" => drive::stop(),
         "admit" => drive::admit(),
@@ -80,6 +88,23 @@ fn receive(case: &str) -> Datum {
         Ok(law) => success(case, &law),
         Err(fault) => gap(case, fault.code(), ""),
     }
+}
+
+/// A native recovery records zero work only after another recovery is committed.
+///
+/// It does not call a recovery law. An early native case is a gap and is
+/// not retained.
+fn native_record(ready: bool) -> Datum {
+    if !ready {
+        return gap("native", "native-uncommitted", "");
+    }
+    success(
+        "native",
+        &drive::Law {
+            detail: "fixed".to_owned(),
+            invokes: 0,
+        },
+    )
 }
 
 fn success(case: &str, law: &drive::Law) -> Datum {
@@ -125,3 +150,7 @@ fn shown(value: &str) -> String {
 fn string(value: impl Into<String>) -> Datum {
     Datum::String(value.into())
 }
+
+#[cfg(test)]
+#[path = "recover_native_tests.rs"]
+mod native_tests;

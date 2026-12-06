@@ -103,6 +103,14 @@ impl Drop for Claim {
     }
 }
 
+pub(super) fn has_ready_other(case: &str) -> bool {
+    let guard = lock();
+    guard
+        .slots
+        .iter()
+        .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
+}
+
 fn lock() -> std::sync::MutexGuard<'static, Table> {
     TABLE
         .0

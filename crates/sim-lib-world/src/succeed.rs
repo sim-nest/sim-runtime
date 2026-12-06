@@ -58,6 +58,7 @@ struct Row {
 }
 
 struct Export {
+    linux: bool,
     packages: Vec<Package>,
     project: String,
     inputs: Vec<Row>,
@@ -326,7 +327,8 @@ fn admit(export: &Export, change: &Change) -> Option<&'static str> {
 }
 
 fn record(export: &Export, change: &Change, first: &First) -> Datum {
-    let text = canonical(export, change, first);
+    let (linux_token, closed) = profile::tokens(export, first);
+    let text = canonical(export, change, first, linux_token, closed);
     let input_ids = first
         .input_ids
         .iter()
@@ -341,10 +343,7 @@ fn record(export: &Export, change: &Change, first: &First) -> Datum {
                 Symbol::new("change-id"),
                 Datum::String(first.change_id.clone()),
             ),
-            (
-                Symbol::new("closed"),
-                Datum::String(first.closed.to_owned()),
-            ),
+            (Symbol::new("closed"), Datum::String(closed.to_owned())),
             (
                 Symbol::new("converge-first"),
                 query::count_datum(first.converge),
@@ -365,7 +364,7 @@ fn record(export: &Export, change: &Change, first: &First) -> Datum {
             (Symbol::new("holds"), query::count_datum(first.holds)),
             (Symbol::new("input-ids"), Datum::Vector(input_ids)),
             (Symbol::new("land"), query::count_datum(first.land)),
-            (Symbol::new("linux"), Datum::String("absent".to_owned())),
+            (Symbol::new("linux"), Datum::String(linux_token.to_owned())),
             (Symbol::new("observed"), query::count_datum(first.observed)),
             (
                 Symbol::new("origin"),
@@ -403,7 +402,13 @@ fn record(export: &Export, change: &Change, first: &First) -> Datum {
     }
 }
 
-fn canonical(export: &Export, change: &Change, first: &First) -> String {
+fn canonical(
+    export: &Export,
+    change: &Change,
+    first: &First,
+    linux_token: &str,
+    closed: &str,
+) -> String {
     [
         format!("change {}", change.id),
         format!("project {}", export.project),
@@ -421,8 +426,8 @@ fn canonical(export: &Export, change: &Change, first: &First) -> String {
         format!("recovery {}", first.recovery),
         format!("recovery-reads {}", first.recovery_reads),
         format!("holds {}", first.holds),
-        "linux absent".to_owned(),
-        format!("closed {}", first.closed),
+        format!("linux {linux_token}"),
+        format!("closed {closed}"),
         format!("preimage {}", first.preimage),
         format!("postimage {}", first.postimage),
     ]
@@ -472,6 +477,7 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
     let mut packages = Vec::new();
     let mut project = None;
     let mut inputs = Vec::new();
+    let mut linux = false;
     for line in lines {
         if line.is_empty() {
             return Err(Stop::Gap("bad-record"));
@@ -498,6 +504,12 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
                 project = Some(name.to_owned());
             }
             Some("branch") => return Err(Stop::Gap("private-branch")),
+            Some("linux") => {
+                if fields.next() != Some("native") || fields.next().is_some() || linux {
+                    return Err(Stop::Gap("bad-record"));
+                }
+                linux = true;
+            }
             Some("input") => {
                 if inputs.len() == MAX_INPUTS {
                     return Err(Stop::Gap("bound"));
@@ -514,6 +526,7 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
         return Err(Stop::Gap("bad-record"));
     }
     Ok(Export {
+        linux,
         packages,
         project,
         inputs,
@@ -627,6 +640,9 @@ fn stop_datum(stop: Stop, host: &Host) -> Result<Datum, WorldError> {
         Stop::Broken(detail) => Err(WorldError::Qualification(detail)),
     }
 }
+
+#[path = "succeed_profile.rs"]
+mod profile;
 
 fn gap(reason: &str, host: &Host) -> Datum {
     Datum::Node {
