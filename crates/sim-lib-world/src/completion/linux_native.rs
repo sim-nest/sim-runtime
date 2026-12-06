@@ -111,6 +111,9 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
         .filter(|(symbol, _)| symbol.as_qualified_str() == "specimen")
         .count()
         > 1
+        || fields.iter().any(|(symbol, value)| {
+            symbol.as_qualified_str() == "specimen" && !matches!(value, Datum::Vector(_))
+        })
     {
         gaps.push(gap(23, "construction-specimen"));
     }

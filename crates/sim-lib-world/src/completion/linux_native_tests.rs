@@ -513,6 +513,34 @@ fn a_missing_header_is_not_a_bundle() {
 }
 
 #[test]
+fn a_non_vector_specimen_does_not_seal() {
+    let mut inputs = native_inputs(&succession_log(true));
+    let gap = crate::deliver::parse_datum(
+        "#(world/fresh-gap-v1 (effects 0) (reason \"construction-specimen\") (resident true) (seal \"unclaimed\") (subprocesses 0))",
+    )
+    .expect("gap");
+    let sim_kernel::Datum::Node { fields, .. } = &mut inputs.2.fresh else {
+        panic!("bundle");
+    };
+    let Some((_, value)) = fields
+        .iter_mut()
+        .find(|(symbol, _)| symbol.as_qualified_str() == "specimen")
+    else {
+        panic!("specimen");
+    };
+    *value = gap;
+    let found = match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+        Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+        Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
+    };
+    assert!(
+        found.iter().any(|item| item == "construction-specimen"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
 fn a_second_specimen_field_does_not_seal() {
     let mut inputs = native_inputs(&succession_log(true));
     let gap = crate::deliver::parse_datum(
