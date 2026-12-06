@@ -206,37 +206,30 @@ pub(super) fn held_decision(
     }
     #[cfg(test)]
     arm_standing_view_fail();
+    #[cfg(test)]
+    super::hooks::extend_held_head(head);
     match held_view(dir, lock, head, seal) {
         HeldView::Unreadable => HeldDecision::Rejected,
         HeldView::GenerationChanged => HeldDecision::Changed,
-        HeldView::Missing => standing_gap(dir, lock, &generation),
+        HeldView::Missing => standing_decision(dir, lock, &generation, false),
         HeldView::Sealed(entries, seen) => {
             let name = format!("{kind}-{case}");
             let matched = seen == generation
                 && entries.iter().any(|entry| entry == &name)
                 && matches!(super::classify(dir, &name), super::MarkerKind::Committed);
-            if matched && standing_matches(dir, lock, &generation) {
-                HeldDecision::Ready
-            } else {
-                standing_gap(dir, lock, &generation)
-            }
+            standing_decision(dir, lock, &generation, matched)
         }
     }
 }
 
-fn standing_matches(dir: &File, lock: &File, generation: &str) -> bool {
-    matches!(
-        standing_generation(lock),
-        super::head::GenerationRead::Ready(id) if id == generation
-    ) && super::lock_bound(dir, lock)
-}
-
-fn standing_gap(dir: &File, lock: &File, generation: &str) -> HeldDecision {
+fn standing_decision(dir: &File, lock: &File, generation: &str, matched: bool) -> HeldDecision {
     match standing_generation(lock) {
-        super::head::GenerationRead::Ready(id)
-            if id != generation || !super::lock_bound(dir, lock) =>
-        {
+        super::head::GenerationRead::Ready(id) if id != generation => HeldDecision::Changed,
+        super::head::GenerationRead::Ready(_) if !super::lock_bound(dir, lock) => {
             HeldDecision::Changed
+        }
+        super::head::GenerationRead::Ready(id) if id == generation && matched => {
+            HeldDecision::Ready
         }
         _ => HeldDecision::Rejected,
     }
@@ -247,6 +240,8 @@ fn standing_generation(lock: &File) -> super::head::GenerationRead {
     if fail_standing_generation() {
         return super::head::GenerationRead::Unreadable;
     }
+    #[cfg(test)]
+    super::hooks::rewrite_standing_generation(lock);
     super::head::read_generation(lock)
 }
 
@@ -287,6 +282,7 @@ pub(super) fn held_view(dir: &File, lock: &File, head: &File, seal: &File) -> He
     };
     match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
         super::head::LockMatch::Yes => HeldView::Sealed(parsed.laws, parsed.generation),
+        super::head::LockMatch::Different => HeldView::GenerationChanged,
         super::head::LockMatch::Unreadable => HeldView::Unreadable,
         super::head::LockMatch::No => generation_shift(lock, &parsed),
     }
@@ -325,6 +321,8 @@ fn held_name(dir: &File, name: &str, file: &File) -> bool {
     };
     opened.st_dev == named.st_dev
         && opened.st_ino == named.st_ino
+        && opened.st_size == 72
+        && named.st_size == 72
         && super::private_file(&opened)
         && super::private_file(&named)
 }
@@ -507,7 +505,7 @@ fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
     };
     match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
         super::head::LockMatch::Yes => Seal::Match(bytes),
-        super::head::LockMatch::No => Seal::Absent,
+        super::head::LockMatch::No | super::head::LockMatch::Different => Seal::Absent,
         super::head::LockMatch::Unreadable => Seal::Unreadable,
     }
 }

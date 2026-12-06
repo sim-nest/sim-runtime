@@ -111,6 +111,7 @@ pub(super) enum GenerationRead {
 pub(super) enum LockMatch {
     Yes,
     No,
+    Different,
     Unreadable,
 }
 
@@ -126,6 +127,8 @@ fn seal_generation(lock: &File) -> Option<String> {
     if super::hooks::fail_post_seal_generation() {
         return None;
     }
+    #[cfg(test)]
+    super::hooks::rewrite_seal_generation(lock);
     generation(lock)
 }
 
@@ -163,6 +166,10 @@ pub(super) fn read_generation(lock: &File) -> GenerationRead {
         return GenerationRead::Invalid;
     };
     if lower_hex(id) {
+        #[cfg(test)]
+        if super::hooks::repeated_generation_fails(id) {
+            return GenerationRead::Unreadable;
+        }
         GenerationRead::Ready(id.to_owned())
     } else {
         GenerationRead::Invalid
@@ -182,7 +189,8 @@ pub(super) fn match_lock(lock: &File, dev: u64, ino: u64, generation_id: &str) -
     }
     match read_generation(lock) {
         GenerationRead::Ready(id) if id == generation_id => LockMatch::Yes,
-        GenerationRead::Ready(_) | GenerationRead::Invalid => LockMatch::No,
+        GenerationRead::Ready(_) => LockMatch::Different,
+        GenerationRead::Invalid => LockMatch::No,
         GenerationRead::Unreadable => LockMatch::Unreadable,
     }
 }
@@ -411,12 +419,12 @@ fn publish_seal(
         drop_head(dir, lock, head);
         return HeadPut::Unconfirmed;
     }
-    if !super::lock_bound(dir, lock) {
-        return HeadPut::Unconfirmed;
+    if let Some(put) = post_seal_hold(dir, lock, head, &file) {
+        return put;
     }
     let synced = seal_directory_synced(dir);
-    if !super::lock_bound(dir, lock) {
-        return HeadPut::Unconfirmed;
+    if let Some(put) = post_seal_hold(dir, lock, head, &file) {
+        return put;
     }
     if !synced {
         return if clear_live_receipts(dir, lock, head, &file) {
@@ -432,8 +440,8 @@ fn publish_seal(
         return HeadPut::Unconfirmed;
     };
     let sealed = read_named(dir, SEAL);
-    if !super::lock_bound(dir, lock) {
-        return HeadPut::Unconfirmed;
+    if let Some(put) = post_seal_hold(dir, lock, head, &file) {
+        return put;
     }
     if sealed.as_deref() != Some(expected) {
         let _ = clear_live_receipts(dir, lock, head, &file);
@@ -450,7 +458,7 @@ fn publish_seal(
         return HeadPut::Unconfirmed;
     }
     if live.as_deref() != generation_id.as_deref() {
-        return HeadPut::Unconfirmed;
+        return HeadPut::Changed;
     }
     match super::commit::finish_install(dir, lock, head, &file, kind, case) {
         super::commit::Install::Ready => HeadPut::Durable,
@@ -468,6 +476,28 @@ fn pre_seal_hold(dir: &File, lock: &File) -> super::LockHold {
         return super::LockHold::Unreadable;
     }
     super::lock_hold(dir, lock)
+}
+
+fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<HeadPut> {
+    #[cfg(test)]
+    if super::hooks::fail_post_seal_lock_stat() {
+        return Some(released(dir, head, seal));
+    }
+    match super::lock_hold(dir, lock) {
+        super::LockHold::Same => None,
+        super::LockHold::Replaced => Some(HeadPut::Unconfirmed),
+        super::LockHold::Unreadable => Some(released(dir, head, seal)),
+    }
+}
+
+fn released(dir: &File, head: &File, seal: &File) -> HeadPut {
+    let seal_gone = super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL);
+    let head_gone = super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
+    if seal_gone && head_gone && super::sync_directory(dir) {
+        HeadPut::Absent
+    } else {
+        HeadPut::Unconfirmed
+    }
 }
 
 fn drop_head(dir: &File, lock: &File, head: &File) {

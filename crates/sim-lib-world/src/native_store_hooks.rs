@@ -205,6 +205,67 @@ pub(super) fn fail_standing_generation() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_STANDING_GENERATION").is_some()
 }
 
+pub(super) fn fail_post_seal_lock_stat() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT").is_some()
+}
+
+pub(super) fn repeated_generation_fails(id: &str) -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_REREAD_GENERATION").is_none() {
+        return false;
+    }
+    if id.len() != 64 || !id.bytes().all(|byte| byte == b'c') {
+        return false;
+    }
+    static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    SEEN.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn rewrite_seal_generation(lock: &File) {
+    rewrite_once(lock, "SIM_WORLD_NATIVE_REWRITE_SEAL_GENERATION");
+}
+
+pub(super) fn rewrite_standing_generation(lock: &File) {
+    rewrite_once(lock, "SIM_WORLD_NATIVE_REWRITE_STANDING_GENERATION");
+}
+
+fn rewrite_once(lock: &File, name: &str) {
+    if std::env::var_os(name).is_none() {
+        return;
+    }
+    static SEAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static STANDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let once = if name.ends_with("SEAL_GENERATION") {
+        &SEAL
+    } else {
+        &STANDING
+    };
+    if once.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut file) = lock.try_clone() else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return;
+    }
+    let text = format!("{}\n", "c".repeat(64));
+    let _ = file.write_all(text.as_bytes());
+    let _ = file.sync_all();
+}
+
+pub(super) fn extend_held_head(head: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_EXTEND_HELD_HEAD").is_none() {
+        return;
+    }
+    let Ok(mut file) = head.try_clone() else {
+        return;
+    };
+    if file.seek(SeekFrom::End(0)).is_err() {
+        return;
+    }
+    let _ = file.write_all(b"x");
+}
+
 pub(super) fn rewrite_generation_early(lock: &File) {
     if std::env::var_os("SIM_WORLD_NATIVE_REWRITE_BEFORE_VIEW").is_none() {
         return;
