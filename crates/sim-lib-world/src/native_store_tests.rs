@@ -145,16 +145,7 @@ fn cold_early_native_writes_nothing() {
     let line = fact(&early);
     assert_eq!(value(&line, "tag"), "world/converge-gap-v1");
     assert_eq!(value(&line, "reason"), "native-uncommitted");
-    let entries = fs::read_dir(&dir)
-        .expect("dir")
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| !name.starts_with('.'))
-        })
-        .count();
+    let entries = fs::read_dir(&dir).expect("dir").flatten().count();
     assert_eq!(entries, 0);
     let _ = fs::remove_dir_all(dir);
 }
@@ -303,6 +294,162 @@ fn a_planted_temp_symlink_is_not_truncated() {
     );
     assert_eq!(fs::read(dir.join("sentinel")).expect("sentinel"), b"kept");
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cold_planted_commit_does_not_unlock_native() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let dir = scratch("planted");
+    write_mode(&dir.join("converge-preserve"), 0o600);
+    let native = fact(&spawn(
+        &dir,
+        "native",
+        "converge::native_store::tests::cold_planted_commit_does_not_unlock_native",
+    ));
+    assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
+    assert_eq!(value(&native, "reason"), "native-uncommitted");
+    assert_eq!(
+        fs::read(dir.join("converge-preserve")).expect("planted"),
+        b"committed\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cold_loose_marker_is_not_replaced() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let dir = scratch("loose");
+    let marker = dir.join("converge-preserve");
+    write_mode(&marker, 0o644);
+    let line = fact(&spawn(
+        &dir,
+        "preserve",
+        "converge::native_store::tests::cold_loose_marker_is_not_replaced",
+    ));
+    assert_eq!(value(&line, "tag"), "world/converge-gap-v1");
+    assert_eq!(value(&line, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("marker"), b"committed\n");
+    assert_eq!(
+        fs::metadata(&marker).expect("meta").permissions().mode() & 0o777,
+        0o644
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cold_symlink_marker_is_not_replaced() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let dir = scratch("symlink-marker");
+    let sentinel = dir.join("sentinel");
+    fs::write(&sentinel, b"kept").expect("sentinel");
+    symlink(&sentinel, dir.join("converge-preserve")).expect("symlink");
+    let line = fact(&spawn(
+        &dir,
+        "preserve",
+        "converge::native_store::tests::cold_symlink_marker_is_not_replaced",
+    ));
+    assert_eq!(value(&line, "tag"), "world/converge-gap-v1");
+    assert_eq!(value(&line, "reason"), "native-unretained");
+    assert_eq!(fs::read(&sentinel).expect("sentinel"), b"kept");
+    assert!(
+        fs::symlink_metadata(dir.join("converge-preserve"))
+            .expect("link")
+            .file_type()
+            .is_symlink()
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cold_failed_sync_creates_no_directory() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("fail") => {
+            print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let parent = scratch("create-parent");
+    let missing = parent.join("state");
+    let line = fact(&spawn_env(
+        &missing,
+        "fail",
+        "converge::native_store::tests::cold_failed_sync_creates_no_directory",
+        &[("SIM_WORLD_NATIVE_FAIL_SYNC", "1")],
+    ));
+    assert_eq!(value(&line, "tag"), "world/converge-gap-v1");
+    assert_eq!(value(&line, "reason"), "native-unretained");
+    assert!(!missing.exists());
+    let _ = fs::remove_dir_all(parent);
+}
+
+#[test]
+fn exclusive_collision_keeps_the_existing_file() {
+    let dir = scratch("collision");
+    let name = ".converge-preserve.occupied";
+    let path = dir.join(name);
+    fs::write(&path, b"kept").expect("sentinel");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+    let state = super::open_state(&dir, false).expect("state");
+    assert!(super::exclusive_create(&state, name).is_none());
+    assert_eq!(fs::read(&path).expect("sentinel"), b"kept");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_trailing_slash_on_a_symlink_is_not_a_state_directory() {
+    let dir = scratch("slash-real");
+    let parent = scratch("slash-link");
+    let link = parent.join("state");
+    symlink(&dir, &link).expect("symlink");
+    let mut slashed = link.into_os_string();
+    slashed.push("/");
+    assert!(!super::note_at(
+        super::Place::Dir(PathBuf::from(slashed)),
+        "converge",
+        "preserve"
+    ));
+    assert_eq!(fs::read_dir(&dir).expect("dir").flatten().count(), 0);
+    let mut real = dir.clone().into_os_string();
+    real.push("/");
+    assert!(super::note_at(
+        super::Place::Dir(PathBuf::from(real)),
+        "converge",
+        "preserve"
+    ));
+    assert_eq!(
+        fs::read(dir.join("converge-preserve")).expect("marker"),
+        b"committed\n"
+    );
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(parent);
+}
+
+fn write_mode(path: &Path, mode: u32) {
+    fs::write(path, b"committed\n").expect("marker");
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("mode");
 }
 
 fn write_private(path: &Path) {
