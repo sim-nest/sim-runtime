@@ -145,11 +145,47 @@ pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> bool {
     if !receipt_is(dir, BAK.1, receipt.as_bytes()) || !receipt_is(dir, BAK.2, receipt.as_bytes()) {
         return false;
     }
-    copy_name(dir, BAK.1, PRIMARY.1)
-        && copy_name(dir, BAK.2, PRIMARY.2)
+    if !copy_name(dir, BAK.1, PRIMARY.1) || !super::lock_bound(dir, lock) {
+        return false;
+    }
+    // A lock change after the head is restored must not replace seal.
+    if detach_before_seal_restore(dir) || !super::lock_bound(dir, lock) {
+        return false;
+    }
+    copy_name(dir, BAK.2, PRIMARY.2)
         && super::sync_directory(dir)
         && super::lock_bound(dir, lock)
         && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
+}
+
+fn detach_before_seal_restore(dir: &File) -> bool {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_SEAL_RESTORE").is_none() {
+            return false;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let replacement = super::temp_name();
+        if super::exclusive_create(dir, &replacement).is_none() {
+            return false;
+        }
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+        false
+    }
 }
 
 fn receipt_is(dir: &File, name: &str, receipt: &[u8]) -> bool {

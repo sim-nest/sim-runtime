@@ -388,6 +388,11 @@ fn lock_file(dir: &File, write: bool) -> Option<File> {
         FlockOperation::LockShared
     };
     flock(&file, operation).ok()?;
+    // The generation is durable only after a sync while this flock is held.
+    // A sync before the flock can observe bytes a cooperator has not synced.
+    if !sync_lock_file(&file) {
+        return None;
+    }
     let after = fstat(dir).ok()?;
     let locked = fstat(&file).ok()?;
     let named = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW).ok()?;
@@ -438,6 +443,10 @@ fn lock_ready(dir: &File) -> bool {
 pub(super) fn sync_lock_file(file: &File) -> bool {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LOCK_SYNC").is_some() {
+        return false;
+    }
+    #[cfg(test)]
+    if hooks::fail_second_lock_sync() {
         return false;
     }
     sync_file(file)
@@ -561,6 +570,10 @@ enum LedgerRead {
 }
 
 fn read_ledger(dir: &File) -> Option<LedgerRead> {
+    #[cfg(test)]
+    if hooks::consume_next_ledger_miss() {
+        return None;
+    }
     #[cfg(test)]
     if PUBLISHED_LEDGER_BLOCK.load(std::sync::atomic::Ordering::Relaxed) {
         return None;

@@ -72,3 +72,23 @@ pub(super) fn rewrite_generation(lock: &File) {
     let _ = file.write_all(text.as_bytes());
     let _ = file.sync_all();
 }
+
+pub(super) fn fail_second_lock_sync() -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_LOCK_SYNC").is_none() {
+        return false;
+    }
+    static SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    SYNCS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1
+}
+
+static NEXT_LEDGER_MISS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_next_ledger_read_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LEDGER_AFTER_PUT").is_some() {
+        NEXT_LEDGER_MISS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_next_ledger_miss() -> bool {
+    NEXT_LEDGER_MISS.swap(false, std::sync::atomic::Ordering::Relaxed)
+}

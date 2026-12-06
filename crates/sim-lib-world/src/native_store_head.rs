@@ -392,6 +392,13 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
         return HeadPut::Unconfirmed;
     }
     let Some(generation_id) = published_generation(dir, expected) else {
+        // The receipts are installed, but this process did not read the
+        // ledger. Leaving them would let a later process treat the failed
+        // install as zero work. Do not remove them after the lock detaches.
+        if super::lock_bound(dir, lock) {
+            let _ = super::unlink_if_same(dir, SEAL, &file);
+            withdraw_head(dir);
+        }
         return HeadPut::Unconfirmed;
     };
     if generation(lock).as_deref() == Some(generation_id.as_str()) {
@@ -399,6 +406,19 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
     } else {
         HeadPut::Unconfirmed
     }
+}
+
+fn withdraw_head(dir: &File) {
+    let Ok(fd) = openat(
+        dir,
+        HEAD,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let head = File::from(fd);
+    let _ = super::unlink_if_same(dir, HEAD, &head);
 }
 
 fn published_generation(dir: &File, expected: &str) -> Option<String> {

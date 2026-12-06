@@ -356,27 +356,28 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
     if !super::lock_bound(dir, lock) {
         return;
     }
-    // A failed read is not proof that the primary bytes are disposable.
-    // Replacing the name first would make the later visibility check
-    // observe only the rollback payload.
-    if super::read_ledger(dir).is_none() {
-        return;
+    match prior_seen(dir, prior) {
+        // A failed read is not a different ledger. Do not replace the name.
+        PriorSeen::Unreadable => return,
+        PriorSeen::Yes if super::lock_bound(dir, lock) => {
+            let _ = super::stage::restore_primary_receipts(dir, lock);
+            return;
+        }
+        PriorSeen::Yes | PriorSeen::No => {}
     }
-    let already = prior_visible(dir, prior) && super::lock_bound(dir, lock);
-    let restored = already
-        || (!restore_blocked()
-            && put_prior(dir, prior)
-            && !plant_empty_ledger(dir)
-            && prior_visible(dir, prior)
-            && super::lock_bound(dir, lock));
-    if restored {
-        // The entry id stays. A missing primary head still has to name it
-        // before a later writer can report the original law.
-        let _ = super::stage::restore_primary_receipts(dir, lock);
-        return;
+    if !restore_blocked() && put_prior(dir, prior) {
+        let _ = plant_empty_ledger(dir);
     }
     if !super::lock_bound(dir, lock) {
         return;
+    }
+    match prior_seen(dir, prior) {
+        PriorSeen::Unreadable => return,
+        PriorSeen::Yes => {
+            let _ = super::stage::restore_primary_receipts(dir, lock);
+            return;
+        }
+        PriorSeen::No => {}
     }
     if !matches!(
         super::stage::recover(dir, lock),
@@ -440,14 +441,37 @@ fn put_prior(dir: &File, prior: &[u8]) -> bool {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return false;
     }
-    super::sync_directory(dir)
+    let synced = super::sync_directory(dir);
+    if synced {
+        #[cfg(test)]
+        super::hooks::arm_next_ledger_read_fail();
+    }
+    synced
 }
 
-fn prior_visible(dir: &File, prior: &[u8]) -> bool {
+enum PriorSeen {
+    Yes,
+    No,
+    Unreadable,
+}
+
+fn prior_seen(dir: &File, prior: &[u8]) -> PriorSeen {
     match super::read_ledger(dir) {
-        Some(super::LedgerRead::Absent) => prior.is_empty(),
-        Some(super::LedgerRead::Present(bytes)) => !prior.is_empty() && bytes == prior,
-        None => false,
+        None => PriorSeen::Unreadable,
+        Some(super::LedgerRead::Absent) => {
+            if prior.is_empty() {
+                PriorSeen::Yes
+            } else {
+                PriorSeen::No
+            }
+        }
+        Some(super::LedgerRead::Present(bytes)) => {
+            if !prior.is_empty() && bytes == prior {
+                PriorSeen::Yes
+            } else {
+                PriorSeen::No
+            }
+        }
     }
 }
 

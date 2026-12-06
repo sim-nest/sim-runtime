@@ -7,8 +7,9 @@
 //!
 //! The writer keeps the directory descriptor it opened. A different inode
 //! at the final name is moved aside. A failed parent sync does not leave
-//! that substitute at the final name. A swap before the first open is not
-//! observed.
+//! that substitute at the final name. A stat failure after the name is
+//! published leaves that name in place. A swap before the first open is
+//! not observed.
 
 use std::fs::File;
 
@@ -73,25 +74,88 @@ pub(super) fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<Fil
     }
     #[cfg(test)]
     note_final_inode(parent, name, &created);
-    if !same_inode(parent, name, &created) || !super::private_dir_file(&file) {
-        discard_other(parent, name);
-        let _ = super::sync_directory(parent);
+    if published_rejected(parent, name, &created, &file, true) {
         return None;
     }
     if !finish_sync(parent, name) {
-        if same_inode(parent, name, &created) {
-            remove_dir_if_same(parent, name, &created);
-        } else {
-            discard_other(parent, name);
+        match named_inode(parent, name, &created) {
+            Named::Same => remove_dir_if_same(parent, name, &created),
+            Named::Other => discard_other(parent, name),
+            Named::Unreadable => {}
         }
         let _ = super::sync_file(parent);
         return None;
     }
-    if !same_inode(parent, name, &created) || !super::private_dir_file(&file) {
-        discard_other(parent, name);
+    if published_rejected(parent, name, &created, &file, false) {
         return None;
     }
     Some(file)
+}
+
+fn published_rejected(
+    parent: &File,
+    name: &std::ffi::OsStr,
+    created: &rustix::fs::Stat,
+    file: &File,
+    sync: bool,
+) -> bool {
+    match named_inode(parent, name, created) {
+        Named::Unreadable => true,
+        Named::Same if super::private_dir_file(file) => false,
+        Named::Same | Named::Other => {
+            discard_other(parent, name);
+            if sync {
+                let _ = super::sync_directory(parent);
+            }
+            true
+        }
+    }
+}
+
+enum Named {
+    Same,
+    Other,
+    Unreadable,
+}
+
+fn named_inode(parent: &File, name: &std::ffi::OsStr, created: &rustix::fs::Stat) -> Named {
+    #[cfg(test)]
+    if let Some(forced) = force_dir_stat(parent, name) {
+        return forced;
+    }
+    match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if stat.st_dev == created.st_dev && stat.st_ino == created.st_ino => Named::Same,
+        Ok(_) => Named::Other,
+        Err(_) => Named::Unreadable,
+    }
+}
+
+#[cfg(test)]
+fn force_dir_stat(parent: &File, name: &std::ffi::OsStr) -> Option<Named> {
+    use std::io::Write;
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_DIR_STAT")?;
+    let text = name.to_string_lossy();
+    if text.starts_with(".n.") {
+        return None;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    if let Ok(fd) = openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        let dir = File::from(fd);
+        if let Some(mut created) = super::exclusive_create(&dir, "cooperator")
+            && created.write_all(b"kept\n").is_ok()
+        {
+            let _ = super::sync_file(&created);
+        }
+    }
+    Some(Named::Unreadable)
 }
 
 fn finish_sync(parent: &File, name: &std::ffi::OsStr) -> bool {
