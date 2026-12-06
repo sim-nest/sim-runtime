@@ -14,6 +14,9 @@ use sim_kernel::Datum;
 #[path = "native_store_epoch_tests.rs"]
 mod epoch;
 
+#[path = "native_store_install_tests.rs"]
+mod install;
+
 #[test]
 fn an_empty_home_does_not_report_retention() {
     assert!(matches!(
@@ -408,6 +411,43 @@ fn cold_failed_sync_creates_no_directory() {
     let left = fs::read_dir(&parent).expect("parent").flatten().count();
     assert_eq!(left, 0);
     let _ = fs::remove_dir_all(parent);
+}
+
+#[test]
+fn empty_present_ledger_is_not_a_restored_absence() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("fail") => {
+            print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("native") => {
+            print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let dir = scratch("empty-restore");
+    let name = "converge::native_store::tests::empty_present_ledger_is_not_a_restored_absence";
+    let failed = fact(&spawn_env(
+        &dir,
+        "fail",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_PLANT_EMPTY", "1"),
+        ],
+    ));
+    assert_eq!(value(&failed, "reason"), "native-unretained");
+    assert_eq!(
+        fs::read(dir.join(".planted")).expect("planted"),
+        b"planted\n"
+    );
+    assert!(!dir.join("ledger").exists());
+    assert!(!dir.join("head").exists());
+    let native = fact(&spawn(&dir, "native", name));
+    assert_eq!(value(&native, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

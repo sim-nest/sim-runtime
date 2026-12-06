@@ -34,6 +34,7 @@ pub(super) enum HeadPut {
     Durable,
     Absent,
     Unconfirmed,
+    Rejected,
 }
 
 pub(super) fn fresh_id() -> Option<String> {
@@ -57,7 +58,11 @@ pub(super) fn encode(dev: u64, ino: u64, id: &str, laws: &[String]) -> Option<Ve
 }
 
 pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
-    if bytes.is_empty() || bytes.len() > super::LEDGER_LIMIT as usize || !bytes.ends_with(b"\n") {
+    if bytes.is_empty()
+        || bytes.len() > super::LEDGER_LIMIT as usize
+        || !bytes.ends_with(b"\n")
+        || bytes.contains(&b'\r')
+    {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
@@ -101,7 +106,11 @@ pub(super) fn head_matches(dir: &File, ledger: &[u8]) -> bool {
     read_head(dir).is_some_and(|got| got == digest(ledger))
 }
 
-pub(super) fn publish_head(dir: &File, ledger: &[u8]) -> HeadPut {
+pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD").is_some() {
+        std::process::exit(91);
+    }
     let text = format!("sha256 {}\n", digest(ledger));
     let temp = super::temp_name();
     let Some(mut file) = super::exclusive_create(dir, &temp) else {
@@ -114,17 +123,62 @@ pub(super) fn publish_head(dir: &File, ledger: &[u8]) -> HeadPut {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Absent;
     }
+    if !super::lock_bound(dir, lock) {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return HeadPut::Absent;
+    }
+    detach_before_head_rename(dir);
+    if !super::lock_bound(dir, lock) {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return HeadPut::Absent;
+    }
     if renameat_with(dir, temp.as_str(), dir, HEAD, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Absent;
     }
-    if super::sync_directory(dir) {
+    let synced = super::sync_directory(dir);
+    if !super::lock_bound(dir, lock) {
+        if super::unlink_if_same(dir, HEAD, &file) && head_absent(dir) && super::sync_directory(dir)
+        {
+            return HeadPut::Absent;
+        }
+        return HeadPut::Rejected;
+    }
+    if synced {
         return HeadPut::Durable;
     }
     if super::unlink_if_same(dir, HEAD, &file) && head_absent(dir) && super::sync_directory(dir) {
         return HeadPut::Absent;
     }
     HeadPut::Unconfirmed
+}
+
+fn detach_before_head_rename(dir: &File) {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD").is_none() {
+            return;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let replacement = super::temp_name();
+        if super::exclusive_create(dir, &replacement).is_none() {
+            return;
+        }
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+    }
 }
 
 fn digest(bytes: &[u8]) -> String {

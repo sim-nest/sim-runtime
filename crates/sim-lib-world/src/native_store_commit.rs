@@ -243,7 +243,14 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
             let Some(parsed) = super::head::parse(&bytes) else {
                 return LinePublish::Failed;
             };
-            (bytes, parsed.laws)
+            let committed = if super::head::matches_lock(lock, parsed.dev, parsed.ino)
+                && super::head::head_matches(dir, &bytes)
+            {
+                parsed.laws
+            } else {
+                Vec::new()
+            };
+            (bytes, committed)
         }
     };
     let line = format!("{kind}-{case}");
@@ -276,9 +283,9 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     if still.st_dev != locked.st_dev || still.st_ino != locked.st_ino {
         return LinePublish::Installed;
     }
-    match super::head::publish_head(dir, &bytes) {
+    match super::head::publish_head(dir, lock, &bytes) {
         super::head::HeadPut::Durable | super::head::HeadPut::Unconfirmed => LinePublish::Standing,
-        super::head::HeadPut::Absent => LinePublish::Installed,
+        super::head::HeadPut::Absent | super::head::HeadPut::Rejected => LinePublish::Installed,
     }
 }
 
@@ -348,10 +355,39 @@ fn replace_ledger(dir: &File, bytes: &[u8], prior: &[u8], commit_sync: bool) -> 
 }
 
 fn restore_prior(dir: &File, prior: &[u8]) {
-    if !restore_blocked() && put_prior(dir, prior) && prior_visible(dir, prior) {
+    if !restore_blocked()
+        && put_prior(dir, prior)
+        && !plant_empty_ledger(dir)
+        && prior_visible(dir, prior)
+    {
         return;
     }
     let _ = hide_ledger(dir);
+}
+
+fn plant_empty_ledger(dir: &File) -> bool {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_PLANT_EMPTY").is_none() {
+            return false;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let Some(mut mark) = super::exclusive_create(dir, ".planted") else {
+            return false;
+        };
+        if mark.write_all(b"planted\n").is_err() {
+            return false;
+        }
+        super::exclusive_create(dir, LEDGER).is_some()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+        false
+    }
 }
 
 fn restore_blocked() -> bool {
@@ -388,7 +424,7 @@ fn put_prior(dir: &File, prior: &[u8]) -> bool {
 fn prior_visible(dir: &File, prior: &[u8]) -> bool {
     match super::read_ledger(dir) {
         Some(super::LedgerRead::Absent) => prior.is_empty(),
-        Some(super::LedgerRead::Present(bytes)) => bytes == prior,
+        Some(super::LedgerRead::Present(bytes)) => !prior.is_empty() && bytes == prior,
         None => false,
     }
 }
@@ -398,8 +434,10 @@ fn hide_ledger(dir: &File) -> bool {
         return false;
     }
     let hold = super::temp_name();
-    if renameat_with(dir, LEDGER, dir, hold.as_str(), RenameFlags::NOREPLACE).is_err() {
-        return remove_ledger(dir) && super::sync_directory(dir);
+    if renameat_with(dir, LEDGER, dir, hold.as_str(), RenameFlags::NOREPLACE).is_err()
+        && !(remove_ledger(dir) && super::sync_directory(dir))
+    {
+        return false;
     }
     if !super::sync_directory(dir) {
         return false;
@@ -448,17 +486,16 @@ fn remove_ledger(dir: &File) -> bool {
         Err(Errno::NOENT) => return true,
         Err(_) => return false,
     };
-    let Ok(opened) = fstat(&file) else {
+    if fstat(&file).is_err() {
         return false;
-    };
+    }
     if !super::unlink_if_same(dir, LEDGER, &file) {
         return false;
     }
-    match statat(dir, LEDGER, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => true,
-        Ok(stat) => stat.st_dev != opened.st_dev || stat.st_ino != opened.st_ino,
-        Err(_) => false,
-    }
+    matches!(
+        statat(dir, LEDGER, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
 }
 
 fn detach_after_line(dir: &File) {

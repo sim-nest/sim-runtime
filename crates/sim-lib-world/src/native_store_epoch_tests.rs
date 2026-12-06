@@ -293,6 +293,7 @@ fn rejected_publish_windows_leave_no_commit() {
         }
         Some("mkdir") => {
             super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            println!("SUBSTITUTE {}", super::super::published_other());
             return;
         }
         Some(other) => panic!("unexpected child {other}"),
@@ -385,14 +386,19 @@ fn rejected_publish_windows_leave_no_commit() {
 
     let parent = super::scratch("mkdir-swap");
     let state = parent.join("state");
-    let created = super::fact(&super::spawn_env(
+    let created_output = super::spawn_env(
         &state,
         "mkdir",
         name,
         &[("SIM_WORLD_NATIVE_REPLACE_MKDIR", "1")],
-    ));
+    );
+    let created = super::fact(&created_output);
     assert_eq!(super::value(&created, "reason"), "native-unretained");
     assert!(!state.exists());
+    assert!(
+        created_output.contains("SUBSTITUTE false"),
+        "{created_output}"
+    );
 
     let chmod_dir = super::scratch("chmod-pending");
     fs::write(chmod_dir.join("converge-preserve"), b"pending!!\n").expect("pending");

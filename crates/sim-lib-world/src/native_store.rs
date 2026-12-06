@@ -26,8 +26,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, fstat, fsync, mkdirat,
-    open, openat, renameat_with, statat, unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, fchmod, flock, fstat, fsync,
+    mkdirat, open, openat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -215,7 +215,17 @@ fn exclusive_create(dir: &File, name: &str) -> Option<File> {
         Mode::from_raw_mode(0o600),
     )
     .ok()?;
-    Some(File::from(fd))
+    let file = File::from(fd);
+    if fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
+        let _ = unlink_if_same(dir, name, &file);
+        return None;
+    }
+    let stat = fstat(&file).ok()?;
+    if mode_bits(stat.st_mode) != 0o600 {
+        let _ = unlink_if_same(dir, name, &file);
+        return None;
+    }
+    Some(file)
 }
 
 fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
@@ -331,14 +341,28 @@ fn ensure_dir(path: &Path) -> Option<File> {
 fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
     let temp = temp_name();
     mkdirat(parent, temp.as_str(), Mode::from_raw_mode(0o700)).ok()?;
-    let fd = openat(
+    let first = statat(parent, temp.as_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    let fd = match openat(
         parent,
         temp.as_str(),
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )
-    .ok()?;
+    ) {
+        Ok(fd) => fd,
+        Err(_) => {
+            remove_dir_if_same(parent, temp.as_str(), &first);
+            return None;
+        }
+    };
     let file = File::from(fd);
+    let opened = fstat(&file).ok()?;
+    if opened.st_dev != first.st_dev || opened.st_ino != first.st_ino {
+        return None;
+    }
+    if fchmod(&file, Mode::from_raw_mode(0o700)).is_err() {
+        remove_dir_if_same(parent, temp.as_str(), &opened);
+        return None;
+    }
     let created = fstat(&file).ok()?;
     if !same_inode(parent, temp.as_str(), &created) || !private_dir(&created) {
         remove_dir_if_same(parent, temp.as_str(), &created);
@@ -348,17 +372,23 @@ fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
         remove_dir_if_same(parent, temp.as_str(), &created);
         return None;
     }
-    if !same_inode(parent, temp.as_str(), &created) {
+    if !same_inode(parent, temp.as_str(), &created) || !private_dir_file(&file) {
         remove_dir_if_same(parent, temp.as_str(), &created);
         return None;
     }
     #[cfg(test)]
     replace_temp_dir(parent, temp.as_str());
+    if !same_inode(parent, temp.as_str(), &created) || !private_dir_file(&file) {
+        remove_dir_if_same(parent, temp.as_str(), &created);
+        return None;
+    }
     if renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE).is_err() {
         remove_dir_if_same(parent, temp.as_str(), &created);
         let _ = sync_file(parent);
         return None;
     }
+    #[cfg(test)]
+    note_final_inode(parent, name, &created);
     if !same_inode(parent, name, &created) || !private_dir_file(&file) {
         discard_other(parent, name);
         let _ = sync_directory(parent);
@@ -400,6 +430,24 @@ fn remove_dir_if_same(
 fn discard_other(parent: &File, name: &std::ffi::OsStr) {
     let aside = temp_name();
     let _ = renameat_with(parent, name, parent, aside.as_str(), RenameFlags::NOREPLACE);
+}
+
+#[cfg(test)]
+static PUBLISHED_OTHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn published_other() -> bool {
+    PUBLISHED_OTHER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn note_final_inode(parent: &File, name: &std::ffi::OsStr, created: &rustix::fs::Stat) {
+    let Ok(named) = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return;
+    };
+    if named.st_dev != created.st_dev || named.st_ino != created.st_ino {
+        PUBLISHED_OTHER.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
@@ -450,6 +498,9 @@ fn lock_file(dir: &File, write: bool) -> Option<File> {
     }
     let fd = openat(dir, ".lock", flags, Mode::from_raw_mode(0o600)).ok()?;
     let file = File::from(fd);
+    if write && fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
+        return None;
+    }
     let operation = if write {
         FlockOperation::LockExclusive
     } else {
