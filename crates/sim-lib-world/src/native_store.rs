@@ -525,7 +525,7 @@ fn sync_marker_read(file: &File) -> bool {
         return false;
     }
     #[cfg(test)]
-    if hooks::consume_final_marker_fail() {
+    if hooks::consume_final_marker_fail() || hooks::consume_marker_classify_fail() {
         return false;
     }
     true

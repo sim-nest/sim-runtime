@@ -176,6 +176,49 @@ pub(super) fn consume_second_view_sync() -> bool {
     SECOND_VIEW_SYNC.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+static MARKER_CLASSIFY_FAILS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_marker_classify_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_MARKER_CLASSIFY").is_some() {
+        MARKER_CLASSIFY_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_marker_classify_fail() -> bool {
+    MARKER_CLASSIFY_FAILS.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn withdraw_open_blocked() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_OPEN").is_some()
+}
+
+pub(super) fn fail_seal_create() -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn detach_during_marker_sync(dir: &File) -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_DURING_MARKER_SYNC").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_none() {
+        return false;
+    }
+    renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    )
+    .is_ok()
 }

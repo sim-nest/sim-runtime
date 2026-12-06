@@ -3,15 +3,6 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Publication receipt for one native ledger install.
-//!
-//! Each install carries a fresh publication id inside the ledger bytes.
-//! The head and the seal name the SHA-256 of those bytes. The lock line
-//! also carries the lock file's generation. A later process accepts a law
-//! only when the seal matches the head, the generation still matches, and
-//! the writer finished the directory sync. A new install never reuses that
-//! id or that generation.
-
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -221,8 +212,7 @@ pub(super) fn ensure_ready_lock(dir: &File) -> Option<()> {
                 if rewrite_lock(&existing, dir) {
                     return Some(());
                 }
-                // The bytes just written may still be only in cache.
-                // The same inode is not durable. A different name can be.
+
                 let Ok(opened) = fstat(&existing) else {
                     return None;
                 };
@@ -351,7 +341,17 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
 
 fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
     let temp = super::temp_name();
-    let Some(mut file) = super::exclusive_create(dir, &temp) else {
+    #[cfg(test)]
+    let blocked = super::hooks::fail_seal_create();
+    #[cfg(not(test))]
+    let blocked = false;
+    let created = if blocked {
+        None
+    } else {
+        super::exclusive_create(dir, &temp)
+    };
+    let Some(mut file) = created else {
+        drop_head(dir, lock, head);
         return HeadPut::Unconfirmed;
     };
     if file.write_all(text.as_bytes()).is_err()
@@ -359,6 +359,7 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
         || !super::sync_directory(dir)
     {
         let _ = super::unlink_if_same(dir, &temp, &file);
+        drop_head(dir, lock, head);
         return HeadPut::Unconfirmed;
     }
     if !super::lock_bound(dir, lock) {
@@ -366,6 +367,7 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
     }
     if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
+        drop_head(dir, lock, head);
         return HeadPut::Unconfirmed;
     }
     if !super::lock_bound(dir, lock) {
@@ -376,8 +378,6 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
         return HeadPut::Unconfirmed;
     }
     if !synced {
-        // The head is already published. Rollback of an absent ledger
-        // must not leave that head as the only receipt.
         return if clear_live_receipts(dir, lock, head, &file) {
             HeadPut::Absent
         } else {
@@ -395,24 +395,29 @@ fn publish_seal(dir: &File, lock: &File, head: &File, text: &str) -> HeadPut {
         return HeadPut::Unconfirmed;
     }
     if sealed.as_deref() != Some(expected) {
-        // The seal name was published, but this process did not read it.
-        // Unlink through the descriptors already held. A later open can
-        // fail while those descriptors are still live, and the receipts
-        // would then survive rollback of an absent ledger.
         let _ = clear_live_receipts(dir, lock, head, &file);
         return HeadPut::Unconfirmed;
     }
     let Some(generation_id) = published_generation(dir, expected) else {
-        // The receipts are installed, but this process did not read the
-        // ledger. Leaving them would let a later process treat the failed
-        // install as zero work. Do not remove them after the lock detaches.
         withdraw_unconfirmed(dir, lock);
         return HeadPut::Unconfirmed;
     };
-    if generation(lock).as_deref() == Some(generation_id.as_str()) {
+    if generation(lock).as_deref() != Some(generation_id.as_str()) {
+        return HeadPut::Unconfirmed;
+    }
+    if super::commit::installed_view(dir, lock) {
         HeadPut::Durable
     } else {
+        let _ = clear_live_receipts(dir, lock, head, &file);
         HeadPut::Unconfirmed
+    }
+}
+
+fn drop_head(dir: &File, lock: &File, head: &File) {
+    let held = super::lock_bound(dir, lock);
+    let removed = held && super::unlink_if_same(dir, HEAD, head) && name_absent(dir, HEAD);
+    if removed && super::lock_bound(dir, lock) {
+        let _ = super::sync_directory(dir);
     }
 }
 
@@ -449,6 +454,8 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> boo
     if !super::lock_bound(dir, lock) {
         return false;
     }
+    #[cfg(test)]
+    mark_withdraw_sync(dir);
     let _ = super::sync_directory(dir);
     name_absent(dir, SEAL) && name_absent(dir, HEAD)
 }

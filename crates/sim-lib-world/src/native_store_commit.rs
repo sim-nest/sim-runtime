@@ -45,7 +45,7 @@ pub(super) fn commit_case(
         ) {
             return false;
         }
-        if !publish_marker(dir, &name, expected) {
+        if !publish_marker(dir, lock, &name, expected) {
             return false;
         }
         true
@@ -71,9 +71,16 @@ pub(super) fn commit_case(
         }
         WriterView::Missing => {}
     }
+    #[cfg(test)]
+    super::hooks::arm_marker_classify_fail();
     if !super::lock_bound(dir, lock)
         || !matches!(super::classify(dir, &name), super::MarkerKind::Committed)
     {
+        // A transient marker read is not a committed marker. Leaving the
+        // name this call just published lets a later reader accept a backup.
+        if published_marker && super::lock_bound(dir, lock) {
+            hide_new_marker(dir, lock, &name);
+        }
         return false;
     }
     match add_line(dir, lock, kind, case) {
@@ -124,6 +131,22 @@ fn detach_prior_guard(dir: &File) -> bool {
         let _ = dir;
         false
     }
+}
+
+pub(super) fn installed_view(dir: &File, lock: &File) -> bool {
+    #[cfg(test)]
+    super::stage::arm_final_view_fail();
+    #[cfg(test)]
+    super::hooks::arm_final_marker_fail();
+    let (entries, generation) = match super::stage::primary_observed(dir, lock) {
+        super::stage::Observed::Sealed(entries, generation) => (entries, generation),
+        super::stage::Observed::Open | super::stage::Observed::Unreadable => return false,
+    };
+    let markers = !entries.is_empty()
+        && entries
+            .iter()
+            .all(|entry| matches!(super::classify(dir, entry), super::MarkerKind::Committed));
+    markers && super::same_generation(lock, &generation) && super::lock_bound(dir, lock)
 }
 
 fn standing_view(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
@@ -187,7 +210,7 @@ pub(super) fn publish_ledger_line(dir: &File, kind: &str, case: &str) -> bool {
     )
 }
 
-fn publish_marker(dir: &File, name: &str, expected: super::MarkerKind) -> bool {
+fn publish_marker(dir: &File, lock: &File, name: &str, expected: super::MarkerKind) -> bool {
     let temp = super::temp_name();
     let Some(mut file) = super::exclusive_create(dir, &temp) else {
         return false;
@@ -208,8 +231,12 @@ fn publish_marker(dir: &File, name: &str, expected: super::MarkerKind) -> bool {
     if sync_marker_directory(dir) {
         return true;
     }
-    let _ = super::unlink_if_same(dir, name, &file);
-    let _ = super::sync_directory(dir);
+    // The marker is already at its name. A lock change during the sync
+    // means this writer no longer owns cleanup.
+    if super::lock_bound(dir, lock) {
+        let _ = super::unlink_if_same(dir, name, &file);
+        let _ = super::sync_directory(dir);
+    }
     false
 }
 
@@ -645,6 +672,10 @@ fn ledger_contains(dir: &File, line: &str) -> Option<bool> {
 fn sync_marker_directory(dir: &File) -> bool {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_MARKER_DIR_SYNC").is_some() {
+        return false;
+    }
+    #[cfg(test)]
+    if super::hooks::detach_during_marker_sync(dir) {
         return false;
     }
     super::sync_directory(dir)
