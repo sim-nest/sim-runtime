@@ -471,6 +471,165 @@ fn a_failed_withdrawal_sync_keeps_the_first_ledger() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_withdraw_lock_stat_does_not_leave_the_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::receipt::a_withdraw_lock_stat_does_not_leave_the_head";
+    let dir = super::scratch("withdraw-lock-stat");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLISHED_GENERATION", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_WITHDRAW_LOCK_STAT", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "a stat error left the head");
+    assert!(!dir.join("seal").exists(), "a stat error left the seal");
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_withdraw_sync_keeps_the_first_ledger() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::receipt::a_withdraw_sync_keeps_the_first_ledger";
+    let dir = super::scratch("withdraw-gen-sync");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLISHED_GENERATION", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_WITHDRAW_DIR_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the first ledger"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_head_unlink_keeps_the_ledger() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::receipt::a_failed_head_unlink_keeps_the_ledger";
+    let dir = super::scratch("head-unlink");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HEAD_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "the head was removed");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the first ledger"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_absent_seal_on_release_removes_the_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::receipt::a_absent_seal_on_release_removes_the_head";
+    let dir = super::scratch("absent-seal-release");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_DROP_SEAL_BEFORE_RELEASE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "an absent seal left the head");
+    assert!(!dir.join("seal").exists());
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_standing_lock_stat_removes_the_marker() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::receipt::a_standing_lock_stat_removes_the_marker";
+    let dir = super::scratch("standing-marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_STANDING_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("converge-preserve").exists(),
+        "a stat error left the marker"
+    );
+    assert!(!dir.join("head").exists(), "a stat error left the head");
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn assert_kept_attempt(dir: &std::path::Path, failed: &str) {
     assert_eq!(super::value(failed, "reason"), "native-unretained");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");

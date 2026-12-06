@@ -96,7 +96,8 @@ pub(super) fn commit_case(
 }
 
 fn hide_new_marker(dir: &File, lock: &File, name: &str) {
-    if !super::lock_bound(dir, lock) {
+    // A replaced lock leaves the marker. A stat error still opens it.
+    if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
         return;
     }
     let Ok(fd) = openat(
@@ -108,9 +109,20 @@ fn hide_new_marker(dir: &File, lock: &File, name: &str) {
         return;
     };
     let file = File::from(fd);
-    if super::lock_bound(dir, lock) && super::unlink_if_same(dir, name, &file) {
+    if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
+        return;
+    }
+    if super::unlink_if_same(dir, name, &file) {
         let _ = super::sync_directory(dir);
     }
+}
+
+fn marker_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::marker_lock_unreadable() {
+        return super::LockHold::Unreadable;
+    }
+    super::lock_hold(dir, lock)
 }
 
 fn detach_prior_guard(dir: &File) -> bool {

@@ -450,8 +450,7 @@ fn publish_seal(
         return put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed);
     }
     if generation_id.is_none() {
-        withdraw_held(dir, lock, head, &file);
-        return HeadPut::Unconfirmed;
+        return withdraw_held(dir, lock, head, &file);
     }
     if live.as_deref() != generation_id.as_deref() {
         return HeadPut::Changed;
@@ -486,25 +485,36 @@ fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<H
 }
 
 fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
-    let seal_gone = super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL);
-    if !seal_gone {
+    #[cfg(test)]
+    super::hooks::drop_seal_before_release(dir);
+    // An already-absent seal still allows the head removal below.
+    let seal_kept = !super::name_absent(dir, SEAL);
+    if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
         return HeadPut::Unconfirmed;
     }
     #[cfg(test)]
     super::hooks::replace_lock_during_release(dir);
-    // The head stays once the lock inode has changed.
-    if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
-        return HeadPut::Unconfirmed;
+    // The head stays once the lock inode has changed. A stat error does not.
+    match release_hold(dir, lock) {
+        super::LockHold::Replaced => return HeadPut::Unconfirmed,
+        super::LockHold::Same | super::LockHold::Unreadable => {}
     }
-    let head_gone = super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
-    if !head_gone {
-        return HeadPut::Unconfirmed;
+    if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
+        return HeadPut::Unsynced;
     }
     if withdraw_synced(dir) {
         HeadPut::Absent
     } else {
         HeadPut::Unsynced
     }
+}
+
+fn release_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::fail_withdraw_lock_stat() {
+        return super::LockHold::Unreadable;
+    }
+    super::lock_hold(dir, lock)
 }
 
 fn drop_head(dir: &File, lock: &File, head: &File) {
@@ -515,25 +525,15 @@ fn drop_head(dir: &File, lock: &File, head: &File) {
     }
 }
 
-fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) {
-    if !super::lock_bound(dir, lock) {
-        return;
-    }
-    let _ = super::unlink_if_same(dir, SEAL, seal);
-    if !super::lock_bound(dir, lock) {
-        return;
+fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
+    if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
+        return HeadPut::Unconfirmed;
     }
     #[cfg(test)]
-    if super::hooks::detach_before_head_withdraw(dir) {
-        return;
-    }
-    let _ = super::unlink_if_same(dir, HEAD, head);
-    if !super::lock_bound(dir, lock) {
-        return;
-    }
+    let _ = super::hooks::detach_before_head_withdraw(dir);
     #[cfg(test)]
     super::hooks::mark_withdraw_sync(dir);
-    let _ = super::sync_directory(dir);
+    released(dir, lock, head, seal)
 }
 
 enum Clear {
@@ -572,8 +572,12 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
         return Clear::Stopped;
     }
+    #[cfg(test)]
+    if super::hooks::fail_head_unlink() {
+        return Clear::Unsynced;
+    }
     if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
-        return Clear::Stopped;
+        return Clear::Unsynced;
     }
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
         return Clear::Stopped;
@@ -599,6 +603,10 @@ fn withdraw_synced(dir: &File) -> bool {
 }
 
 fn published_generation(dir: &File, expected: &str) -> Option<String> {
+    #[cfg(test)]
+    if super::hooks::fail_published_generation() {
+        return None;
+    }
     let super::LedgerRead::Present(bytes) = super::read_ledger(dir)? else {
         return None;
     };

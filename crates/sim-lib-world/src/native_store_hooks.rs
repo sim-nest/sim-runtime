@@ -368,6 +368,32 @@ pub(super) fn standing_lock_unreadable() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_STANDING_LOCK_STAT").is_some()
 }
 
+pub(super) fn fail_withdraw_lock_stat() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_LOCK_STAT").is_some()
+}
+
+pub(super) fn fail_published_generation() -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_PUBLISHED_GENERATION").is_none() {
+        return false;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn drop_seal_before_release(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_SEAL_BEFORE_RELEASE").is_some() {
+        let _ = unlinkat(dir, "seal", AtFlags::empty());
+    }
+}
+
+pub(super) fn fail_head_unlink() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HEAD_UNLINK").is_some()
+}
+
+pub(super) fn marker_lock_unreadable() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT").is_some()
+}
+
 pub(super) fn fail_withdraw_directory_sync() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_DIR_SYNC").is_some()
 }
