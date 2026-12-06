@@ -3097,7 +3097,13 @@
         }
       ],
       "description": "Loadable read-only semantic projection, explanation, planning, explicit model observation, source-seal, and portable proof surface for SIM.",
-      "features": [],
+      "features": [
+        {
+          "edges": [],
+          "name": "test-support",
+          "workspace_edges": []
+        }
+      ],
       "group": "workspace",
       "manifest": "crates/sim-lib-world/Cargo.toml",
       "name": "sim-lib-world",
@@ -3192,13 +3198,13 @@
         }
       }
     },
-    "generation_timestamp": "2026-12-06T01:00:13+01:00",
+    "generation_timestamp": "2026-12-06T12:31:58+01:00",
     "generator": "xtask repo-contract v1",
-    "git_commit": "2bce02f4d3d4bab99237fdbe7e1dddb08bbb886e",
+    "git_commit": "b14ef67eee58102b454a318739c1bcda0917df3a",
     "regeneration_command": "cargo run -p xtask -- simdoc",
     "repo": "sim-runtime",
     "schema": "sim.provenance.v1",
-    "source_commit": "2bce02f4d3d4bab99237fdbe7e1dddb08bbb886e",
+    "source_commit": "b14ef67eee58102b454a318739c1bcda0917df3a",
     "source_remote": "https://github.com/sim-nest/sim-runtime",
     "validation_commands": [
       "cargo fmt --all --check",
@@ -3214,9 +3220,9 @@
       "cargo run -p xtask -- validation-matrix --check --repo .",
       "cargo run -p xtask -- crate-catalog --check --repo ."
     ],
-    "workspace_hash": "dbdd021bf2c84c54",
+    "workspace_hash": "6cd1eb74513105b0",
     "workspace_hash_algorithm": "fnv1a64",
-    "workspace_hash_input_count": 1058,
+    "workspace_hash_input_count": 1065,
     "workspace_hash_inputs": [
       ".github/workflows/authorship.yml",
       ".github/workflows/ci.yml",
@@ -4020,6 +4026,8 @@
       "crates/sim-lib-world/src/completion/check.rs",
       "crates/sim-lib-world/src/completion/fresh_set.rs",
       "crates/sim-lib-world/src/completion/later_fresh_tests.rs",
+      "crates/sim-lib-world/src/completion/linux_native.rs",
+      "crates/sim-lib-world/src/completion/linux_native_tests.rs",
       "crates/sim-lib-world/src/completion/owner_admit.rs",
       "crates/sim-lib-world/src/completion/owner_admit_tests.rs",
       "crates/sim-lib-world/src/completion/seal.rs",
@@ -4036,8 +4044,11 @@
       "crates/sim-lib-world/src/converge.rs",
       "crates/sim-lib-world/src/converge_drive.rs",
       "crates/sim-lib-world/src/converge_memory.rs",
+      "crates/sim-lib-world/src/converge_native_tests.rs",
       "crates/sim-lib-world/src/deliver.rs",
       "crates/sim-lib-world/src/deliver_memory.rs",
+      "crates/sim-lib-world/src/deliver_native.rs",
+      "crates/sim-lib-world/src/deliver_native_tests.rs",
       "crates/sim-lib-world/src/deliver_run.rs",
       "crates/sim-lib-world/src/deliver_tests.rs",
       "crates/sim-lib-world/src/deliver_view.rs",
@@ -4231,6 +4242,7 @@
       "crates/sim-lib-world/src/recover.rs",
       "crates/sim-lib-world/src/recover_drive.rs",
       "crates/sim-lib-world/src/recover_memory.rs",
+      "crates/sim-lib-world/src/recover_native_tests.rs",
       "crates/sim-lib-world/src/release.rs",
       "crates/sim-lib-world/src/release_tests.rs",
       "crates/sim-lib-world/src/schedule.rs",
@@ -4256,6 +4268,7 @@
       "crates/sim-lib-world/src/stop_ack.rs",
       "crates/sim-lib-world/src/succeed.rs",
       "crates/sim-lib-world/src/succeed_ids.rs",
+      "crates/sim-lib-world/src/succeed_profile.rs",
       "crates/sim-lib-world/src/succeed_tests.rs",
       "crates/sim-lib-world/src/surfaces.rs",
       "crates/sim-lib-world/src/tests.rs",
