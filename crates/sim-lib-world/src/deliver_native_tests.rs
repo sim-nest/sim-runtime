@@ -49,11 +49,34 @@ fn flag(fields: &[(Symbol, Datum)], name: &str) -> bool {
 
 #[test]
 fn native_fixed_before_a_catalog_is_a_gap() {
-    let record = super::native_pass::fixed_record(false);
+    let _reset = CatalogReset;
+    super::native_pass::force_catalog_seen(Some(false));
+    let record = super::catalog("native-fixed").expect("early fixed");
     let fields = rows(&record, "world/deliver-gap-v1");
     assert_eq!(text(fields, "reason"), "native-uncommitted");
     assert_eq!(text(fields, "realization"), "native");
     assert_eq!(number(fields, "effects"), 0);
+    let again = super::catalog("native-fixed").expect("early fixed stays uncached");
+    assert_eq!(
+        text(rows(&again, "world/deliver-gap-v1"), "reason"),
+        "native-uncommitted"
+    );
+    super::native_pass::force_catalog_seen(None);
+    let first = super::catalog("native").expect("native catalog");
+    assert!(!flag(rows(&first, "world/deliver-v1"), "noop"));
+    let second = super::catalog("native-fixed").expect("fixed");
+    let fixed = rows(&second, "world/deliver-v1");
+    assert!(flag(fixed, "noop"));
+    assert_eq!(number(fixed, "effects"), 0);
+    assert_eq!(number(fixed, "subprocesses"), 0);
+}
+
+struct CatalogReset;
+
+impl Drop for CatalogReset {
+    fn drop(&mut self) {
+        super::native_pass::force_catalog_seen(None);
+    }
 }
 
 #[test]

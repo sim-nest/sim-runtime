@@ -26,7 +26,7 @@ fn succession_log(native: bool) -> String {
     } else {
         "#(world/fresh-gap-v1 (effects 0) (reason \"construction-specimen\") (resident true) (seal \"unclaimed\") (subprocesses 0))\n".to_owned()
     };
-    let recover_second = if native { 0 } else { 8 };
+    let (recover_case, recover_second) = if native { ("native", 0) } else { ("stop", 8) };
     format!(
         "\
 WORLD_VERSION 0.1.32
@@ -41,8 +41,8 @@ WORLD_VERSION 0.1.32
 #(world/converge-v1 (case \"{second_case}\") (effects 0) (invokes {second_invokes}) (resident true) (subprocesses 0))
 #(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop false) (realization \"native\") (resident true) (subprocesses 0))
 #(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop {noop}) (realization \"{realization}\") (resident true) (subprocesses 0))
-#(world/recover-v1 (effects 0) (invokes 8) (resident true) (subprocesses 0))
-#(world/recover-v1 (effects 0) (invokes {recover_second}) (resident true) (subprocesses 0))
+#(world/recover-v1 (case \"stop\") (effects 0) (invokes 8) (resident true) (subprocesses 0))
+#(world/recover-v1 (case \"{recover_case}\") (effects 0) (invokes {recover_second}) (resident true) (subprocesses 0))
 "
     )
 }
@@ -110,9 +110,10 @@ fn the_qualified_native_log_derives_only_the_linux_domain() {
 #[test]
 fn a_model_second_pass_stays_a_gap_on_an_otherwise_native_log() {
     let mut log = succession_log(true);
-    log = log.replace(
+    log = log.replacen(
         "(case \"native\") (effects 0) (invokes 0)",
         "(case \"preserve\") (effects 0) (invokes 5)",
+        1,
     );
     let found = reasons(&log);
     assert!(found.iter().any(|item| item == "model-seal"), "{found:?}");
@@ -134,6 +135,61 @@ fn two_zero_work_passes_do_not_qualify() {
         found.iter().any(|item| item == "repeated-action"),
         "{found:?}"
     );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_missing_first_invoke_count_does_not_seal() {
+    let mut log = succession_log(true);
+    log = log.replacen(
+        "(case \"preserve\") (effects 0) (invokes 5)",
+        "(case \"preserve\") (effects 0)",
+        1,
+    );
+    log = log.replacen(
+        "(case \"stop\") (effects 0) (invokes 8)",
+        "(case \"stop\") (effects 0)",
+        1,
+    );
+    let found = reasons(&log);
+    assert!(
+        found.iter().any(|item| item == "second-pass-work"),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|item| item == "repeated-action"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_succession_change_must_match_the_fresh_records() {
+    let log = succession_log(true).replacen(
+        "#(world/succession-v1 (change \"drift9a\")",
+        "#(world/succession-v1 (change \"shade-1\")",
+        1,
+    );
+    let found = reasons(&log);
+    assert!(
+        found.iter().any(|item| item == "construction-specimen"),
+        "{found:?}"
+    );
+    assert!(found.iter().any(|item| item == "support-10"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn one_succession_record_does_not_bind_the_release() {
+    let log = succession_log(true);
+    let line = log
+        .lines()
+        .find(|line| line.starts_with("#(world/succession-v1"))
+        .expect("succession");
+    let doubled = format!("{line}\n{line}\n");
+    let log = log.replacen(&doubled, &format!("{line}\n"), 1);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "support-10"), "{found:?}");
     assert!(found.iter().all(|item| !item.starts_with("ok ")));
 }
 

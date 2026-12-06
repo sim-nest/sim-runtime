@@ -8,6 +8,8 @@
 //! The fixed record does not read a service batch. It is a gap until
 //! `deliver native` has produced a delivery record.
 
+#[cfg(test)]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sim_kernel::{Datum, Symbol};
@@ -23,7 +25,24 @@ pub(super) fn note_native_catalog(record: &Datum) {
     }
 }
 
+#[cfg(test)]
+static FORCE_CATALOG_SEEN: Mutex<Option<bool>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(super) fn force_catalog_seen(value: Option<bool>) {
+    *FORCE_CATALOG_SEEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
+}
+
 pub(super) fn native_catalog_seen() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = *FORCE_CATALOG_SEEN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        return forced;
+    }
     SEEN.load(Ordering::SeqCst)
 }
 

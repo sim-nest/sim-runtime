@@ -103,7 +103,24 @@ impl Drop for Claim {
     }
 }
 
+#[cfg(test)]
+static FORCE_OTHER_READY: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(super) fn force_other_ready(value: Option<bool>) {
+    *FORCE_OTHER_READY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
+}
+
 pub(super) fn has_ready_other(case: &str) -> bool {
+    #[cfg(test)]
+    if let Some(forced) = *FORCE_OTHER_READY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
+        return forced;
+    }
     let guard = lock();
     guard
         .slots

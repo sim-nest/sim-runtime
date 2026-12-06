@@ -90,7 +90,7 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_land(&land, gaps);
     support_journal(&land, gaps);
     support_linux(&fresh, &succession, gaps);
-    support_specimen(&fresh, &specimen, gaps);
+    support_specimen(&fresh, &specimen, &succession, gaps);
     support_second_pass(&converge, &deliver, gaps);
     support_recover(&recover, gaps);
     support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
@@ -239,21 +239,33 @@ fn support_linux(fresh: &[&Datum], succession: &[&Datum], gaps: &mut Vec<Complet
     }
 }
 
-fn support_specimen(fresh: &[&Datum], specimen: &[&Datum], gaps: &mut Vec<CompletionGap>) {
+fn support_specimen(
+    fresh: &[&Datum],
+    specimen: &[&Datum],
+    succession: &[&Datum],
+    gaps: &mut Vec<CompletionGap>,
+) {
     let construction = specimen.iter().any(|record| {
         row(record, "world/fresh-gap-v1")
             .and_then(|fields| string_field(fields, "reason"))
             .as_deref()
             == Some("construction-specimen")
-    }) || fresh.iter().any(|record| {
-        row(record, "world/fresh-v1")
-            .and_then(|fields| string_field(fields, "change"))
-            .as_deref()
-            == Some("shade-1")
-    });
+    }) || fresh
+        .iter()
+        .any(|record| shade_change(record, "world/fresh-v1"))
+        || succession
+            .iter()
+            .any(|record| shade_change(record, "world/succession-v1"));
     if construction {
         gaps.push(gap(23, "construction-specimen"));
     }
+}
+
+fn shade_change(record: &Datum, tag: &str) -> bool {
+    row(record, tag)
+        .and_then(|fields| string_field(fields, "change"))
+        .as_deref()
+        == Some("shade-1")
 }
 
 fn support_second_pass(converge: &[&Datum], deliver: &[&Datum], gaps: &mut Vec<CompletionGap>) {
@@ -264,15 +276,18 @@ fn support_second_pass(converge: &[&Datum], deliver: &[&Datum], gaps: &mut Vec<C
         gaps.push(gap(12, "second-pass-work"));
         return;
     };
+    let first_case = string_field(first_converge, "case");
+    let first_invokes = number_field(first_converge, "invokes");
     if string_field(second_converge, "case").as_deref() == Some("preserve")
         || string_field(second_deliver, "realization").as_deref() == Some("model")
-        || string_field(first_converge, "case").as_deref() == Some("native")
+        || first_case.as_deref() == Some("native")
         || string_field(first_deliver, "realization").as_deref() != Some("native")
         || bool_field(first_deliver, "noop") != Some(false)
     {
         gaps.push(gap(12, "model-seal"));
     }
-    if number_field(first_converge, "invokes") == Some(0)
+    if first_invokes.is_none_or(|value| value == 0)
+        || first_case.is_none()
         || number_field(second_converge, "invokes") != Some(0)
         || number_field(second_converge, "effects") != Some(0)
         || bool_field(second_deliver, "noop") != Some(true)
@@ -289,7 +304,12 @@ fn support_recover(recover: &[&Datum], gaps: &mut Vec<CompletionGap>) {
         gaps.push(gap(15, "repeated-action"));
         return;
     };
-    if number_field(first, "invokes") == Some(0)
+    let first_case = string_field(first, "case");
+    let first_invokes = number_field(first, "invokes");
+    if first_case.as_deref() == Some("native")
+        || string_field(second, "case").as_deref() != Some("native")
+        || first_invokes.is_none_or(|value| value == 0)
+        || first_case.is_none()
         || number_field(first, "effects") != Some(0)
         || number_field(second, "invokes") != Some(0)
         || number_field(second, "effects") != Some(0)
@@ -345,15 +365,21 @@ fn support_release(
         gaps.push(gap(21, "support-10"));
         return;
     };
-    let closed_linux = succession.iter().all(|record| {
-        row(record, "world/succession-v1")
-            .and_then(|fields| string_field(fields, "closed"))
-            .as_deref()
-            == Some("linux")
-    });
-    let same_change = string_field(first, "change") == string_field(second, "change")
+    let Some([first_succession, second_succession]) = pair(succession, "world/succession-v1")
+    else {
+        gaps.push(gap(21, "support-10"));
+        return;
+    };
+    let change = string_field(first, "change").unwrap_or_default();
+    let closed_linux = [first_succession, second_succession]
+        .iter()
+        .all(|fields| string_field(fields, "closed").as_deref() == Some("linux"));
+    let bound = !change.is_empty()
+        && string_field(second, "change").as_deref() == Some(change.as_str())
+        && string_field(first_succession, "change").as_deref() == Some(change.as_str())
+        && string_field(second_succession, "change").as_deref() == Some(change.as_str())
         && string_field(first, "project") == string_field(second, "project");
-    if !closed_linux || !same_change || version.is_empty() || succession.is_empty() {
+    if !closed_linux || !bound || version.is_empty() {
         gaps.push(gap(21, "support-10"));
     }
 }

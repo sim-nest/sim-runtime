@@ -5,7 +5,13 @@
 
 use sim_kernel::{Datum, Symbol};
 
-use super::native_record;
+struct ReadyReset;
+
+impl Drop for ReadyReset {
+    fn drop(&mut self) {
+        super::memory::force_other_ready(None);
+    }
+}
 
 fn rows<'a>(record: &'a Datum, tag: &str) -> &'a [(Symbol, Datum)] {
     match record {
@@ -40,10 +46,26 @@ fn number(fields: &[(Symbol, Datum)], name: &str) -> u64 {
 
 #[test]
 fn native_before_a_recovery_is_a_gap() {
-    let record = native_record(false);
+    let _reset = ReadyReset;
+    super::memory::force_other_ready(Some(false));
+    let record = super::run("native").expect("early native");
     let fields = rows(&record, "world/recover-gap-v1");
     assert_eq!(text(fields, "reason"), "native-uncommitted");
     assert_eq!(number(fields, "effects"), 0);
+    let again = super::run("native").expect("early native stays uncached");
+    assert_eq!(
+        text(rows(&again, "world/recover-gap-v1"), "reason"),
+        "native-uncommitted"
+    );
+    super::memory::force_other_ready(None);
+    let first = super::run("stop").expect("stop");
+    assert_eq!(text(rows(&first, "world/recover-v1"), "case"), "stop");
+    assert_ne!(number(rows(&first, "world/recover-v1"), "invokes"), 0);
+    let fixed = super::run("native").expect("native");
+    let fixed_fields = rows(&fixed, "world/recover-v1");
+    assert_eq!(text(fixed_fields, "case"), "native");
+    assert_eq!(number(fixed_fields, "invokes"), 0);
+    assert_eq!(number(fixed_fields, "effects"), 0);
 }
 
 #[test]
