@@ -8,9 +8,17 @@
 //! A converged law, a recovery, and a native delivery record their commit
 //! under the native state directory. A later process accepts that commit
 //! only when the directory sync succeeds, the ledger names the case, and
-//! the marker file is the committed bytes. An early native case writes
-//! nothing. Tests without `SIM_WORLD_NATIVE_DIR` keep process memory. A
-//! production process with no home directory does not report retention.
+//! the marker file is the committed bytes. Those bytes become visible under
+//! the case name only by renaming a new inode that has already been synced.
+//! The ledger line is the single commit point, and it is written only after
+//! that directory entry has been synced. A marker without the line is an
+//! incomplete operation: a later native command does not report zero work,
+//! and a later attempt of the same law can finish the line. Readers sync the
+//! directory, the ledger, and the marker before accepting. The owner of the
+//! private directory is the trusted writer. An early native case writes
+//! nothing. Tests without
+//! `SIM_WORLD_NATIVE_DIR` keep process memory. A production process with no
+//! home directory does not report retention.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -156,9 +164,7 @@ fn retain(dir: &Path, kind: &str, case: &str) -> bool {
     }
     match classify(&dir, &name) {
         MarkerKind::Foreign => false,
-        MarkerKind::Committed => synced_commit(&dir, &lock, kind, case),
-        MarkerKind::Absent => stage_pending(&dir, &name) && commit_pending(&dir, &lock, kind, case),
-        MarkerKind::Pending => commit_pending(&dir, &lock, kind, case),
+        seen => commit_case(&dir, &lock, kind, case, seen),
     }
 }
 
@@ -169,13 +175,14 @@ fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let Some(entries) = read_ledger(lock) else {
         return false;
     };
-    laws(kind).iter().any(|found| {
+    let found = laws(kind).iter().any(|found| {
         *found != case
             && entries
                 .iter()
                 .any(|entry| entry == &format!("{kind}-{found}"))
             && classify(dir, &format!("{kind}-{found}")) == MarkerKind::Committed
-    })
+    });
+    found && lock_bound(dir, lock)
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
@@ -186,14 +193,28 @@ fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let Some(entries) = read_ledger(lock) else {
         return false;
     };
-    entries.iter().any(|entry| entry == &name)
-        && matches!(classify(dir, &name), MarkerKind::Committed)
+    let accepted = entries.iter().any(|entry| entry == &name)
+        && matches!(classify(dir, &name), MarkerKind::Committed);
+    accepted && lock_bound(dir, lock)
 }
 
-fn commit_pending(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
+fn commit_case(dir: &File, lock: &File, kind: &str, case: &str, seen: MarkerKind) -> bool {
     let name = format!("{kind}-{case}");
-    if !matches!(classify(dir, &name), MarkerKind::Pending) {
-        return false;
+    if seen == MarkerKind::Committed {
+        if !sync_directory(dir) {
+            return false;
+        }
+    } else {
+        let expected = classify(dir, &name);
+        if !matches!(expected, MarkerKind::Absent | MarkerKind::Pending) {
+            return synced_commit(dir, lock, kind, case);
+        }
+        if !publish_marker(dir, &name, expected) {
+            return false;
+        }
+    }
+    if synced_commit(dir, lock, kind, case) {
+        return true;
     }
     let Some(prior) = lock_bytes(lock) else {
         return false;
@@ -202,43 +223,34 @@ fn commit_pending(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
         restore_lock(lock, &prior);
         return false;
     }
-    if flip_committed(dir, &name) && sync_file(dir) && synced_commit(dir, lock, kind, case) {
+    if sync_directory(dir) && synced_commit(dir, lock, kind, case) {
         return true;
     }
-    let _ = restore_pending(dir, &name);
     restore_lock(lock, &prior);
-    let _ = sync_file(lock);
-    let _ = sync_file(dir);
     false
 }
 
-fn stage_pending(dir: &File, name: &str) -> bool {
-    let temp = format!(
-        ".{name}.{}.{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    );
+fn publish_marker(dir: &File, name: &str, expected: MarkerKind) -> bool {
+    let temp = temp_name();
     let Some(mut file) = exclusive_create(dir, &temp) else {
         return false;
     };
-    let wrote = file.write_all(PENDING).is_ok() && sync_file(&file);
-    if !wrote || !sync_file(dir) {
+    if file.write_all(MARKER).is_err() || !sync_marker(&file) {
         let _ = unlink_if_same(dir, &temp, &file);
         let _ = sync_file(dir);
         return false;
     }
-    if renameat_with(dir, &temp, dir, name, RenameFlags::NOREPLACE).is_err() {
+    if expected == MarkerKind::Pending && !unlink_pending(dir, name) {
         let _ = unlink_if_same(dir, &temp, &file);
         let _ = sync_file(dir);
         return false;
     }
-    if !sync_file(dir) {
+    if renameat_with(dir, temp.as_str(), dir, name, RenameFlags::NOREPLACE).is_err() {
+        let _ = unlink_if_same(dir, &temp, &file);
+        let _ = sync_file(dir);
         return false;
     }
-    matches!(classify(dir, name), MarkerKind::Pending)
+    sync_directory(dir)
 }
 
 fn exclusive_create(dir: &File, name: &str) -> Option<File> {
@@ -265,45 +277,17 @@ fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
     unlinkat(dir, name, AtFlags::empty()).is_ok()
 }
 
-fn flip_committed(dir: &File, name: &str) -> bool {
+fn unlink_pending(dir: &File, name: &str) -> bool {
     let Ok(fd) = openat(
         dir,
         name,
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     ) else {
         return false;
     };
-    let mut file = File::from(fd);
-    if !pending_fd(&file) {
-        return false;
-    }
-    if file.seek(SeekFrom::Start(0)).is_err()
-        || file.write_all(MARKER).is_err()
-        || !sync_file(&file)
-    {
-        let _ = file.seek(SeekFrom::Start(0));
-        let _ = file.write_all(PENDING);
-        let _ = sync_file(&file);
-        return false;
-    }
-    true
-}
-
-fn restore_pending(dir: &File, name: &str) -> bool {
-    let Ok(fd) = openat(
-        dir,
-        name,
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return false;
-    };
-    let mut file = File::from(fd);
-    file.seek(SeekFrom::Start(0)).is_ok()
-        && file.write_all(PENDING).is_ok()
-        && file.set_len(PENDING.len() as u64).is_ok()
-        && sync_file(&file)
+    let file = File::from(fd);
+    pending_fd(&file) && unlink_if_same(dir, name, &file)
 }
 
 fn classify(dir: &File, name: &str) -> MarkerKind {
@@ -331,6 +315,7 @@ fn classify(dir: &File, name: &str) -> MarkerKind {
         || opened.st_ino != stat.st_ino
         || !private_file(&opened)
         || opened.st_size != MARKER.len() as i64
+        || !sync_file(&file)
     {
         return MarkerKind::Foreign;
     }
@@ -368,25 +353,57 @@ fn open_state(path: &Path, create: bool) -> Option<File> {
     ) {
         Ok(fd) => {
             let file = File::from(fd);
-            private_dir_file(&file).then_some(file)
+            (private_dir_file(&file) && sync_parent(&path).is_some()).then_some(file)
         }
         Err(Errno::NOENT) if create => create_state(&path),
         Err(_) => None,
     }
 }
 
+fn sync_parent(path: &Path) -> Option<()> {
+    let parent = open_dir(parent_path(path))?;
+    sync_file(&parent).then_some(())
+}
+
 fn create_state(path: &Path) -> Option<File> {
-    let parent = path.parent()?;
+    let name = path.file_name()?;
+    let parent_fd = ensure_dir(parent_path(path))?;
+    mkdir_private(&parent_fd, name)
+}
+
+fn ensure_dir(path: &Path) -> Option<File> {
+    if let Some(file) = open_dir(path) {
+        return Some(file);
+    }
+    if path == Path::new("/") || path == Path::new(".") {
+        return None;
+    }
+    let parent = parent_path(path);
+    if parent == path {
+        return None;
+    }
     let name = path.file_name()?;
     let parent_fd = ensure_dir(parent)?;
-    mkdirat(&parent_fd, name, Mode::from_raw_mode(0o700)).ok()?;
-    if !sync_file(&parent_fd) {
-        let _ = unlinkat(&parent_fd, name, AtFlags::REMOVEDIR);
-        let _ = sync_file(&parent_fd);
+    mkdir_private(&parent_fd, name)
+}
+
+fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
+    let temp = temp_name();
+    mkdirat(parent, temp.as_str(), Mode::from_raw_mode(0o700)).ok()?;
+    if !sync_file(parent) {
+        let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
+        return None;
+    }
+    if renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE).is_err() {
+        let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
+        let _ = sync_file(parent);
+        return None;
+    }
+    if !sync_directory(parent) {
         return None;
     }
     let fd = openat(
-        &parent_fd,
+        parent,
         name,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
@@ -396,30 +413,11 @@ fn create_state(path: &Path) -> Option<File> {
     private_dir_file(&file).then_some(file)
 }
 
-fn ensure_dir(path: &Path) -> Option<File> {
-    if let Some(file) = open_dir(path) {
-        return Some(file);
+fn parent_path(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
     }
-    if path == Path::new("/") {
-        return None;
-    }
-    let parent = path.parent()?;
-    let name = path.file_name()?;
-    let parent_fd = ensure_dir(parent)?;
-    mkdirat(&parent_fd, name, Mode::from_raw_mode(0o700)).ok()?;
-    if !sync_file(&parent_fd) {
-        let _ = unlinkat(&parent_fd, name, AtFlags::REMOVEDIR);
-        let _ = sync_file(&parent_fd);
-        return None;
-    }
-    openat(
-        &parent_fd,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()
-    .map(File::from)
 }
 
 fn open_dir(path: &Path) -> Option<File> {
@@ -491,7 +489,20 @@ fn lock_ok(stat: &rustix::fs::Stat) -> bool {
 }
 
 fn mode_bits(mode: rustix::fs::RawMode) -> u32 {
-    Mode::from_raw_mode(mode).bits() & 0o777
+    Mode::from_raw_mode(mode).bits() & 0o7777
+}
+
+fn lock_bound(dir: &File, lock: &File) -> bool {
+    let Ok(opened) = fstat(lock) else {
+        return false;
+    };
+    let Ok(named) = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    opened.st_dev == named.st_dev
+        && opened.st_ino == named.st_ino
+        && lock_ok(&opened)
+        && lock_ok(&named)
 }
 
 fn sync_file(file: &File) -> bool {
@@ -502,20 +513,52 @@ fn sync_file(file: &File) -> bool {
     fsync(file).is_ok()
 }
 
+fn sync_marker(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_MARKER_SYNC").is_some() {
+        return false;
+    }
+    sync_file(file)
+}
+
+fn sync_directory(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_POST_SYNC").is_some() {
+        return false;
+    }
+    sync_file(file)
+}
+
+fn temp_name() -> String {
+    format!(
+        ".n.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    )
+}
+
 fn plain_path(path: &Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty() {
         return None;
     }
     let mut plain = PathBuf::new();
+    let mut dot = false;
     for component in path.components() {
         match component {
             Component::RootDir => plain.push("/"),
-            Component::CurDir => {}
+            Component::CurDir => dot = true,
             Component::Normal(part) => plain.push(part),
             Component::Prefix(_) | Component::ParentDir => return None,
         }
     }
-    (!plain.as_os_str().is_empty()).then_some(plain)
+    if plain.as_os_str().is_empty() {
+        dot.then(|| PathBuf::from("."))
+    } else {
+        Some(plain)
+    }
 }
 
 fn read_ledger(lock: &File) -> Option<Vec<String>> {

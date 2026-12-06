@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 
 use sim_kernel::Datum;
 
+#[path = "native_store_epoch_tests.rs"]
+mod epoch;
+
 #[test]
 fn an_empty_home_does_not_report_retention() {
     assert!(matches!(
@@ -402,6 +405,8 @@ fn cold_failed_sync_creates_no_directory() {
     assert_eq!(value(&line, "tag"), "world/converge-gap-v1");
     assert_eq!(value(&line, "reason"), "native-unretained");
     assert!(!missing.exists());
+    let left = fs::read_dir(&parent).expect("parent").flatten().count();
+    assert_eq!(left, 0);
     let _ = fs::remove_dir_all(parent);
 }
 
@@ -473,6 +478,24 @@ fn scratch(name: &str) -> PathBuf {
 
 fn spawn(dir: &Path, role: &str, test: &str) -> String {
     spawn_env(dir, role, test, &[])
+}
+
+fn spawn_rel(cwd: &Path, dir_env: &str, role: &str, test: &str) -> String {
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .current_dir(cwd)
+        .env("SIM_WORLD_NATIVE_CHILD", role)
+        .env("SIM_WORLD_NATIVE_DIR", dir_env)
+        .stdin(Stdio::null());
+    let output = command.output().expect("later process");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "later process failed\n{stdout}\n{stderr}"
+    );
+    stdout
 }
 
 fn spawn_env(dir: &Path, role: &str, test: &str, extra: &[(&str, &str)]) -> String {
