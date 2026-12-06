@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 
 use sim_kernel::Datum;
 
+#[path = "native_store_authority_tests.rs"]
+mod authority;
+
 #[path = "native_store_epoch_tests.rs"]
 mod epoch;
 

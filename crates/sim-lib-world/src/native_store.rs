@@ -7,11 +7,11 @@
 //!
 //! A converged law, a recovery, and a native delivery record their commit
 //! under the native state directory. Each install puts a fresh publication
-//! id and the lock inode in the ledger, then publishes `head` with the
-//! SHA-256 of those bytes. A later process accepts a law only when the
-//! directory sync succeeds, the head matches that ledger, the lock inode
-//! still matches, and the marker is the committed bytes. A ledger without
-//! that head is not a commit. A missing ledger is a first write. An empty,
+//! id, the lock inode, and the lock generation in the ledger, then
+//! publishes `head` and `seal` with the SHA-256 of those bytes. A later
+//! process accepts a law only when the seal matches that head, the lock
+//! generation still matches, and the marker is the committed bytes. A
+//! ledger without that seal is not a commit. A missing ledger is a first write. An empty,
 //! malformed, or unreadable ledger is not. Readers open the ledger and the
 //! head without blocking and accept only regular files. The private directory
 //! is opened
@@ -22,12 +22,12 @@
 //! home directory does not report retention.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
     AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, fchmod, flock, fstat, fsync,
-    mkdirat, open, openat, renameat_with, statat, unlinkat,
+    open, openat, renameat_with, statat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -173,38 +173,31 @@ fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let Some(entries) = committed_laws(dir, lock) else {
         return false;
     };
-    laws(kind).iter().any(|found| {
+    let found = laws(kind).iter().any(|found| {
         *found != case
             && entries
                 .iter()
                 .any(|entry| entry == &format!("{kind}-{found}"))
             && classify(dir, &format!("{kind}-{found}")) == MarkerKind::Committed
-    })
+    });
+    #[cfg(test)]
+    detach_after_laws(dir);
+    found && lock_bound(dir, lock)
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let name = format!("{kind}-{case}");
-    committed_laws(dir, lock).is_some_and(|entries| {
+    let held = committed_laws(dir, lock).is_some_and(|entries| {
         entries.iter().any(|entry| entry == &name)
             && matches!(classify(dir, &name), MarkerKind::Committed)
-    })
+    });
+    #[cfg(test)]
+    detach_after_laws(dir);
+    held && lock_bound(dir, lock)
 }
 
 fn committed_laws(dir: &File, lock: &File) -> Option<Vec<String>> {
-    if !sync_file(dir) {
-        return None;
-    }
-    let LedgerRead::Present(bytes) = read_ledger(dir)? else {
-        return None;
-    };
-    let parsed = head::parse(&bytes)?;
-    if !head::matches_lock(lock, parsed.dev, parsed.ino) {
-        return None;
-    }
-    if !lock_bound(dir, lock) || !head::head_matches(dir, &bytes) {
-        return None;
-    }
-    Some(parsed.laws)
+    stage::laws(dir, lock)
 }
 
 fn exclusive_create(dir: &File, name: &str) -> Option<File> {
@@ -319,7 +312,7 @@ fn sync_parent(path: &Path) -> Option<()> {
 fn create_state(path: &Path) -> Option<File> {
     let name = path.file_name()?;
     let parent_fd = ensure_dir(parent_path(path))?;
-    mkdir_private(&parent_fd, name)
+    dir::mkdir_private(&parent_fd, name)
 }
 
 fn ensure_dir(path: &Path) -> Option<File> {
@@ -335,135 +328,7 @@ fn ensure_dir(path: &Path) -> Option<File> {
     }
     let name = path.file_name()?;
     let parent_fd = ensure_dir(parent)?;
-    mkdir_private(&parent_fd, name)
-}
-
-fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
-    let temp = temp_name();
-    mkdirat(parent, temp.as_str(), Mode::from_raw_mode(0o700)).ok()?;
-    let first = statat(parent, temp.as_str(), AtFlags::SYMLINK_NOFOLLOW).ok()?;
-    let fd = match openat(
-        parent,
-        temp.as_str(),
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(_) => {
-            remove_dir_if_same(parent, temp.as_str(), &first);
-            return None;
-        }
-    };
-    let file = File::from(fd);
-    let opened = fstat(&file).ok()?;
-    if opened.st_dev != first.st_dev || opened.st_ino != first.st_ino {
-        return None;
-    }
-    if fchmod(&file, Mode::from_raw_mode(0o700)).is_err() {
-        remove_dir_if_same(parent, temp.as_str(), &opened);
-        return None;
-    }
-    let created = fstat(&file).ok()?;
-    if !same_inode(parent, temp.as_str(), &created) || !private_dir(&created) {
-        remove_dir_if_same(parent, temp.as_str(), &created);
-        return None;
-    }
-    if !sync_file(parent) {
-        remove_dir_if_same(parent, temp.as_str(), &created);
-        return None;
-    }
-    if !same_inode(parent, temp.as_str(), &created) || !private_dir_file(&file) {
-        remove_dir_if_same(parent, temp.as_str(), &created);
-        return None;
-    }
-    #[cfg(test)]
-    replace_temp_dir(parent, temp.as_str());
-    if !same_inode(parent, temp.as_str(), &created) || !private_dir_file(&file) {
-        remove_dir_if_same(parent, temp.as_str(), &created);
-        return None;
-    }
-    if renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE).is_err() {
-        remove_dir_if_same(parent, temp.as_str(), &created);
-        let _ = sync_file(parent);
-        return None;
-    }
-    #[cfg(test)]
-    note_final_inode(parent, name, &created);
-    if !same_inode(parent, name, &created) || !private_dir_file(&file) {
-        discard_other(parent, name);
-        let _ = sync_directory(parent);
-        return None;
-    }
-    if !sync_directory(parent) {
-        remove_dir_if_same(parent, name, &created);
-        let _ = sync_file(parent);
-        return None;
-    }
-    if !same_inode(parent, name, &created) || !private_dir_file(&file) {
-        discard_other(parent, name);
-        return None;
-    }
-    Some(file)
-}
-
-fn same_inode(
-    parent: &File,
-    name: impl AsRef<std::ffi::OsStr>,
-    created: &rustix::fs::Stat,
-) -> bool {
-    statat(parent, name.as_ref(), AtFlags::SYMLINK_NOFOLLOW)
-        .ok()
-        .is_some_and(|stat| stat.st_dev == created.st_dev && stat.st_ino == created.st_ino)
-}
-
-fn remove_dir_if_same(
-    parent: &File,
-    name: impl AsRef<std::ffi::OsStr>,
-    created: &rustix::fs::Stat,
-) {
-    let name = name.as_ref();
-    if same_inode(parent, name, created) {
-        let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
-    }
-}
-
-fn discard_other(parent: &File, name: &std::ffi::OsStr) {
-    let aside = temp_name();
-    let _ = renameat_with(parent, name, parent, aside.as_str(), RenameFlags::NOREPLACE);
-}
-
-#[cfg(test)]
-static PUBLISHED_OTHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(test)]
-pub(super) fn published_other() -> bool {
-    PUBLISHED_OTHER.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(test)]
-fn note_final_inode(parent: &File, name: &std::ffi::OsStr, created: &rustix::fs::Stat) {
-    let Ok(named) = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) else {
-        return;
-    };
-    if named.st_dev != created.st_dev || named.st_ino != created.st_ino {
-        PUBLISHED_OTHER.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-#[cfg(test)]
-fn replace_temp_dir(parent: &File, temp: &str) {
-    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_MKDIR").is_none() {
-        return;
-    }
-    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-    let aside = temp_name();
-    if renameat_with(parent, temp, parent, aside.as_str(), RenameFlags::NOREPLACE).is_err() {
-        return;
-    }
-    let _ = mkdirat(parent, temp, Mode::from_raw_mode(0o700));
+    dir::mkdir_private(&parent_fd, name)
 }
 
 fn parent_path(path: &Path) -> &Path {
@@ -492,11 +357,16 @@ fn lock_file(dir: &File, write: bool) -> Option<File> {
     if !private_dir(&before) {
         return None;
     }
-    let mut flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     if write {
-        flags |= OFlags::CREATE;
+        ensure_lock(dir)?;
     }
-    let fd = openat(dir, ".lock", flags, Mode::from_raw_mode(0o600)).ok()?;
+    let fd = openat(
+        dir,
+        ".lock",
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
     let file = File::from(fd);
     if write && fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
         return None;
@@ -516,10 +386,56 @@ fn lock_file(dir: &File, write: bool) -> Option<File> {
         || locked.st_dev != named.st_dev
         || locked.st_ino != named.st_ino
         || !lock_ok(&locked)
+        || head::generation(&file).is_none()
     {
         return None;
     }
     Some(file)
+}
+
+fn ensure_lock(dir: &File) -> Option<()> {
+    if lock_ready(dir) {
+        return Some(());
+    }
+    if statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+        unlinkat(dir, ".lock", AtFlags::empty()).ok()?;
+    }
+    let temp = temp_name();
+    let mut file = exclusive_create(dir, &temp)?;
+    let generation_id = head::fresh_id()?;
+    let text = format!("{generation_id}\n");
+    if file.write_all(text.as_bytes()).is_err() || !sync_file(&file) || !sync_directory(dir) {
+        let _ = unlink_if_same(dir, &temp, &file);
+        return None;
+    }
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_LOCK").is_some() {
+        std::process::exit(91);
+    }
+    if renameat_with(dir, temp.as_str(), dir, ".lock", RenameFlags::NOREPLACE).is_err() {
+        let _ = unlink_if_same(dir, &temp, &file);
+        return lock_ready(dir).then_some(());
+    }
+    if !sync_directory(dir) {
+        return None;
+    }
+    lock_ready(dir).then_some(())
+}
+
+fn lock_ready(dir: &File) -> bool {
+    let Ok(fd) = openat(
+        dir,
+        ".lock",
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let file = File::from(fd);
+    let Ok(stat) = fstat(&file) else {
+        return false;
+    };
+    lock_ok(&stat) && head::generation(&file).is_some()
 }
 
 fn private_dir(stat: &rustix::fs::Stat) -> bool {
@@ -671,6 +587,33 @@ fn detach_lock_for_test(dir: &File) {
     );
 }
 
+#[cfg(test)]
+fn detach_after_laws(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_AFTER_LAWS").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let replacement = temp_name();
+    if exclusive_create(dir, &replacement).is_none() {
+        return;
+    }
+    let _ = renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    );
+}
+
+#[cfg(test)]
+pub(super) fn published_other() -> bool {
+    dir::published_other()
+}
+
 fn lock_bytes(lock: &File) -> Option<Vec<u8>> {
     let stat = fstat(lock).ok()?;
     if !lock_ok(&stat) {
@@ -684,6 +627,12 @@ fn lock_bytes(lock: &File) -> Option<Vec<u8>> {
     }
     Some(bytes)
 }
+
+#[path = "native_store_dir.rs"]
+mod dir;
+
+#[path = "native_store_stage.rs"]
+mod stage;
 
 #[path = "native_store_commit.rs"]
 mod commit;

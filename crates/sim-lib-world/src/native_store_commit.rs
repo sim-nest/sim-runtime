@@ -22,14 +22,11 @@ pub(super) fn commit_case(
 ) -> bool {
     let name = format!("{kind}-{case}");
     if seen != super::MarkerKind::Committed {
-        match ledger_contains(dir, &name) {
-            None => return false,
-            Some(true) => {
-                if !retract_line(dir, lock, kind, case) {
-                    return false;
-                }
-            }
-            Some(false) => {}
+        // A line already stored under the current seal stays there. An
+        // unsealed ledger is not rewritten before the marker, so one pending
+        // marker cannot drop another sealed law.
+        if ledger_contains(dir, &name).is_none() {
+            return false;
         }
         let expected = super::classify(dir, &name);
         if !matches!(
@@ -63,7 +60,7 @@ pub(super) fn commit_case(
             if super::synced_commit(dir, lock, kind, case) {
                 true
             } else {
-                clear_fresh_line(dir, lock, kind, case);
+                clear_fresh_line(dir, lock);
                 false
             }
         }
@@ -234,85 +231,63 @@ fn extra_pending_link(dir: &File, temp: &str) {
 }
 
 fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
-    let Some(body) = super::read_ledger(dir) else {
+    let Some(prior) = super::stage::prior(dir, lock) else {
         return LinePublish::Failed;
     };
-    let (prior, prior_laws) = match body {
-        super::LedgerRead::Absent => (Vec::new(), Vec::new()),
-        super::LedgerRead::Present(bytes) => {
-            let Some(parsed) = super::head::parse(&bytes) else {
-                return LinePublish::Failed;
-            };
-            let committed = if super::head::matches_lock(lock, parsed.dev, parsed.ino)
-                && super::head::head_matches(dir, &bytes)
-            {
-                parsed.laws
-            } else {
-                Vec::new()
-            };
-            (bytes, committed)
-        }
-    };
     let line = format!("{kind}-{case}");
-    if prior_laws.iter().any(|entry| entry == &line) {
-        return if super::head::head_matches(dir, &prior) && super::sync_directory(dir) {
+    if prior.laws.iter().any(|entry| entry == &line) {
+        return if super::stage::primary_sealed(dir, lock)
+            && super::sync_directory(dir)
+            && super::lock_bound(dir, lock)
+        {
             LinePublish::Already
         } else {
             LinePublish::Failed
         };
     }
-    let mut entries = prior_laws;
+    let mut entries = prior.laws;
     entries.push(line);
     entries.sort();
     let Some(bytes) = fresh_bytes(lock, &entries) else {
         return LinePublish::Failed;
     };
+    if !super::stage::hold(dir, lock) {
+        return LinePublish::Failed;
+    }
     let Ok(locked) = fstat(lock) else {
         return LinePublish::Failed;
     };
-    if !install(dir, &bytes, &prior) {
+    if !install(dir, &bytes, &prior.bytes) {
         return LinePublish::Failed;
     }
     detach_after_line(dir);
     if !super::lock_bound(dir, lock) {
-        return LinePublish::Installed;
+        return LinePublish::Failed;
     }
     let Ok(still) = fstat(lock) else {
-        return LinePublish::Installed;
+        return LinePublish::Failed;
     };
     if still.st_dev != locked.st_dev || still.st_ino != locked.st_ino {
-        return LinePublish::Installed;
+        return LinePublish::Failed;
     }
     match super::head::publish_head(dir, lock, &bytes) {
-        super::head::HeadPut::Durable | super::head::HeadPut::Unconfirmed => LinePublish::Standing,
-        super::head::HeadPut::Absent | super::head::HeadPut::Rejected => LinePublish::Installed,
+        super::head::HeadPut::Durable => LinePublish::Standing,
+        super::head::HeadPut::Unconfirmed => LinePublish::Failed,
+        super::head::HeadPut::Absent | super::head::HeadPut::Rejected => {
+            if super::lock_bound(dir, lock) {
+                LinePublish::Installed
+            } else {
+                LinePublish::Failed
+            }
+        }
     }
 }
 
 fn fresh_bytes(lock: &File, laws: &[String]) -> Option<Vec<u8>> {
     let id = super::head::fresh_id()?;
     let stat = fstat(lock).ok()?;
-    super::head::encode(stat.st_dev, stat.st_ino, &id, laws)
-}
-
-fn retract_line(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    let Some(super::LedgerRead::Present(prior)) = super::read_ledger(dir) else {
-        return false;
-    };
-    let Some(parsed) = super::head::parse(&prior) else {
-        return false;
-    };
-    let line = format!("{kind}-{case}");
-    let mut laws = parsed.laws;
-    let before = laws.len();
-    laws.retain(|entry| entry != &line);
-    if laws.len() == before {
-        return true;
-    }
-    let Some(bytes) = fresh_bytes(lock, &laws) else {
-        return false;
-    };
-    replace_ledger(dir, &bytes, &prior, false)
+    let generation_id = super::head::generation(lock)?;
+    super::head::encode(stat.st_dev, stat.st_ino, &generation_id, &id, laws)
 }
 
 fn install(dir: &File, bytes: &[u8], prior: &[u8]) -> bool {
@@ -459,20 +434,14 @@ fn hide_blocked() -> bool {
     }
 }
 
-fn clear_fresh_line(dir: &File, lock: &File, kind: &str, case: &str) {
-    let line = format!("{kind}-{case}");
-    match ledger_contains(dir, &line) {
-        Some(true) => {
-            let _ = retract_line(dir, lock, kind, case);
-            if !matches!(ledger_contains(dir, &line), Some(false)) {
-                let _ = hide_ledger(dir);
-            }
-        }
-        Some(false) => {}
-        None => {
-            let _ = hide_ledger(dir);
-        }
+fn clear_fresh_line(dir: &File, lock: &File) {
+    if !super::lock_bound(dir, lock) {
+        return;
     }
+    if super::stage::primary_sealed(dir, lock) || super::stage::restore(dir, lock) {
+        return;
+    }
+    let _ = hide_ledger(dir);
 }
 
 fn remove_ledger(dir: &File) -> bool {

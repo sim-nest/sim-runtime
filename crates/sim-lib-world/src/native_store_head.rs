@@ -6,11 +6,11 @@
 //! Publication receipt for one native ledger install.
 //!
 //! Each install carries a fresh publication id inside the ledger bytes.
-//! The head names the SHA-256 of those bytes. A later process accepts a
-//! law only when the synced head matches the synced ledger and the lock
-//! inode recorded there. Restoring an earlier install writes its bytes
-//! back unchanged, so its id and head still agree. A new install never
-//! reuses that id.
+//! The head and the seal name the SHA-256 of those bytes. The lock line
+//! also carries the lock file's generation. A later process accepts a law
+//! only when the seal matches the head, the generation still matches, and
+//! the writer finished the directory sync. A new install never reuses that
+//! id or that generation.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -22,11 +22,13 @@ use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
 const HEAD: &str = "head";
+const SEAL: &str = "seal";
 const PUB_LEN: usize = 64;
 
 pub(super) struct Parsed {
     pub(super) dev: u64,
     pub(super) ino: u64,
+    pub(super) generation: String,
     pub(super) laws: Vec<String>,
 }
 
@@ -44,12 +46,18 @@ pub(super) fn fresh_id() -> Option<String> {
     Some(hex(&bytes))
 }
 
-pub(super) fn encode(dev: u64, ino: u64, id: &str, laws: &[String]) -> Option<Vec<u8>> {
-    if !lower_hex(id) {
+pub(super) fn encode(
+    dev: u64,
+    ino: u64,
+    generation_id: &str,
+    id: &str,
+    laws: &[String],
+) -> Option<Vec<u8>> {
+    if !lower_hex(id) || !lower_hex(generation_id) {
         return None;
     }
     let mut bytes = Vec::new();
-    bytes.extend(format!("pub {id}\nlock {dev} {ino}\n").as_bytes());
+    bytes.extend(format!("pub {id}\nlock {dev} {ino} {generation_id}\n").as_bytes());
     for law in laws {
         bytes.extend(law.as_bytes());
         bytes.push(b'\n');
@@ -77,7 +85,8 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
     }
     let dev = lock.next()?.parse::<u64>().ok()?;
     let ino = lock.next()?.parse::<u64>().ok()?;
-    if lock.next().is_some() {
+    let generation_id = lock.next()?;
+    if !lower_hex(generation_id) || lock.next().is_some() {
         return None;
     }
     let mut laws = Vec::new();
@@ -93,17 +102,34 @@ pub(super) fn parse(bytes: &[u8]) -> Option<Parsed> {
     }
     let mut sorted = laws.clone();
     sorted.sort();
-    (sorted == laws).then_some(Parsed { dev, ino, laws })
+    (sorted == laws).then_some(Parsed {
+        dev,
+        ino,
+        generation: generation_id.to_owned(),
+        laws,
+    })
 }
 
-pub(super) fn matches_lock(lock: &File, dev: u64, ino: u64) -> bool {
-    fstat(lock)
-        .ok()
-        .is_some_and(|stat| stat.st_dev == dev && stat.st_ino == ino)
+pub(super) fn generation(lock: &File) -> Option<String> {
+    let bytes = super::lock_bytes(lock)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let id = text.strip_suffix('\n')?;
+    (lower_hex(id) && bytes.len() == PUB_LEN + 1).then(|| id.to_owned())
 }
 
-pub(super) fn head_matches(dir: &File, ledger: &[u8]) -> bool {
-    read_head(dir).is_some_and(|got| got == digest(ledger))
+pub(super) fn matches_lock(lock: &File, dev: u64, ino: u64, generation_id: &str) -> bool {
+    let Ok(stat) = fstat(lock) else {
+        return false;
+    };
+    stat.st_dev == dev && stat.st_ino == ino && generation(lock).as_deref() == Some(generation_id)
+}
+
+pub(super) fn digest_of(bytes: &[u8]) -> String {
+    digest(bytes)
+}
+
+pub(super) fn read_receipt(dir: &File, name: &str) -> Option<String> {
+    read_named(dir, name)
 }
 
 pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
@@ -136,21 +162,63 @@ pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return HeadPut::Absent;
     }
-    let synced = super::sync_directory(dir);
+    let synced = head_directory_synced(dir);
     if !super::lock_bound(dir, lock) {
-        if super::unlink_if_same(dir, HEAD, &file) && head_absent(dir) && super::sync_directory(dir)
-        {
+        if super::unlink_if_same(dir, HEAD, &file) && name_absent(dir, HEAD) {
+            let _ = head_directory_synced(dir);
             return HeadPut::Absent;
         }
         return HeadPut::Rejected;
     }
-    if synced {
+    if !synced {
+        if super::unlink_if_same(dir, HEAD, &file) && name_absent(dir, HEAD) {
+            let _ = head_directory_synced(dir);
+            return HeadPut::Absent;
+        }
+        return HeadPut::Unconfirmed;
+    }
+    publish_seal(dir, lock, &text)
+}
+
+fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
+    let temp = super::temp_name();
+    let Some(mut file) = super::exclusive_create(dir, &temp) else {
+        return HeadPut::Unconfirmed;
+    };
+    if file.write_all(text.as_bytes()).is_err()
+        || !super::sync_file(&file)
+        || !super::sync_directory(dir)
+        || !super::lock_bound(dir, lock)
+    {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return HeadPut::Unconfirmed;
+    }
+    if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return HeadPut::Unconfirmed;
+    }
+    if !super::sync_directory(dir) || !super::lock_bound(dir, lock) {
+        if super::unlink_if_same(dir, SEAL, &file) && name_absent(dir, SEAL) {
+            let _ = super::sync_directory(dir);
+            return HeadPut::Absent;
+        }
+        return HeadPut::Unconfirmed;
+    }
+    let expected = text
+        .strip_prefix("sha256 ")
+        .and_then(|rest| rest.strip_suffix('\n'));
+    if read_named(dir, SEAL).as_deref() == expected {
         return HeadPut::Durable;
     }
-    if super::unlink_if_same(dir, HEAD, &file) && head_absent(dir) && super::sync_directory(dir) {
-        return HeadPut::Absent;
-    }
     HeadPut::Unconfirmed
+}
+
+fn head_directory_synced(dir: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC").is_some() {
+        return false;
+    }
+    super::sync_directory(dir)
 }
 
 fn detach_before_head_rename(dir: &File) {
@@ -192,10 +260,10 @@ fn lower_hex(id: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-fn read_head(dir: &File) -> Option<String> {
+fn read_named(dir: &File, name: &str) -> Option<String> {
     let file = match openat(
         dir,
-        HEAD,
+        name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
@@ -221,8 +289,8 @@ fn read_head(dir: &File) -> Option<String> {
     lower_hex(id).then(|| id.to_owned())
 }
 
-fn head_absent(dir: &File) -> bool {
-    match statat(dir, HEAD, AtFlags::SYMLINK_NOFOLLOW) {
+fn name_absent(dir: &File, name: &str) -> bool {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => true,
         Ok(_) | Err(_) => false,
     }

@@ -340,9 +340,17 @@ fn rejected_publish_windows_leave_no_commit() {
         &[("SIM_WORLD_NATIVE_DETACH_AFTER_LINE", "1")],
     ));
     assert_eq!(super::value(&published, "reason"), "native-unretained");
-    assert_line_absent(&after);
+    let parked = fs::read(after.join("ledger")).unwrap_or_default();
+    assert!(
+        parked
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve")
+    );
+    assert!(!after.join("head").exists());
+    assert!(!after.join("seal").exists());
     let after_later = super::fact(&super::spawn(&after, "native", name));
     assert_eq!(super::value(&after_later, "reason"), "native-uncommitted");
+    assert_eq!(fs::read(after.join("ledger")).unwrap_or_default(), parked);
 
     let restored = super::scratch("restore-hide");
     fs::write(restored.join("ledger"), b"converge-honest\n").expect("prior");
@@ -469,6 +477,17 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert!(!dir.join("ledger").is_file());
+    let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
+    assert!(
+        saved
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve")
+    );
+    assert!(
+        !saved
+            .windows(b"converge-honest".len())
+            .any(|window| window == b"converge-honest")
+    );
     let replayed = super::fact(&super::spawn_env(
         &dir,
         "replay",
@@ -479,11 +498,23 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
             ("SIM_WORLD_NATIVE_FAIL_HIDE", "1"),
         ],
     ));
-    assert_eq!(super::value(&replayed, "reason"), "native-unretained");
-    assert!(dir.join("ledger").is_file());
-    assert!(dir.join("head").is_file());
+    assert_eq!(super::value(&replayed, "tag"), "world/converge-v1");
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
+    let mut mutated = saved;
+    assert_eq!(&mutated[..4], b"pub ");
+    mutated[4] = if mutated[4] == b'a' { b'b' } else { b'a' };
+    let ledger = dir.join("ledger");
+    fs::write(&ledger, &mutated).expect("plant");
+    fs::set_permissions(&ledger, fs::Permissions::from_mode(0o600)).expect("mode");
+    for part in ["seal", "ledger.bak", "head.bak", "seal.bak"] {
+        fs::remove_file(dir.join(part)).expect("drop seal");
+    }
+    assert!(dir.join("head").is_file());
+    let stale = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&stale, "reason"), "native-uncommitted");
+    assert_eq!(fs::read(&ledger).expect("kept"), mutated);
     let _ = fs::remove_dir_all(dir);
 }
 

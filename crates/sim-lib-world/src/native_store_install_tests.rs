@@ -63,6 +63,14 @@ fn interrupted_publication_does_not_commit_another_law() {
         0o600
     );
     assert_eq!(
+        fs::metadata(umask_dir.join("seal"))
+            .expect("seal")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
         fs::metadata(umask_dir.join(".lock"))
             .expect("lock")
             .permissions()
