@@ -10,18 +10,20 @@
 //! only when the directory sync succeeds, the ledger names the case, and
 //! the marker file is the committed bytes. Those bytes become visible under
 //! the case name only by renaming a new inode that has already been synced.
-//! The ledger line is the single commit point, and it is written only after
-//! that directory entry has been synced. A marker without the line is an
-//! incomplete operation: a later native command does not report zero work,
-//! and a later attempt of the same law can finish the line. Readers sync the
-//! directory, the ledger, and the marker before accepting. The owner of the
-//! private directory is the trusted writer. An early native case writes
+//! The ledger file is the single commit point. A new ledger becomes visible
+//! under that name only by renaming a temporary file that has already been
+//! synced, after the directory itself has been synced. A marker without the
+//! ledger line is an incomplete operation: a later native command does not
+//! report zero work, and a later attempt of the same law can finish the line.
+//! Readers sync the directory, the ledger file, and the marker before
+//! accepting. The owner of the private directory is the trusted writer. An
+//! early native case writes
 //! nothing. Tests without
 //! `SIM_WORLD_NATIVE_DIR` keep process memory. A production process with no
 //! home directory does not report retention.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
@@ -164,7 +166,7 @@ fn retain(dir: &Path, kind: &str, case: &str) -> bool {
     }
     match classify(&dir, &name) {
         MarkerKind::Foreign => false,
-        seen => commit_case(&dir, &lock, kind, case, seen),
+        seen => commit::commit_case(&dir, &lock, kind, case, seen),
     }
 }
 
@@ -172,7 +174,7 @@ fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     if !sync_file(dir) {
         return false;
     }
-    let Some(entries) = read_ledger(lock) else {
+    let Some(entries) = read_ledger(dir) else {
         return false;
     };
     let found = laws(kind).iter().any(|found| {
@@ -186,71 +188,16 @@ fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    if !sync_file(dir) || !sync_file(lock) {
+    if !sync_file(dir) {
         return false;
     }
     let name = format!("{kind}-{case}");
-    let Some(entries) = read_ledger(lock) else {
+    let Some(entries) = read_ledger(dir) else {
         return false;
     };
     let accepted = entries.iter().any(|entry| entry == &name)
         && matches!(classify(dir, &name), MarkerKind::Committed);
     accepted && lock_bound(dir, lock)
-}
-
-fn commit_case(dir: &File, lock: &File, kind: &str, case: &str, seen: MarkerKind) -> bool {
-    let name = format!("{kind}-{case}");
-    if seen == MarkerKind::Committed {
-        if !sync_directory(dir) {
-            return false;
-        }
-    } else {
-        let expected = classify(dir, &name);
-        if !matches!(expected, MarkerKind::Absent | MarkerKind::Pending) {
-            return synced_commit(dir, lock, kind, case);
-        }
-        if !publish_marker(dir, &name, expected) {
-            return false;
-        }
-    }
-    if synced_commit(dir, lock, kind, case) {
-        return true;
-    }
-    let Some(prior) = lock_bytes(lock) else {
-        return false;
-    };
-    if !write_ledger_line(lock, kind, case) || !sync_file(lock) {
-        restore_lock(lock, &prior);
-        return false;
-    }
-    if sync_directory(dir) && synced_commit(dir, lock, kind, case) {
-        return true;
-    }
-    restore_lock(lock, &prior);
-    false
-}
-
-fn publish_marker(dir: &File, name: &str, expected: MarkerKind) -> bool {
-    let temp = temp_name();
-    let Some(mut file) = exclusive_create(dir, &temp) else {
-        return false;
-    };
-    if file.write_all(MARKER).is_err() || !sync_marker(&file) {
-        let _ = unlink_if_same(dir, &temp, &file);
-        let _ = sync_file(dir);
-        return false;
-    }
-    if expected == MarkerKind::Pending && !unlink_pending(dir, name) {
-        let _ = unlink_if_same(dir, &temp, &file);
-        let _ = sync_file(dir);
-        return false;
-    }
-    if renameat_with(dir, temp.as_str(), dir, name, RenameFlags::NOREPLACE).is_err() {
-        let _ = unlink_if_same(dir, &temp, &file);
-        let _ = sync_file(dir);
-        return false;
-    }
-    sync_directory(dir)
 }
 
 fn exclusive_create(dir: &File, name: &str) -> Option<File> {
@@ -275,19 +222,6 @@ fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
         return false;
     }
     unlinkat(dir, name, AtFlags::empty()).is_ok()
-}
-
-fn unlink_pending(dir: &File, name: &str) -> bool {
-    let Ok(fd) = openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return false;
-    };
-    let file = File::from(fd);
-    pending_fd(&file) && unlink_if_same(dir, name, &file)
 }
 
 fn classify(dir: &File, name: &str) -> MarkerKind {
@@ -394,22 +328,38 @@ fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
         let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
         return None;
     }
+    let fd = openat(
+        parent,
+        temp.as_str(),
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let created = fstat(&file).ok()?;
+    if !private_dir(&created) {
+        let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
+        return None;
+    }
     if renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE).is_err() {
         let _ = unlinkat(parent, temp.as_str(), AtFlags::REMOVEDIR);
         let _ = sync_file(parent);
         return None;
     }
     if !sync_directory(parent) {
+        if statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .ok()
+            .is_some_and(|stat| stat.st_dev == created.st_dev && stat.st_ino == created.st_ino)
+        {
+            let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
+            let _ = sync_file(parent);
+        }
         return None;
     }
-    let fd = openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let file = File::from(fd);
+    let named = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if named.st_dev != created.st_dev || named.st_ino != created.st_ino {
+        return None;
+    }
     private_dir_file(&file).then_some(file)
 }
 
@@ -561,8 +511,22 @@ fn plain_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn read_ledger(lock: &File) -> Option<Vec<String>> {
-    let bytes = lock_bytes(lock)?;
+fn read_ledger(dir: &File) -> Option<Vec<String>> {
+    let fd = match openat(
+        dir,
+        "ledger",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let file = File::from(fd);
+    if !sync_file(&file) {
+        return None;
+    }
+    let bytes = lock_bytes(&file)?;
     parse_ledger(&bytes)
 }
 
@@ -604,46 +568,8 @@ fn parse_ledger(bytes: &[u8]) -> Option<Vec<String>> {
     (sorted == entries).then_some(entries)
 }
 
-fn write_ledger_line(lock: &File, kind: &str, case: &str) -> bool {
-    let Some(mut entries) = read_ledger(lock) else {
-        return false;
-    };
-    let line = format!("{kind}-{case}");
-    if !entries.iter().any(|entry| entry == &line) {
-        entries.push(line);
-        entries.sort();
-    }
-    store_ledger(lock, &entries)
-}
-
-fn store_ledger(lock: &File, entries: &[String]) -> bool {
-    let mut bytes = Vec::new();
-    for entry in entries {
-        bytes.extend(entry.as_bytes());
-        bytes.push(b'\n');
-    }
-    if bytes.len() > LEDGER_LIMIT as usize {
-        return false;
-    }
-    let mut owned = lock.try_clone().ok();
-    let Some(file) = owned.as_mut() else {
-        return false;
-    };
-    file.seek(SeekFrom::Start(0)).is_ok()
-        && file.write_all(&bytes).is_ok()
-        && file.set_len(bytes.len() as u64).is_ok()
-}
-
-fn restore_lock(lock: &File, prior: &[u8]) {
-    let mut owned = lock.try_clone().ok();
-    let Some(file) = owned.as_mut() else {
-        return;
-    };
-    if file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(prior).is_ok() {
-        let _ = file.set_len(prior.len() as u64);
-        let _ = sync_file(file);
-    }
-}
+#[path = "native_store_commit.rs"]
+mod commit;
 
 #[cfg(test)]
 #[path = "native_store_tests.rs"]

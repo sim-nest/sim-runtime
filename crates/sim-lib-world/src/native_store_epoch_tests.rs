@@ -19,8 +19,11 @@ fn cold_setuid_marker_and_setgid_directory_stay_uncommitted() {
     let name = "converge::native_store::tests::epoch::cold_setuid_marker_and_setgid_directory_stay_uncommitted";
     let file_dir = super::scratch("setuid-file");
     super::write_mode(&file_dir.join("converge-preserve"), 0o4600);
-    fs::write(file_dir.join(".lock"), b"converge-preserve\n").expect("ledger");
+    fs::write(file_dir.join(".lock"), b"").expect("lock");
     fs::set_permissions(file_dir.join(".lock"), fs::Permissions::from_mode(0o600)).expect("lock");
+    fs::write(file_dir.join("ledger"), b"converge-preserve\n").expect("ledger");
+    fs::set_permissions(file_dir.join("ledger"), fs::Permissions::from_mode(0o600))
+        .expect("ledger");
     let file_line = super::fact(&super::spawn(&file_dir, "file", name));
     assert_eq!(super::value(&file_line, "reason"), "native-uncommitted");
     let marker = file_dir.join("converge-preserve");
@@ -31,8 +34,8 @@ fn cold_setuid_marker_and_setgid_directory_stay_uncommitted() {
     );
     let dir = super::scratch("setgid-dir");
     super::write_mode(&dir.join("converge-preserve"), 0o600);
-    fs::write(dir.join(".lock"), b"converge-preserve\n").expect("ledger");
-    fs::set_permissions(dir.join(".lock"), fs::Permissions::from_mode(0o600)).expect("lock");
+    fs::write(dir.join("ledger"), b"converge-preserve\n").expect("ledger");
+    fs::set_permissions(dir.join("ledger"), fs::Permissions::from_mode(0o600)).expect("ledger");
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o2700)).expect("dir mode");
     let dir_line = super::fact(&super::spawn(&dir, "dir", name));
     assert_eq!(super::value(&dir_line, "reason"), "native-uncommitted");
@@ -102,9 +105,9 @@ fn cold_marker_sync_failure_publishes_no_commit() {
         &[("SIM_WORLD_NATIVE_FAIL_POST_SYNC", "1")],
     ));
     assert_eq!(super::value(&post, "reason"), "native-unretained");
-    let lock_bytes = fs::read(post_dir.join(".lock")).unwrap_or_default();
+    let ledger_bytes = fs::read(post_dir.join("ledger")).unwrap_or_default();
     assert!(
-        !lock_bytes
+        !ledger_bytes
             .windows(b"converge-preserve".len())
             .any(|window| window == b"converge-preserve")
     );
@@ -126,10 +129,9 @@ fn renamed_lock_is_not_a_retained_commit() {
     super::write_mode(&dir.join("converge-preserve"), 0o600);
     let state = super::super::open_state(&dir, false).expect("state");
     let lock = super::super::lock_file(&state, true).expect("lock");
-    assert!(super::super::write_ledger_line(
-        &lock, "converge", "preserve"
+    assert!(super::super::commit::publish_ledger_line(
+        &state, "converge", "preserve"
     ));
-    assert!(super::super::sync_file(&lock));
     assert!(super::super::synced_commit(
         &state, &lock, "converge", "preserve"
     ));
@@ -191,4 +193,88 @@ fn cold_relative_directories_retain_across_processes() {
     assert_eq!(names, 1);
     let _ = fs::remove_dir_all(dot);
     let _ = fs::remove_dir_all(parent);
+}
+
+#[test]
+fn ledger_publish_failure_keeps_the_line_unreadable() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("ledger") | Some("stale") | Some("exit") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::epoch::ledger_publish_failure_keeps_the_line_unreadable";
+    let dir = super::scratch("ledger-sync");
+    fs::write(dir.join("ledger"), b"converge-honest\n").expect("prior");
+    fs::set_permissions(dir.join("ledger"), fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "ledger",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let ledger = fs::read(dir.join("ledger")).unwrap_or_default();
+    assert!(
+        ledger
+            .windows(b"converge-honest".len())
+            .any(|window| window == b"converge-honest")
+    );
+    assert!(
+        !ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve")
+    );
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+
+    let stale = super::scratch("stale-line");
+    fs::write(stale.join("ledger"), b"converge-preserve\n").expect("stale");
+    fs::set_permissions(stale.join("ledger"), fs::Permissions::from_mode(0o600)).expect("mode");
+    let hidden = super::fact(&super::spawn_env(
+        &stale,
+        "stale",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_MARKER_DIR_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&hidden, "reason"), "native-unretained");
+    let stale_ledger = fs::read(stale.join("ledger")).unwrap_or_default();
+    let stale_marker = fs::read(stale.join("converge-preserve")).unwrap_or_default();
+    if stale_marker == b"committed\n" {
+        assert!(
+            !stale_ledger
+                .windows(b"converge-preserve".len())
+                .any(|window| window == b"converge-preserve")
+        );
+    }
+    let later = super::fact(&super::spawn(&stale, "native", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+
+    let exited = super::scratch("exit-before-rename");
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "exit")
+        .env("SIM_WORLD_NATIVE_DIR", &exited)
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_LEDGER", "1")
+        .output()
+        .expect("exit child");
+    assert_eq!(output.status.code(), Some(91));
+    let exited_ledger = fs::read(exited.join("ledger")).unwrap_or_default();
+    assert!(
+        !exited_ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve")
+    );
+    let after = super::fact(&super::spawn(&exited, "native", name));
+    assert_eq!(super::value(&after, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(stale);
+    let _ = fs::remove_dir_all(exited);
 }
