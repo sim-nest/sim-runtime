@@ -25,19 +25,18 @@ pub(super) fn note_native_catalog(record: &Datum) {
 
 #[cfg(test)]
 thread_local! {
-    static FORCE_CATALOG_SEEN: std::cell::Cell<Option<bool>> =
-        const { std::cell::Cell::new(None) };
+    static FORCE_UNSEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
-pub(super) fn force_catalog_seen(value: Option<bool>) {
-    FORCE_CATALOG_SEEN.set(value);
+pub(super) fn force_catalog_unseen(value: bool) {
+    FORCE_UNSEEN.set(value);
 }
 
 pub(super) fn native_catalog_seen() -> bool {
     #[cfg(test)]
-    if let Some(forced) = FORCE_CATALOG_SEEN.get() {
-        return forced;
+    if FORCE_UNSEEN.get() {
+        return false;
     }
     SEEN.load(Ordering::SeqCst)
 }

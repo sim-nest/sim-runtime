@@ -105,19 +105,18 @@ impl Drop for Claim {
 
 #[cfg(test)]
 thread_local! {
-    static FORCE_OTHER_READY: std::cell::Cell<Option<bool>> =
-        const { std::cell::Cell::new(None) };
+    static FORCE_UNREADY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
-pub(super) fn force_other_ready(value: Option<bool>) {
-    FORCE_OTHER_READY.set(value);
+pub(super) fn force_unready(value: bool) {
+    FORCE_UNREADY.set(value);
 }
 
 pub(super) fn has_ready_other(case: &str) -> bool {
     #[cfg(test)]
-    if let Some(forced) = FORCE_OTHER_READY.get() {
-        return forced;
+    if FORCE_UNREADY.get() {
+        return false;
     }
     let guard = lock();
     guard

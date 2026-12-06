@@ -52,13 +52,13 @@ pub(crate) fn catalog(realization: &str) -> Result<Datum, WorldError> {
     Ok(record)
 }
 
-/// Forces the calling thread to observe one native-catalog state.
+/// Forces the calling thread to treat the native catalog as unseen.
 ///
-/// Production reads the process flag. A test uses this so the uncommitted
-/// delivery gap is the record the command returns.
+/// The override cannot report that a catalog was seen. Production reads
+/// the process flag.
 #[cfg(test)]
-pub(crate) fn force_native_catalog_seen(value: Option<bool>) {
-    native_pass::force_catalog_seen(value);
+pub(crate) fn force_native_catalog_unseen(value: bool) {
+    native_pass::force_catalog_unseen(value);
 }
 
 /// Qualifies one desired value against the bound model service.

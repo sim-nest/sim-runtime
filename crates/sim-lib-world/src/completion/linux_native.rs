@@ -94,6 +94,7 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_linux(&fresh, &succession, gaps);
     support_specimen(&fresh, &specimen, &succession, gaps);
     support_second_pass(&converge, &deliver, gaps);
+    support_succession_quiet(&succession, gaps);
     support_recover(&recover, gaps);
     support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
     support_release(&fresh, &succession, &version, gaps);
@@ -309,6 +310,21 @@ fn support_second_pass(converge: &[&Datum], deliver: &[&Datum], gaps: &mut Vec<C
         || string_field(second_deliver, "realization").as_deref() != Some("native")
         || string_field(second_converge, "case").as_deref() != Some("native")
     {
+        gaps.push(gap(12, "second-pass-work"));
+    }
+}
+
+fn support_succession_quiet(succession: &[&Datum], gaps: &mut Vec<CompletionGap>) {
+    let quiet = succession.iter().all(|record| {
+        let Some(fields) = row(record, "world/succession-v1") else {
+            return false;
+        };
+        number_field(fields, "converge-second") == Some(0)
+            && number_field(fields, "deliver-second") == Some(0)
+            && number_field(fields, "holds") == Some(0)
+            && string_field(fields, "recovery").as_deref() == Some("match")
+    });
+    if succession.is_empty() || !quiet {
         gaps.push(gap(12, "second-pass-work"));
     }
 }

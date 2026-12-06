@@ -32,8 +32,8 @@ fn succession_log(native: bool) -> String {
 WORLD_VERSION 0.1.32
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (effects 0) (linux \"{linux}\") (origin \"registry\") (resident true) (subprocesses 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (effects 0) (linux \"{linux}\") (origin \"registry\") (resident true) (subprocesses 0))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
 #(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
 #(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
 {specimen}\
@@ -231,14 +231,14 @@ struct ClearNativeCatalog;
 
 impl Drop for ClearNativeCatalog {
     fn drop(&mut self) {
-        crate::deliver::force_native_catalog_seen(None);
+        crate::deliver::force_native_catalog_unseen(false);
     }
 }
 
 #[test]
 fn a_failed_delivery_before_the_pair_does_not_seal() {
     let _clear = ClearNativeCatalog;
-    crate::deliver::force_native_catalog_seen(Some(false));
+    crate::deliver::force_native_catalog_unseen(true);
     let gap = crate::deliver::catalog("native-fixed").expect("delivery command");
     let line = crate::command_steps::render(&gap);
     assert!(line.contains("deliver-gap-v1"), "{line}");
@@ -332,6 +332,24 @@ fn succession_change_ids_must_agree() {
     let found = reasons(&log);
     assert!(found.iter().any(|item| item == "support-2"), "{found:?}");
     assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_succession_second_pass_does_not_seal() {
+    for (before, after) in [
+        ("(converge-second 0)", "(converge-second 1)"),
+        ("(deliver-second 0)", "(deliver-second 1)"),
+        ("(holds 0)", "(holds 1)"),
+        ("(recovery \"match\")", "(recovery \"held\")"),
+    ] {
+        let log = succession_log(true).replacen(before, after, 1);
+        let found = reasons(&log);
+        assert!(
+            found.iter().any(|item| item == "second-pass-work"),
+            "{before} -> {found:?}"
+        );
+        assert!(found.iter().all(|item| !item.starts_with("ok ")));
+    }
 }
 
 #[test]

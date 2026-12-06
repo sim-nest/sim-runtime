@@ -9,7 +9,7 @@ struct ReadyReset;
 
 impl Drop for ReadyReset {
     fn drop(&mut self) {
-        super::memory::force_other_ready(None);
+        super::memory::force_unready(false);
     }
 }
 
@@ -47,7 +47,7 @@ fn number(fields: &[(Symbol, Datum)], name: &str) -> u64 {
 #[test]
 fn native_before_a_revision_is_a_gap() {
     let _reset = ReadyReset;
-    super::memory::force_other_ready(Some(false));
+    super::memory::force_unready(true);
     let record = super::run("native").expect("early native");
     let fields = rows(&record, "world/converge-gap-v1");
     assert_eq!(text(fields, "reason"), "native-uncommitted");
@@ -58,7 +58,7 @@ fn native_before_a_revision_is_a_gap() {
         text(rows(&again, "world/converge-gap-v1"), "reason"),
         "native-uncommitted"
     );
-    super::memory::force_other_ready(None);
+    super::memory::force_unready(false);
     let first = super::run("preserve").expect("preserve");
     assert_eq!(text(rows(&first, "world/converge-v1"), "case"), "preserve");
     assert_ne!(number(rows(&first, "world/converge-v1"), "invokes"), 0);
