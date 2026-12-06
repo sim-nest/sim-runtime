@@ -22,10 +22,14 @@
 //! The lease refuses a descriptor that stays open. It is not the fence
 //! for the published bytes. Those are written to an unnamed inode.
 
+#[cfg(test)]
+use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -73,6 +77,21 @@ impl Drop for OpenGuard {
 /// The kernel grants the lease only when this description is the only one.
 const LEASE_WAIT: Duration = Duration::from_millis(100);
 
+// The first transient open on this thread notifies one test, once.
+#[cfg(test)]
+thread_local! {
+    pub(super) static TRANSIENT_NOTE: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn note_transient_open() {
+    TRANSIENT_NOTE.with(|slot| {
+        if let Some(sender) = slot.borrow_mut().take() {
+            let _ = sender.send(());
+        }
+    });
+}
+
 /// Takes the query on `file`. The caller must already have closed every
 /// other descriptor this process holds for that inode. An open that
 /// closes during the wait is not a second holder. An open that is still
@@ -90,6 +109,8 @@ pub(super) fn acquire(file: &File) -> Result<OpenGuard, Stop> {
                 });
             }
             Err(err) if transient_open(&err) && Instant::now() < deadline => {
+                #[cfg(test)]
+                note_transient_open();
                 thread::sleep(Duration::from_millis(1));
             }
             Err(_) => {
@@ -242,19 +263,25 @@ mod tests {
         fs::write(&path, b"A\nb\nc\n").unwrap();
         let before = fs::symlink_metadata(&path).unwrap();
         let file = File::options().read(true).write(true).open(&path).unwrap();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let held = path.clone();
+        let extra = File::options().read(true).write(true).open(&path).unwrap();
+        let (note_tx, note_rx) = mpsc::channel();
         let handle = thread::spawn(move || {
-            let extra = File::options().read(true).write(true).open(&held).unwrap();
-            ready_tx.send(()).unwrap();
-            thread::sleep(Duration::from_millis(5));
-            drop(extra);
+            super::TRANSIENT_NOTE.with(|slot| {
+                *slot.borrow_mut() = Some(note_tx);
+            });
+            let guard = super::acquire(&file);
+            super::TRANSIENT_NOTE.with(|slot| {
+                *slot.borrow_mut() = None;
+            });
+            guard
         });
-        ready_rx.recv().unwrap();
-        let guard = super::acquire(&file).expect("closed during the wait");
+        note_rx
+            .recv_timeout(Duration::from_millis(500))
+            .expect("transient open");
+        drop(extra);
+        let guard = handle.join().unwrap().expect("closed during the wait");
         assert!(guard.held().is_ok());
         drop(guard);
-        handle.join().unwrap();
         let after = fs::symlink_metadata(&path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"A\nb\nc\n");
         assert_eq!(after.mode(), before.mode());
