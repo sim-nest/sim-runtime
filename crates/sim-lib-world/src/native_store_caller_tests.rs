@@ -267,6 +267,124 @@ fn cleanup_after_the_lock_detaches_leaves_the_head() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_published_ledger_read_error_keeps_the_primary_bytes() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") | Some("honest") => {
+            let case = std::env::var("SIM_WORLD_NATIVE_CHILD").expect("child");
+            super::print_record(&crate::converge::run(&case).expect("case"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::caller::a_published_ledger_read_error_keeps_the_primary_bytes";
+    let dir = super::scratch("published-read");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let saved = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_PUBLISHED_LEDGER", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(contains(&ledger, b"converge-honest"));
+    assert_ne!(ledger, saved);
+    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_lock_sync_is_not_durable_success() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::caller::a_failed_lock_sync_is_not_durable_success";
+    let dir = super::scratch("lock-sync");
+    let empty = dir.join(".lock");
+    fs::write(&empty, b"").expect("empty");
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_LOCK_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists());
+    assert!(!dir.join("seal").exists());
+    let mut ready = vec![b'a'; 64];
+    ready.push(b'\n');
+    fs::write(&empty, &ready).expect("ready");
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o600)).expect("mode");
+    let still = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_LOCK_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&still, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists());
+    assert_eq!(fs::read(&empty).expect("lock"), ready);
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_seal_stays_when_the_lock_detaches_during_sync() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") | Some("honest") => {
+            let case = std::env::var("SIM_WORLD_NATIVE_CHILD").expect("child");
+            super::print_record(&crate::converge::run(&case).expect("case"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::caller::a_seal_stays_when_the_lock_detaches_during_sync";
+    let dir = super::scratch("seal-detach");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let saved = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[("SIM_WORLD_NATIVE_DETACH_DURING_SEAL_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("seal").exists());
+    assert!(dir.join("head").exists());
+    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn copy_private(dir: &std::path::Path, from: &str, to: &str) {
     let destination = dir.join(to);
     fs::copy(dir.join(from), &destination).expect("copy");

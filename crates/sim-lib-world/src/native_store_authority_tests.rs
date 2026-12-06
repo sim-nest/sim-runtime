@@ -38,6 +38,16 @@ fn second_law_failure_keeps_the_sealed_law() {
     let sealed = fs::read(dir.join("ledger")).expect("restored ledger");
     assert!(contains(&sealed, b"converge-preserve"));
     assert!(!contains(&sealed, b"converge-honest"));
+    assert_eq!(
+        fs::read(dir.join("head")).expect("head"),
+        fs::read(dir.join("head.bak")).expect("copy")
+    );
+    assert_eq!(
+        fs::read(dir.join("seal")).expect("seal"),
+        fs::read(dir.join("seal.bak")).expect("copy")
+    );
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
     let native = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&native, "invokes"), "0");
     assert_eq!(super::value(&native, "effects"), "0");

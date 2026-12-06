@@ -125,6 +125,37 @@ pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
     matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
 
+/// Puts `head.bak` and `seal.bak` back when they name the primary ledger.
+///
+/// The primary ledger bytes stay where they are. A backup ledger is not
+/// copied over an entry publication id that rollback already restored.
+pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> bool {
+    if !super::lock_bound(dir, lock) {
+        return false;
+    }
+    match seal_of(dir, lock, PRIMARY) {
+        Seal::Match(_) => return true,
+        Seal::Unreadable => return false,
+        Seal::Absent => {}
+    }
+    let Body::Bytes(bytes) = read_body(dir, PRIMARY.0) else {
+        return false;
+    };
+    let receipt = format!("sha256 {}\n", super::head::digest_of(&bytes));
+    if !receipt_is(dir, BAK.1, receipt.as_bytes()) || !receipt_is(dir, BAK.2, receipt.as_bytes()) {
+        return false;
+    }
+    copy_name(dir, BAK.1, PRIMARY.1)
+        && copy_name(dir, BAK.2, PRIMARY.2)
+        && super::sync_directory(dir)
+        && super::lock_bound(dir, lock)
+        && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
+}
+
+fn receipt_is(dir: &File, name: &str, receipt: &[u8]) -> bool {
+    matches!(read_body(dir, name), Body::Bytes(found) if found == receipt)
+}
+
 pub(super) fn recover(dir: &File, lock: &File) -> Recover {
     match seal_of(dir, lock, PRIMARY) {
         Seal::Match(_) => return Recover::Sealed,

@@ -344,6 +344,8 @@ fn replace_ledger(dir: &File, lock: &File, bytes: &[u8], prior: &[u8], commit_sy
         super::sync_directory(dir)
     };
     if synced {
+        #[cfg(test)]
+        super::arm_published_ledger_fail();
         return true;
     }
     restore_prior(dir, lock, prior);
@@ -354,12 +356,26 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
     if !super::lock_bound(dir, lock) {
         return;
     }
-    let restored = !restore_blocked()
-        && put_prior(dir, prior)
-        && !plant_empty_ledger(dir)
-        && prior_visible(dir, prior)
-        && super::lock_bound(dir, lock);
-    if restored || !super::lock_bound(dir, lock) {
+    // A failed read is not proof that the primary bytes are disposable.
+    // Replacing the name first would make the later visibility check
+    // observe only the rollback payload.
+    if super::read_ledger(dir).is_none() {
+        return;
+    }
+    let already = prior_visible(dir, prior) && super::lock_bound(dir, lock);
+    let restored = already
+        || (!restore_blocked()
+            && put_prior(dir, prior)
+            && !plant_empty_ledger(dir)
+            && prior_visible(dir, prior)
+            && super::lock_bound(dir, lock));
+    if restored {
+        // The entry id stays. A missing primary head still has to name it
+        // before a later writer can report the original law.
+        let _ = super::stage::restore_primary_receipts(dir, lock);
+        return;
+    }
+    if !super::lock_bound(dir, lock) {
         return;
     }
     if !matches!(

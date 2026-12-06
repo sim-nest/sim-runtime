@@ -432,7 +432,26 @@ fn lock_ready(dir: &File) -> bool {
     let Ok(stat) = fstat(&file) else {
         return false;
     };
-    lock_ok(&stat) && head::generation(&file).is_some()
+    lock_ok(&stat) && sync_lock_file(&file) && head::generation(&file).is_some()
+}
+
+pub(super) fn sync_lock_file(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LOCK_SYNC").is_some() {
+        return false;
+    }
+    sync_file(file)
+}
+
+#[cfg(test)]
+static PUBLISHED_LEDGER_BLOCK: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn arm_published_ledger_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_PUBLISHED_LEDGER").is_some() {
+        PUBLISHED_LEDGER_BLOCK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn private_dir(stat: &rustix::fs::Stat) -> bool {
@@ -542,6 +561,10 @@ enum LedgerRead {
 }
 
 fn read_ledger(dir: &File) -> Option<LedgerRead> {
+    #[cfg(test)]
+    if PUBLISHED_LEDGER_BLOCK.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     let file = match openat(
         dir,
         "ledger",

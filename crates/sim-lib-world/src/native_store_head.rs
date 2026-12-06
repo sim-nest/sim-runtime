@@ -207,12 +207,32 @@ pub(super) fn ensure_ready_lock(dir: &File) -> Option<()> {
             return super::lock_ready(dir).then_some(());
         }
         match read_generation(&existing) {
-            GenerationRead::Ready(_) => return Some(()),
+            GenerationRead::Ready(_) => {
+                if !super::sync_lock_file(&existing) {
+                    return None;
+                }
+                return match read_generation(&existing) {
+                    GenerationRead::Ready(_) => Some(()),
+                    GenerationRead::Invalid | GenerationRead::Unreadable => None,
+                };
+            }
             GenerationRead::Unreadable => return None,
             GenerationRead::Invalid => {
-                if !rewrite_lock(&existing, dir) {
-                    return super::lock_ready(dir).then_some(());
+                if rewrite_lock(&existing, dir) {
+                    return Some(());
                 }
+                // The bytes just written may still be only in cache.
+                // The same inode is not durable. A different name can be.
+                let Ok(opened) = fstat(&existing) else {
+                    return None;
+                };
+                let Ok(named) = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW) else {
+                    return None;
+                };
+                if opened.st_dev == named.st_dev && opened.st_ino == named.st_ino {
+                    return None;
+                }
+                return super::lock_ready(dir).then_some(());
             }
         }
     }
@@ -240,7 +260,7 @@ fn rewrite_lock(file: &File, dir: &File) -> bool {
     if owned.seek(SeekFrom::Start(0)).is_err()
         || owned.set_len(0).is_err()
         || owned.write_all(text.as_bytes()).is_err()
-        || !super::sync_file(&owned)
+        || !super::sync_lock_file(&owned)
         || !super::sync_directory(dir)
     {
         return false;
@@ -351,7 +371,11 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
     if !super::lock_bound(dir, lock) {
         return HeadPut::Unconfirmed;
     }
-    if !super::sync_directory(dir) {
+    let synced = seal_directory_synced(dir);
+    if !super::lock_bound(dir, lock) {
+        return HeadPut::Unconfirmed;
+    }
+    if !synced {
         if super::unlink_if_same(dir, SEAL, &file) && name_absent(dir, SEAL) {
             let _ = super::sync_directory(dir);
             return HeadPut::Absent;
@@ -383,6 +407,27 @@ fn published_generation(dir: &File, expected: &str) -> Option<String> {
     };
     let parsed = parse(&bytes)?;
     (digest(&bytes) == expected).then_some(parsed.generation)
+}
+
+fn seal_directory_synced(dir: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_DETACH_DURING_SEAL_SYNC").is_some() {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let replacement = super::temp_name();
+            if super::exclusive_create(dir, &replacement).is_some() {
+                let _ = renameat_with(
+                    dir,
+                    replacement.as_str(),
+                    dir,
+                    ".lock",
+                    RenameFlags::empty(),
+                );
+            }
+            return false;
+        }
+    }
+    super::sync_directory(dir)
 }
 
 fn head_directory_synced(dir: &File) -> bool {
