@@ -7,12 +7,14 @@
 //!
 //! A publication keeps the ledger, head, and seal that name the current
 //! install until the next seal is durable. The copy stays readable when a
-//! later write replaces the primary names and then fails.
+//! later write replaces the primary names and then fails. A read or sync
+//! failure is not the absence of that copy.
 
 use std::fs::File;
 use std::io::{Read, Write};
 
-use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
+use rustix::fs::{Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
+use rustix::io::Errno;
 
 const PRIMARY: (&str, &str, &str) = ("ledger", "head", "seal");
 const BAK: (&str, &str, &str) = ("ledger.bak", "head.bak", "seal.bak");
@@ -22,64 +24,120 @@ pub(super) struct Prior {
     pub(super) laws: Vec<String>,
 }
 
+pub(super) enum Recover {
+    Sealed,
+    Open,
+    Unreadable,
+}
+
+enum Seal {
+    Match(Vec<u8>),
+    Absent,
+    Unreadable,
+}
+
+enum Body {
+    Bytes(Vec<u8>),
+    Absent,
+    Unreadable,
+}
+
 pub(super) fn prior(dir: &File, lock: &File) -> Option<Prior> {
-    if let Some(bytes) = sealed(dir, lock, PRIMARY) {
-        return prior_from(bytes);
+    let entry = entry_bytes(dir)?;
+    match seal_of(dir, lock, PRIMARY) {
+        Seal::Unreadable => return None,
+        Seal::Match(bytes) => return prior_from(bytes),
+        Seal::Absent => {}
     }
-    if sealed(dir, lock, BAK).is_some()
-        && restore(dir, lock)
-        && let Some(bytes) = sealed(dir, lock, PRIMARY)
-    {
-        return prior_from(bytes);
+    match seal_of(dir, lock, BAK) {
+        Seal::Unreadable => return None,
+        Seal::Match(bytes) => {
+            if !entry.is_empty() && super::head::parse(&entry).is_none() {
+                return None;
+            }
+            let laws = super::head::parse(&bytes)?.laws;
+            return Some(Prior { bytes: entry, laws });
+        }
+        Seal::Absent => {}
     }
-    match super::read_ledger(dir)? {
-        super::LedgerRead::Absent if receipts_absent(dir) => Some(Prior {
+    if entry.is_empty() {
+        return receipts_absent(dir).then_some(Prior {
             bytes: Vec::new(),
             laws: Vec::new(),
-        }),
-        super::LedgerRead::Present(bytes) if super::head::parse(&bytes).is_some() => Some(Prior {
-            bytes,
-            laws: Vec::new(),
-        }),
-        super::LedgerRead::Absent | super::LedgerRead::Present(_) => None,
+        });
     }
+    super::head::parse(&entry).is_some().then_some(Prior {
+        bytes: entry,
+        laws: Vec::new(),
+    })
 }
 
 pub(super) fn hold(dir: &File, lock: &File) -> bool {
-    if sealed(dir, lock, PRIMARY).is_none() {
-        return true;
+    match seal_of(dir, lock, PRIMARY) {
+        Seal::Absent => true,
+        Seal::Unreadable => false,
+        Seal::Match(_) => {
+            copy_name(dir, PRIMARY.0, BAK.0)
+                && copy_name(dir, PRIMARY.1, BAK.1)
+                && copy_name(dir, PRIMARY.2, BAK.2)
+                && super::sync_directory(dir)
+        }
     }
-    copy_name(dir, PRIMARY.0, BAK.0)
-        && copy_name(dir, PRIMARY.1, BAK.1)
-        && copy_name(dir, PRIMARY.2, BAK.2)
-        && super::sync_directory(dir)
 }
 
-pub(super) fn laws(dir: &File, lock: &File) -> Option<Vec<String>> {
+pub(super) fn laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
     if !super::sync_directory(dir) {
         return None;
     }
-    let bytes = sealed(dir, lock, PRIMARY).or_else(|| sealed(dir, lock, BAK))?;
+    let bytes = match seal_of(dir, lock, PRIMARY) {
+        Seal::Match(bytes) => bytes,
+        Seal::Unreadable => return None,
+        Seal::Absent => match seal_of(dir, lock, BAK) {
+            Seal::Match(bytes) => bytes,
+            Seal::Absent | Seal::Unreadable => return None,
+        },
+    };
     let parsed = super::head::parse(&bytes)?;
-    super::lock_bound(dir, lock).then_some(parsed.laws)
+    super::lock_bound(dir, lock).then_some((parsed.laws, parsed.generation))
 }
 
 pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
-    sealed(dir, lock, PRIMARY).is_some()
+    matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
 
-pub(super) fn restore(dir: &File, lock: &File) -> bool {
-    if sealed(dir, lock, PRIMARY).is_some() {
-        return true;
+pub(super) fn recover(dir: &File, lock: &File) -> Recover {
+    match seal_of(dir, lock, PRIMARY) {
+        Seal::Match(_) => return Recover::Sealed,
+        Seal::Unreadable => return Recover::Unreadable,
+        Seal::Absent => {}
     }
-    if sealed(dir, lock, BAK).is_none() {
-        return false;
+    match seal_of(dir, lock, BAK) {
+        Seal::Unreadable => Recover::Unreadable,
+        Seal::Absent => Recover::Open,
+        Seal::Match(_) => {
+            if copy_name(dir, BAK.0, PRIMARY.0)
+                && copy_name(dir, BAK.1, PRIMARY.1)
+                && copy_name(dir, BAK.2, PRIMARY.2)
+                && super::sync_directory(dir)
+                && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
+            {
+                Recover::Sealed
+            } else {
+                Recover::Unreadable
+            }
+        }
     }
-    copy_name(dir, BAK.0, PRIMARY.0)
-        && copy_name(dir, BAK.1, PRIMARY.1)
-        && copy_name(dir, BAK.2, PRIMARY.2)
-        && super::sync_directory(dir)
-        && sealed(dir, lock, PRIMARY).is_some()
+}
+
+pub(super) fn receipts_absent(dir: &File) -> bool {
+    [PRIMARY.1, PRIMARY.2, BAK.0, BAK.1, BAK.2]
+        .into_iter()
+        .all(|name| {
+            matches!(
+                statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW),
+                Err(Errno::NOENT)
+            )
+        })
 }
 
 fn prior_from(bytes: Vec<u8>) -> Option<Prior> {
@@ -87,30 +145,70 @@ fn prior_from(bytes: Vec<u8>) -> Option<Prior> {
     Some(Prior { bytes, laws })
 }
 
-fn sealed(dir: &File, lock: &File, names: (&str, &str, &str)) -> Option<Vec<u8>> {
-    let bytes = read_name(dir, names.0)?;
-    let head = super::head::read_receipt(dir, names.1)?;
-    let seal = super::head::read_receipt(dir, names.2)?;
-    if head != seal || head != super::head::digest_of(&bytes) {
-        return None;
+fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
+    match super::read_ledger(dir)? {
+        super::LedgerRead::Absent => Some(Vec::new()),
+        super::LedgerRead::Present(bytes) => Some(bytes),
     }
-    let parsed = super::head::parse(&bytes)?;
-    super::head::matches_lock(lock, parsed.dev, parsed.ino, &parsed.generation).then_some(bytes)
 }
 
-fn receipts_absent(dir: &File) -> bool {
-    [PRIMARY.1, PRIMARY.2, BAK.0, BAK.1, BAK.2]
-        .into_iter()
-        .all(|name| {
-            matches!(
-                statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
-                Err(rustix::io::Errno::NOENT)
-            )
-        })
+fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
+    let bytes = match read_body(dir, names.0) {
+        Body::Bytes(bytes) => bytes,
+        Body::Absent => return Seal::Absent,
+        Body::Unreadable => return Seal::Unreadable,
+    };
+    let head = match receipt_hex(dir, names.1) {
+        Ok(text) => text,
+        Err(state) => return state,
+    };
+    let seal = match receipt_hex(dir, names.2) {
+        Ok(text) => text,
+        Err(state) => return state,
+    };
+    if head != seal || head != super::head::digest_of(&bytes) {
+        return Seal::Absent;
+    }
+    let Some(parsed) = super::head::parse(&bytes) else {
+        return Seal::Absent;
+    };
+    if fstat(lock).is_err() {
+        return Seal::Unreadable;
+    }
+    if !super::head::matches_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
+        return Seal::Absent;
+    }
+    Seal::Match(bytes)
+}
+
+fn receipt_hex(dir: &File, name: &str) -> Result<String, Seal> {
+    let bytes = match read_body(dir, name) {
+        Body::Bytes(bytes) => bytes,
+        Body::Absent => return Err(Seal::Absent),
+        Body::Unreadable => return Err(Seal::Unreadable),
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return Err(Seal::Absent);
+    };
+    let Some(id) = text
+        .strip_prefix("sha256 ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+    else {
+        return Err(Seal::Absent);
+    };
+    if id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(id.to_owned())
+    } else {
+        Err(Seal::Absent)
+    }
 }
 
 fn copy_name(dir: &File, from: &str, to: &str) -> bool {
-    let Some(bytes) = read_name(dir, from) else {
+    let Body::Bytes(bytes) = read_body(dir, from) else {
         return false;
     };
     let temp = super::temp_name();
@@ -128,26 +226,42 @@ fn copy_name(dir: &File, from: &str, to: &str) -> bool {
     true
 }
 
-fn read_name(dir: &File, name: &str) -> Option<Vec<u8>> {
-    let file = File::from(
-        openat(
-            dir,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?,
-    );
-    let stat = fstat(&file).ok()?;
+fn read_body(dir: &File, name: &str) -> Body {
+    #[cfg(test)]
+    if fail_seal_read() {
+        return Body::Unreadable;
+    }
+    let file = match openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(Errno::NOENT) => return Body::Absent,
+        Err(_) => return Body::Unreadable,
+    };
+    let Ok(stat) = fstat(&file) else {
+        return Body::Unreadable;
+    };
     if !super::private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > super::LEDGER_LIMIT
     {
-        return None;
+        return Body::Absent;
     }
     if !super::sync_file(&file) {
-        return None;
+        return Body::Unreadable;
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
-    let mut owned = file.try_clone().ok()?;
-    owned.read_exact(&mut bytes).ok()?;
-    Some(bytes)
+    let Ok(mut owned) = file.try_clone() else {
+        return Body::Unreadable;
+    };
+    if owned.read_exact(&mut bytes).is_err() {
+        return Body::Unreadable;
+    }
+    Body::Bytes(bytes)
+}
+
+#[cfg(test)]
+fn fail_seal_read() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_READ").is_some()
 }

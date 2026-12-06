@@ -128,10 +128,6 @@ pub(super) fn digest_of(bytes: &[u8]) -> String {
     digest(bytes)
 }
 
-pub(super) fn read_receipt(dir: &File, name: &str) -> Option<String> {
-    read_named(dir, name)
-}
-
 pub(super) fn publish_head(dir: &File, lock: &File, ledger: &[u8]) -> HeadPut {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD").is_some() {
@@ -204,13 +200,31 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
         }
         return HeadPut::Unconfirmed;
     }
-    let expected = text
+    let Some(expected) = text
         .strip_prefix("sha256 ")
-        .and_then(|rest| rest.strip_suffix('\n'));
-    if read_named(dir, SEAL).as_deref() == expected {
-        return HeadPut::Durable;
+        .and_then(|rest| rest.strip_suffix('\n'))
+    else {
+        return HeadPut::Unconfirmed;
+    };
+    if read_named(dir, SEAL).as_deref() != Some(expected) || !super::lock_bound(dir, lock) {
+        return HeadPut::Unconfirmed;
     }
-    HeadPut::Unconfirmed
+    let Some(generation_id) = published_generation(dir, expected) else {
+        return HeadPut::Unconfirmed;
+    };
+    if generation(lock).as_deref() == Some(generation_id.as_str()) {
+        HeadPut::Durable
+    } else {
+        HeadPut::Unconfirmed
+    }
+}
+
+fn published_generation(dir: &File, expected: &str) -> Option<String> {
+    let super::LedgerRead::Present(bytes) = super::read_ledger(dir)? else {
+        return None;
+    };
+    let parsed = parse(&bytes)?;
+    (digest(&bytes) == expected).then_some(parsed.generation)
 }
 
 fn head_directory_synced(dir: &File) -> bool {

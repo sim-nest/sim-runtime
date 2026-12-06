@@ -170,7 +170,7 @@ fn retain(dir: &Path, kind: &str, case: &str) -> bool {
 }
 
 fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    let Some(entries) = committed_laws(dir, lock) else {
+    let Some((entries, generation)) = committed_laws(dir, lock) else {
         return false;
     };
     let found = laws(kind).iter().any(|found| {
@@ -182,22 +182,31 @@ fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     });
     #[cfg(test)]
     detach_after_laws(dir);
-    found && lock_bound(dir, lock)
+    #[cfg(test)]
+    hooks::rewrite_generation(lock);
+    found && lock_bound(dir, lock) && same_generation(lock, &generation)
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let name = format!("{kind}-{case}");
-    let held = committed_laws(dir, lock).is_some_and(|entries| {
-        entries.iter().any(|entry| entry == &name)
-            && matches!(classify(dir, &name), MarkerKind::Committed)
+    let held = committed_laws(dir, lock).is_some_and(|(entries, generation)| {
+        let matched = entries.iter().any(|entry| entry == &name)
+            && matches!(classify(dir, &name), MarkerKind::Committed);
+        #[cfg(test)]
+        detach_after_laws(dir);
+        #[cfg(test)]
+        hooks::rewrite_generation(lock);
+        matched && same_generation(lock, &generation)
     });
-    #[cfg(test)]
-    detach_after_laws(dir);
     held && lock_bound(dir, lock)
 }
 
-fn committed_laws(dir: &File, lock: &File) -> Option<Vec<String>> {
+fn committed_laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
     stage::laws(dir, lock)
+}
+
+fn same_generation(lock: &File, generation_id: &str) -> bool {
+    head::generation(lock).as_deref() == Some(generation_id)
 }
 
 fn exclusive_create(dir: &File, name: &str) -> Option<File> {
@@ -397,8 +406,19 @@ fn ensure_lock(dir: &File) -> Option<()> {
     if lock_ready(dir) {
         return Some(());
     }
-    if statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW).is_ok() {
-        unlinkat(dir, ".lock", AtFlags::empty()).ok()?;
+    #[cfg(test)]
+    hooks::plant_ready_lock(dir);
+    if lock_ready(dir) {
+        return Some(());
+    }
+    if let Some(existing) = open_lock(dir) {
+        if lock_fd_ready(&existing) {
+            return Some(());
+        }
+        let _ = unlink_if_same(dir, ".lock", &existing);
+    }
+    if lock_ready(dir) {
+        return Some(());
     }
     let temp = temp_name();
     let mut file = exclusive_create(dir, &temp)?;
@@ -420,6 +440,24 @@ fn ensure_lock(dir: &File) -> Option<()> {
         return None;
     }
     lock_ready(dir).then_some(())
+}
+
+fn open_lock(dir: &File) -> Option<File> {
+    let fd = openat(
+        dir,
+        ".lock",
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    Some(File::from(fd))
+}
+
+fn lock_fd_ready(file: &File) -> bool {
+    let Ok(stat) = fstat(file) else {
+        return false;
+    };
+    lock_ok(&stat) && head::generation(file).is_some()
 }
 
 fn lock_ready(dir: &File) -> bool {
@@ -639,6 +677,10 @@ mod commit;
 
 #[path = "native_store_head.rs"]
 mod head;
+
+#[cfg(test)]
+#[path = "native_store_hooks.rs"]
+mod hooks;
 
 #[cfg(test)]
 #[path = "native_store_tests.rs"]

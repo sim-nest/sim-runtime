@@ -21,13 +21,15 @@ pub(super) fn commit_case(
     seen: super::MarkerKind,
 ) -> bool {
     let name = format!("{kind}-{case}");
+    // An absent ledger with a receipt or backup still on disk is not a
+    // first write. A present ledger that does not parse is not one either.
+    if ledger_contains(dir, &name).is_none() {
+        return false;
+    }
     if seen != super::MarkerKind::Committed {
         // A line already stored under the current seal stays there. An
         // unsealed ledger is not rewritten before the marker, so one pending
         // marker cannot drop another sealed law.
-        if ledger_contains(dir, &name).is_none() {
-            return false;
-        }
         let expected = super::classify(dir, &name);
         if !matches!(
             expected,
@@ -55,14 +57,10 @@ pub(super) fn commit_case(
     match add_line(dir, lock, kind, case) {
         LinePublish::Failed => false,
         LinePublish::Already => super::synced_commit(dir, lock, kind, case),
-        LinePublish::Standing => true,
+        LinePublish::Standing => super::synced_commit(dir, lock, kind, case),
         LinePublish::Installed => {
-            if super::synced_commit(dir, lock, kind, case) {
-                true
-            } else {
-                clear_fresh_line(dir, lock);
-                false
-            }
+            clear_fresh_line(dir, lock);
+            false
         }
     }
 }
@@ -257,7 +255,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     let Ok(locked) = fstat(lock) else {
         return LinePublish::Failed;
     };
-    if !install(dir, &bytes, &prior.bytes) {
+    if !install(dir, lock, &bytes, &prior.bytes) {
         return LinePublish::Failed;
     }
     detach_after_line(dir);
@@ -290,11 +288,11 @@ fn fresh_bytes(lock: &File, laws: &[String]) -> Option<Vec<u8>> {
     super::head::encode(stat.st_dev, stat.st_ino, &generation_id, &id, laws)
 }
 
-fn install(dir: &File, bytes: &[u8], prior: &[u8]) -> bool {
-    replace_ledger(dir, bytes, prior, true)
+fn install(dir: &File, lock: &File, bytes: &[u8], prior: &[u8]) -> bool {
+    replace_ledger(dir, lock, bytes, prior, true)
 }
 
-fn replace_ledger(dir: &File, bytes: &[u8], prior: &[u8], commit_sync: bool) -> bool {
+fn replace_ledger(dir: &File, lock: &File, bytes: &[u8], prior: &[u8], commit_sync: bool) -> bool {
     if bytes.is_empty() {
         return remove_ledger(dir) && super::sync_directory(dir);
     }
@@ -325,16 +323,26 @@ fn replace_ledger(dir: &File, bytes: &[u8], prior: &[u8], commit_sync: bool) -> 
     if synced {
         return true;
     }
-    restore_prior(dir, prior);
+    restore_prior(dir, lock, prior);
     false
 }
 
-fn restore_prior(dir: &File, prior: &[u8]) {
-    if !restore_blocked()
+fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    let restored = !restore_blocked()
         && put_prior(dir, prior)
         && !plant_empty_ledger(dir)
         && prior_visible(dir, prior)
-    {
+        && super::lock_bound(dir, lock);
+    if restored || !super::lock_bound(dir, lock) {
+        return;
+    }
+    if !matches!(
+        super::stage::recover(dir, lock),
+        super::stage::Recover::Open
+    ) {
         return;
     }
     let _ = hide_ledger(dir);
@@ -438,7 +446,10 @@ fn clear_fresh_line(dir: &File, lock: &File) {
     if !super::lock_bound(dir, lock) {
         return;
     }
-    if super::stage::primary_sealed(dir, lock) || super::stage::restore(dir, lock) {
+    if !matches!(
+        super::stage::recover(dir, lock),
+        super::stage::Recover::Open
+    ) {
         return;
     }
     let _ = hide_ledger(dir);
@@ -497,7 +508,7 @@ fn detach_after_line(dir: &File) {
 
 fn ledger_contains(dir: &File, line: &str) -> Option<bool> {
     match super::read_ledger(dir)? {
-        super::LedgerRead::Absent => Some(false),
+        super::LedgerRead::Absent => super::stage::receipts_absent(dir).then_some(false),
         super::LedgerRead::Present(bytes) => {
             let entries = super::parse_ledger(&bytes)?;
             Some(entries.iter().any(|entry| entry == line))

@@ -476,7 +476,17 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
         ],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(!dir.join("ledger").is_file());
+    let restored = fs::read(dir.join("ledger")).expect("restored ledger");
+    assert!(
+        restored
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve")
+    );
+    assert!(
+        !restored
+            .windows(b"converge-honest".len())
+            .any(|window| window == b"converge-honest")
+    );
     let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
     assert!(
         saved
