@@ -368,7 +368,8 @@ pub(super) fn publish_head(
         }
         return HeadPut::Unconfirmed;
     }
-    publish_seal(dir, lock, &file, &text, kind, case)
+    let installed = parse(ledger).map(|parsed| parsed.generation);
+    publish_seal(dir, lock, &file, &text, kind, case, installed.as_deref())
 }
 
 fn publish_seal(
@@ -378,6 +379,7 @@ fn publish_seal(
     text: &str,
     kind: &str,
     case: &str,
+    installed: Option<&str>,
 ) -> HeadPut {
     let temp = super::temp_name();
     #[cfg(test)]
@@ -390,18 +392,16 @@ fn publish_seal(
         super::exclusive_create(dir, &temp)
     };
     let Some(mut file) = created else {
-        drop_head(dir, lock, head);
-        return HeadPut::Unconfirmed;
+        return drop_head(dir, lock, head);
     };
     if file.write_all(text.as_bytes()).is_err()
         || !super::sync_file(&file)
         || !super::sync_directory(dir)
     {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        drop_head(dir, lock, head);
-        return HeadPut::Unconfirmed;
+        return drop_head(dir, lock, head);
     }
-    match pre_seal_hold(dir, lock) {
+    match super::stage::pre_seal_hold(dir, lock) {
         super::LockHold::Same => {}
         super::LockHold::Replaced => {
             let _ = super::unlink_if_same(dir, &temp, &file);
@@ -418,8 +418,7 @@ fn publish_seal(
     }
     if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        drop_head(dir, lock, head);
-        return HeadPut::Unconfirmed;
+        return drop_head(dir, lock, head);
     }
     if let Some(put) = post_seal_hold(dir, lock, head, &file) {
         return put;
@@ -449,6 +448,9 @@ fn publish_seal(
     if live.is_none() {
         return put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed);
     }
+    if installed.is_some_and(|id| live.as_deref() != Some(id)) {
+        return HeadPut::Changed;
+    }
     if generation_id.is_none() {
         return withdraw_held(dir, lock, head, &file);
     }
@@ -462,14 +464,6 @@ fn publish_seal(
             put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed)
         }
     }
-}
-
-fn pre_seal_hold(dir: &File, lock: &File) -> super::LockHold {
-    #[cfg(test)]
-    if super::hooks::fail_pre_seal_lock_stat() {
-        return super::LockHold::Unreadable;
-    }
-    super::lock_hold(dir, lock)
 }
 
 fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<HeadPut> {
@@ -495,7 +489,7 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     #[cfg(test)]
     super::hooks::replace_lock_during_release(dir);
     // The head stays once the lock inode has changed. A stat error does not.
-    match release_hold(dir, lock) {
+    match super::stage::release_hold(dir, lock) {
         super::LockHold::Replaced => return HeadPut::Unconfirmed,
         super::LockHold::Same | super::LockHold::Unreadable => {}
     }
@@ -509,20 +503,22 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     }
 }
 
-fn release_hold(dir: &File, lock: &File) -> super::LockHold {
-    #[cfg(test)]
-    if super::hooks::fail_withdraw_lock_stat() {
-        return super::LockHold::Unreadable;
+fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
+    if !super::lock_bound(dir, lock) {
+        return HeadPut::Unconfirmed;
     }
-    super::lock_hold(dir, lock)
-}
-
-fn drop_head(dir: &File, lock: &File, head: &File) {
-    let held = super::lock_bound(dir, lock);
-    let removed = held && super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
-    if removed && super::lock_bound(dir, lock) {
+    #[cfg(test)]
+    if super::hooks::fail_head_unlink() {
+        return HeadPut::Unsynced;
+    }
+    let removed = super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
+    if !removed {
+        return HeadPut::Unsynced;
+    }
+    if super::lock_bound(dir, lock) {
         let _ = super::sync_directory(dir);
     }
+    HeadPut::Unconfirmed
 }
 
 fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {

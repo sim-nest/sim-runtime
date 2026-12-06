@@ -23,6 +23,9 @@ mod confirm;
 #[path = "native_store_receipt_tests.rs"]
 mod receipt;
 
+#[path = "native_store_withdraw_tests.rs"]
+mod withdraw;
+
 #[path = "native_store_epoch_tests.rs"]
 mod epoch;
 

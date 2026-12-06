@@ -54,8 +54,15 @@ pub(super) fn commit_case(
     } else {
         false
     };
-    if !super::lock_bound(dir, lock) {
-        return false;
+    match stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_AFTER_MARKER_LOCK_STAT") {
+        super::LockHold::Same => {}
+        super::LockHold::Replaced => return false,
+        super::LockHold::Unreadable => {
+            if published_marker {
+                hide_new_marker(dir, lock, &name);
+            }
+            return false;
+        }
     }
     // This view runs after the marker this call published. A failed
     // directory sync must not leave that marker for a later reader.
@@ -122,6 +129,16 @@ fn marker_hold(dir: &File, lock: &File) -> super::LockHold {
     if super::hooks::marker_lock_unreadable() {
         return super::LockHold::Unreadable;
     }
+    super::lock_hold(dir, lock)
+}
+
+fn stat_hold(dir: &File, lock: &File, env: &str) -> super::LockHold {
+    #[cfg(test)]
+    if std::env::var_os(env).is_some() {
+        return super::LockHold::Unreadable;
+    }
+    #[cfg(not(test))]
+    let _ = env;
     super::lock_hold(dir, lock)
 }
 
@@ -224,11 +241,13 @@ fn publish_marker(dir: &File, lock: &File, name: &str, expected: super::MarkerKi
     if sync_marker_directory(dir) {
         return true;
     }
-    // The marker is already at its name. A lock change during the sync
-    // means this writer no longer owns cleanup.
-    if super::lock_bound(dir, lock) {
-        let _ = super::unlink_if_same(dir, name, &file);
-        let _ = super::sync_directory(dir);
+    // A replaced lock leaves the marker. A stat error still removes it.
+    match stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MARKER_SYNC_LOCK_STAT") {
+        super::LockHold::Replaced => {}
+        super::LockHold::Same | super::LockHold::Unreadable => {
+            let _ = super::unlink_if_same(dir, name, &file);
+            let _ = super::sync_directory(dir);
+        }
     }
     false
 }
