@@ -421,6 +421,30 @@ fn contradict(bundle: &mut sim_kernel::Datum, row: usize, name: &str) {
     row_fields.push(donor_fields.into_iter().next().expect("field"));
 }
 
+fn specimen_member_is_a_gap(text: &str) {
+    let mut inputs = native_inputs(&succession_log(true));
+    let row = crate::deliver::parse_datum(text).expect("row");
+    let sim_kernel::Datum::Node { fields, .. } = &mut inputs.2.fresh else {
+        panic!("bundle");
+    };
+    let Some((_, sim_kernel::Datum::Vector(rows))) = fields
+        .iter_mut()
+        .find(|(symbol, _)| symbol.as_qualified_str() == "specimen")
+    else {
+        panic!("specimen");
+    };
+    rows.push(row);
+    let found = match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+        Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+        Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
+    };
+    assert!(
+        found.iter().any(|item| item == "construction-specimen"),
+        "{text} -> {found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
 fn assert_not_native(log: &str) {
     let found = match native_bundle_from_log(log) {
         Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
@@ -529,6 +553,38 @@ fn a_non_vector_specimen_does_not_seal() {
         panic!("specimen");
     };
     *value = gap;
+    let found = match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+        Ok(seal) => vec![format!("ok {:?}", seal.domain)],
+        Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),
+    };
+    assert!(
+        found.iter().any(|item| item == "construction-specimen"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_shade_row_in_the_specimen_vector_does_not_seal() {
+    for text in [
+        "#(world/fresh-v1 (change \"shade-1\"))",
+        "#(world/succession-v1 (change \"shade-1\"))",
+        "#(world/fresh-v1 (change \"other\") (change \"shade-1\"))",
+        "#(world/marker (change \"kept\"))",
+    ] {
+        specimen_member_is_a_gap(text);
+    }
+}
+
+#[test]
+fn an_omitted_specimen_field_does_not_seal() {
+    let mut inputs = native_inputs(&succession_log(true));
+    let sim_kernel::Datum::Node { fields, .. } = &mut inputs.2.fresh else {
+        panic!("bundle");
+    };
+    let before = fields.len();
+    fields.retain(|(symbol, _)| symbol.as_qualified_str() != "specimen");
+    assert_eq!(fields.len(), before - 1);
     let found = match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
         Ok(seal) => vec![format!("ok {:?}", seal.domain)],
         Err(gaps) => gaps.into_iter().map(|gap| gap.reason).collect::<Vec<_>>(),

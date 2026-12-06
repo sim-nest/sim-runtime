@@ -106,11 +106,11 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     let recover = nodes(fields, "recover");
     let specimen = nodes(fields, "specimen");
     let succession = nodes(fields, "succession");
-    if fields
+    let specimen_fields = fields
         .iter()
         .filter(|(symbol, _)| symbol.as_qualified_str() == "specimen")
-        .count()
-        > 1
+        .count();
+    if specimen_fields != 1
         || fields.iter().any(|(symbol, value)| {
             symbol.as_qualified_str() == "specimen" && !matches!(value, Datum::Vector(_))
         })
@@ -308,10 +308,9 @@ fn support_specimen(
     succession: &[&Datum],
     gaps: &mut Vec<CompletionGap>,
 ) {
-    if specimen
-        .iter()
-        .any(|record| repeated_name(record, "reason"))
-    {
+    if specimen.iter().any(|record| {
+        repeated_name(record, "reason") || repeated_name(record, "change") || !known_record(record)
+    }) {
         gaps.push(gap(23, "construction-specimen"));
     }
     let construction = specimen.iter().chain(fresh.iter()).any(|record| {
@@ -319,15 +318,35 @@ fn support_specimen(
             .and_then(|fields| string_field(fields, "reason"))
             .as_deref()
             == Some("construction-specimen")
-    }) || fresh
+    }) || specimen
         .iter()
+        .chain(fresh.iter())
         .any(|record| shade_change(record, "world/fresh-v1"))
-        || succession
+        || specimen
             .iter()
+            .chain(succession.iter())
             .any(|record| shade_change(record, "world/succession-v1"));
     if construction {
         gaps.push(gap(23, "construction-specimen"));
     }
+}
+
+fn known_record(record: &Datum) -> bool {
+    matches!(
+        record_tag(record).as_str(),
+        "world/fresh-v1"
+            | "world/fresh-gap-v1"
+            | "world/land-checkout-v1"
+            | "world/land-checkout-gap-v1"
+            | "world/converge-v1"
+            | "world/converge-gap-v1"
+            | "world/deliver-v1"
+            | "world/deliver-gap-v1"
+            | "world/recover-v1"
+            | "world/recover-gap-v1"
+            | "world/succession-v1"
+            | "world/succession-gap-v1"
+    )
 }
 
 fn shade_change(record: &Datum, tag: &str) -> bool {
