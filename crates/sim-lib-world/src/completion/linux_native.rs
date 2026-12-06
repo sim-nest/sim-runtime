@@ -146,10 +146,6 @@ fn support_identity(
     version: &str,
     gaps: &mut Vec<CompletionGap>,
 ) {
-    let version_ok = !version.is_empty()
-        && version
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.');
     let hashes_ok = land.iter().all(|record| {
         let Some(fields) = row(record, "world/land-checkout-v1") else {
             return false;
@@ -158,17 +154,33 @@ fn support_identity(
         let head = string_field(fields, "head").unwrap_or_default();
         is_hex(&postimage, 64) && !head.is_empty() && postimage != head
     });
-    let change_ok = succession.iter().all(|record| {
+    let mut change_ids = Vec::new();
+    let rows_ok = succession.iter().all(|record| {
         let Some(fields) = row(record, "world/succession-v1") else {
             return false;
         };
         let change = string_field(fields, "change").unwrap_or_default();
         let change_id = string_field(fields, "change-id").unwrap_or_default();
-        is_hex(&change_id, 64) && change_id != change
+        let distinct = is_hex(&change_id, 64) && change_id != change;
+        change_ids.push(change_id);
+        distinct
     });
-    if !version_ok || !hashes_ok || !change_ok || land.is_empty() {
+    let change_ok =
+        rows_ok && !change_ids.is_empty() && change_ids.windows(2).all(|pair| pair[0] == pair[1]);
+    if !version_token(version) || !hashes_ok || !change_ok || land.is_empty() {
         gaps.push(gap(2, "support-2"));
     }
+}
+
+fn version_token(version: &str) -> bool {
+    let bytes = version.as_bytes();
+    bytes.first() != Some(&b'.')
+        && bytes.last() != Some(&b'.')
+        && bytes.iter().any(u8::is_ascii_digit)
+        && !version.contains("..")
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b'.')
 }
 
 fn support_land(land: &[&Datum], gaps: &mut Vec<CompletionGap>) {
@@ -287,7 +299,7 @@ fn support_second_pass(converge: &[&Datum], deliver: &[&Datum], gaps: &mut Vec<C
         gaps.push(gap(12, "model-seal"));
     }
     if first_invokes.is_none_or(|value| value == 0)
-        || first_case.is_none()
+        || !converge_law(first_case.as_deref())
         || number_field(second_converge, "invokes") != Some(0)
         || number_field(second_converge, "effects") != Some(0)
         || bool_field(second_deliver, "noop") != Some(true)
@@ -309,7 +321,7 @@ fn support_recover(recover: &[&Datum], gaps: &mut Vec<CompletionGap>) {
     if first_case.as_deref() == Some("native")
         || string_field(second, "case").as_deref() != Some("native")
         || first_invokes.is_none_or(|value| value == 0)
-        || first_case.is_none()
+        || !recover_law(first_case.as_deref())
         || number_field(first, "effects") != Some(0)
         || number_field(second, "invokes") != Some(0)
         || number_field(second, "effects") != Some(0)
@@ -414,6 +426,17 @@ fn nodes<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Vec<&'a Datum> {
         Some(Datum::Vector(items)) => items.iter().collect(),
         _ => Vec::new(),
     }
+}
+
+fn converge_law(case: Option<&str>) -> bool {
+    matches!(
+        case,
+        Some("preserve" | "invalidate" | "oscillate" | "parallel" | "honest")
+    )
+}
+
+fn recover_law(case: Option<&str>) -> bool {
+    matches!(case, Some("stop" | "admit" | "descent" | "image" | "plan"))
 }
 
 fn is_hex(value: &str, len: usize) -> bool {

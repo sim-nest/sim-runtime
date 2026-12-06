@@ -85,16 +85,7 @@ fn the_retained_guest_log_is_not_a_native_seal() {
     ] {
         assert!(found.iter().any(|item| item == reason), "{found:?}");
     }
-    assert!(
-        found
-            .iter()
-            .all(|item| item != "ok SealDomain::LinuxNative")
-    );
-    assert!(
-        found
-            .iter()
-            .all(|item| item != "ok SealDomain::PortableClosed")
-    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
 }
 
 #[test]
@@ -176,6 +167,57 @@ fn a_succession_change_must_match_the_fresh_records() {
         "{found:?}"
     );
     assert!(found.iter().any(|item| item == "support-10"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn an_empty_first_case_does_not_seal() {
+    let log = succession_log(true)
+        .replacen("(case \"preserve\")", "(case \"\")", 1)
+        .replacen("(case \"stop\")", "(case \"\")", 1);
+    let found = reasons(&log);
+    assert!(
+        found.iter().any(|item| item == "second-pass-work"),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|item| item == "repeated-action"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn an_unknown_first_case_does_not_seal() {
+    let log = succession_log(true)
+        .replacen("(case \"preserve\")", "(case \"invented\")", 1)
+        .replacen("(case \"stop\")", "(case \"invented\")", 1);
+    let found = reasons(&log);
+    assert!(
+        found.iter().any(|item| item == "second-pass-work"),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|item| item == "repeated-action"),
+        "{found:?}"
+    );
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn succession_change_ids_must_agree() {
+    let other = "a".repeat(64);
+    let log = succession_log(true).replacen(CHANGE_ID, &other, 1);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "support-2"), "{found:?}");
+    assert!(found.iter().all(|item| !item.starts_with("ok ")));
+}
+
+#[test]
+fn a_dot_version_is_not_a_world_version() {
+    let log = succession_log(true).replacen("WORLD_VERSION 0.1.32", "WORLD_VERSION .", 1);
+    let found = reasons(&log);
+    assert!(found.iter().any(|item| item == "support-2"), "{found:?}");
     assert!(found.iter().all(|item| !item.starts_with("ok ")));
 }
 
