@@ -104,21 +104,19 @@ impl Drop for Claim {
 }
 
 #[cfg(test)]
-static FORCE_OTHER_READY: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+thread_local! {
+    static FORCE_OTHER_READY: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
 
 #[cfg(test)]
 pub(super) fn force_other_ready(value: Option<bool>) {
-    *FORCE_OTHER_READY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = value;
+    FORCE_OTHER_READY.set(value);
 }
 
 pub(super) fn has_ready_other(case: &str) -> bool {
     #[cfg(test)]
-    if let Some(forced) = *FORCE_OTHER_READY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-    {
+    if let Some(forced) = FORCE_OTHER_READY.get() {
         return forced;
     }
     let guard = lock();
