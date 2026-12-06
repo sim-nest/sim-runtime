@@ -6,22 +6,18 @@
 //! Durable committed cases for a later process.
 //!
 //! A converged law, a recovery, and a native delivery record their commit
-//! under the native state directory. A later process accepts that commit
-//! only when the directory sync succeeds, the ledger names the case, and
-//! the marker file is the committed bytes. Those bytes become visible under
-//! the case name only by renaming a new inode that has already been synced.
-//! The ledger file is the single commit point. A new ledger becomes visible
-//! under that name only by renaming a temporary file that has already been
-//! synced, after the directory itself has been synced. A marker without the
-//! ledger line is an incomplete operation: a later native command does not
-//! report zero work, and a later attempt of the same law can finish the line.
-//! Readers sync the directory, the ledger file, and the marker before
-//! accepting. They open the ledger without blocking and accept only a regular
-//! file. A line is added only while the lock file still denotes the locked
-//! inode, and a failed publish removes that line again. The private directory
-//! is opened before its parent is synced and renamed only while its temporary
-//! name still denotes that inode. The owner of the private directory is the
-//! trusted writer. An early native case writes nothing. Tests without
+//! under the native state directory. Each install puts a fresh publication
+//! id and the lock inode in the ledger, then publishes `head` with the
+//! SHA-256 of those bytes. A later process accepts a law only when the
+//! directory sync succeeds, the head matches that ledger, the lock inode
+//! still matches, and the marker is the committed bytes. A ledger without
+//! that head is not a commit. A missing ledger is a first write. An empty,
+//! malformed, or unreadable ledger is not. Readers open the ledger and the
+//! head without blocking and accept only regular files. The private directory
+//! is opened
+//! before its parent is synced. A different inode published under the final
+//! name is moved aside. The owner of the private directory is the trusted
+//! writer. An early native case writes nothing. Tests without
 //! `SIM_WORLD_NATIVE_DIR` keep process memory. A production process with no
 //! home directory does not report retention.
 
@@ -174,33 +170,41 @@ fn retain(dir: &Path, kind: &str, case: &str) -> bool {
 }
 
 fn observe(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    if !sync_file(dir) {
-        return false;
-    }
-    let Some(entries) = read_ledger(dir) else {
+    let Some(entries) = committed_laws(dir, lock) else {
         return false;
     };
-    let found = laws(kind).iter().any(|found| {
+    laws(kind).iter().any(|found| {
         *found != case
             && entries
                 .iter()
                 .any(|entry| entry == &format!("{kind}-{found}"))
             && classify(dir, &format!("{kind}-{found}")) == MarkerKind::Committed
-    });
-    found && lock_bound(dir, lock)
+    })
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    if !sync_file(dir) {
-        return false;
-    }
     let name = format!("{kind}-{case}");
-    let Some(entries) = read_ledger(dir) else {
-        return false;
+    committed_laws(dir, lock).is_some_and(|entries| {
+        entries.iter().any(|entry| entry == &name)
+            && matches!(classify(dir, &name), MarkerKind::Committed)
+    })
+}
+
+fn committed_laws(dir: &File, lock: &File) -> Option<Vec<String>> {
+    if !sync_file(dir) {
+        return None;
+    }
+    let LedgerRead::Present(bytes) = read_ledger(dir)? else {
+        return None;
     };
-    let accepted = entries.iter().any(|entry| entry == &name)
-        && matches!(classify(dir, &name), MarkerKind::Committed);
-    accepted && lock_bound(dir, lock)
+    let parsed = head::parse(&bytes)?;
+    if !head::matches_lock(lock, parsed.dev, parsed.ino) {
+        return None;
+    }
+    if !lock_bound(dir, lock) || !head::head_matches(dir, &bytes) {
+        return None;
+    }
+    Some(parsed.laws)
 }
 
 fn exclusive_create(dir: &File, name: &str) -> Option<File> {
@@ -344,15 +348,20 @@ fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
         remove_dir_if_same(parent, temp.as_str(), &created);
         return None;
     }
-    #[cfg(test)]
-    replace_temp_dir(parent, temp.as_str());
     if !same_inode(parent, temp.as_str(), &created) {
         remove_dir_if_same(parent, temp.as_str(), &created);
         return None;
     }
+    #[cfg(test)]
+    replace_temp_dir(parent, temp.as_str());
     if renameat_with(parent, temp.as_str(), parent, name, RenameFlags::NOREPLACE).is_err() {
         remove_dir_if_same(parent, temp.as_str(), &created);
         let _ = sync_file(parent);
+        return None;
+    }
+    if !same_inode(parent, name, &created) || !private_dir_file(&file) {
+        discard_other(parent, name);
+        let _ = sync_directory(parent);
         return None;
     }
     if !sync_directory(parent) {
@@ -361,6 +370,7 @@ fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
         return None;
     }
     if !same_inode(parent, name, &created) || !private_dir_file(&file) {
+        discard_other(parent, name);
         return None;
     }
     Some(file)
@@ -385,6 +395,11 @@ fn remove_dir_if_same(
     if same_inode(parent, name, created) {
         let _ = unlinkat(parent, name, AtFlags::REMOVEDIR);
     }
+}
+
+fn discard_other(parent: &File, name: &std::ffi::OsStr) {
+    let aside = temp_name();
+    let _ = renameat_with(parent, name, parent, aside.as_str(), RenameFlags::NOREPLACE);
 }
 
 #[cfg(test)]
@@ -553,11 +568,16 @@ fn plain_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn read_ledger(dir: &File) -> Option<Vec<String>> {
-    parse_ledger(&read_ledger_bytes(dir)?)
+fn parse_ledger(bytes: &[u8]) -> Option<Vec<String>> {
+    head::parse(bytes).map(|parsed| parsed.laws)
 }
 
-fn read_ledger_bytes(dir: &File) -> Option<Vec<u8>> {
+enum LedgerRead {
+    Absent,
+    Present(Vec<u8>),
+}
+
+fn read_ledger(dir: &File) -> Option<LedgerRead> {
     let file = match openat(
         dir,
         "ledger",
@@ -565,7 +585,7 @@ fn read_ledger_bytes(dir: &File) -> Option<Vec<u8>> {
         Mode::empty(),
     ) {
         Ok(fd) => File::from(fd),
-        Err(Errno::NOENT) => return Some(Vec::new()),
+        Err(Errno::NOENT) => return Some(LedgerRead::Absent),
         Err(_) => return None,
     };
     let stat = fstat(&file).ok()?;
@@ -575,7 +595,7 @@ fn read_ledger_bytes(dir: &File) -> Option<Vec<u8>> {
     if !sync_file(&file) {
         return None;
     }
-    lock_bytes(&file)
+    lock_bytes(&file).map(LedgerRead::Present)
 }
 
 #[cfg(test)]
@@ -614,32 +634,11 @@ fn lock_bytes(lock: &File) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn parse_ledger(bytes: &[u8]) -> Option<Vec<String>> {
-    if bytes.is_empty() {
-        return Some(Vec::new());
-    }
-    if bytes.len() > LEDGER_LIMIT as usize || !bytes.ends_with(b"\n") {
-        return None;
-    }
-    let text = std::str::from_utf8(bytes).ok()?;
-    let mut entries = Vec::new();
-    for line in text.lines() {
-        let (kind, case) = line.split_once('-')?;
-        if !law(kind, case)
-            || format!("{kind}-{case}") != line
-            || entries.iter().any(|item| item == line)
-        {
-            return None;
-        }
-        entries.push(line.to_owned());
-    }
-    let mut sorted = entries.clone();
-    sorted.sort();
-    (sorted == entries).then_some(entries)
-}
-
 #[path = "native_store_commit.rs"]
 mod commit;
+
+#[path = "native_store_head.rs"]
+mod head;
 
 #[cfg(test)]
 #[path = "native_store_tests.rs"]

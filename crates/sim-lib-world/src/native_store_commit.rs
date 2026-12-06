@@ -25,7 +25,7 @@ pub(super) fn commit_case(
         match ledger_contains(dir, &name) {
             None => return false,
             Some(true) => {
-                if !retract_line(dir, kind, case) {
+                if !retract_line(dir, lock, kind, case) {
                     return false;
                 }
             }
@@ -55,17 +55,15 @@ pub(super) fn commit_case(
     {
         return false;
     }
-    match add_line(dir, kind, case) {
-        LinePublish::Failed => {
-            clear_fresh_line(dir, kind, case);
-            false
-        }
+    match add_line(dir, lock, kind, case) {
+        LinePublish::Failed => false,
         LinePublish::Already => super::synced_commit(dir, lock, kind, case),
+        LinePublish::Standing => true,
         LinePublish::Installed => {
             if super::synced_commit(dir, lock, kind, case) {
                 true
             } else {
-                clear_fresh_line(dir, kind, case);
+                clear_fresh_line(dir, lock, kind, case);
                 false
             }
         }
@@ -76,13 +74,23 @@ enum LinePublish {
     Failed,
     Already,
     Installed,
+    Standing,
 }
 
 #[cfg(test)]
 pub(super) fn publish_ledger_line(dir: &File, kind: &str, case: &str) -> bool {
+    let Ok(fd) = openat(
+        dir,
+        ".lock",
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let lock = File::from(fd);
     matches!(
-        add_line(dir, kind, case),
-        LinePublish::Already | LinePublish::Installed
+        add_line(dir, &lock, kind, case),
+        LinePublish::Already | LinePublish::Installed | LinePublish::Standing
     )
 }
 
@@ -154,6 +162,11 @@ fn exchange_pending(dir: &File, name: &str, temp: &str) -> bool {
         let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
         return false;
     }
+    chmod_pending_for_test(&pending);
+    if !super::pending_fd(&pending) {
+        let _ = renameat_with(dir, temp, dir, name, RenameFlags::EXCHANGE);
+        return false;
+    }
     let Ok(new_fd) = openat(
         dir,
         name,
@@ -197,6 +210,17 @@ fn undo_new_marker(dir: &File, name: &str, pending: &File, new_marker: &File) {
     let _ = super::unlink_if_same(dir, name, new_marker);
 }
 
+fn chmod_pending_for_test(pending: &File) {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_CHMOD_PENDING").is_some() {
+        let _ = rustix::fs::fchmod(pending, Mode::from_raw_mode(0o644));
+    }
+    #[cfg(not(test))]
+    {
+        let _ = pending;
+    }
+}
+
 fn extra_pending_link(dir: &File, temp: &str) {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_EXTRA_LINK").is_some() {
@@ -209,47 +233,76 @@ fn extra_pending_link(dir: &File, temp: &str) {
     }
 }
 
-fn add_line(dir: &File, kind: &str, case: &str) -> LinePublish {
-    let Some(prior) = current_bytes(dir) else {
+fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
+    let Some(body) = super::read_ledger(dir) else {
         return LinePublish::Failed;
     };
-    let Some(mut entries) = super::parse_ledger(&prior) else {
-        return LinePublish::Failed;
+    let (prior, prior_laws) = match body {
+        super::LedgerRead::Absent => (Vec::new(), Vec::new()),
+        super::LedgerRead::Present(bytes) => {
+            let Some(parsed) = super::head::parse(&bytes) else {
+                return LinePublish::Failed;
+            };
+            (bytes, parsed.laws)
+        }
     };
     let line = format!("{kind}-{case}");
-    if entries.iter().any(|entry| entry == &line) {
-        return if super::sync_directory(dir) {
+    if prior_laws.iter().any(|entry| entry == &line) {
+        return if super::head::head_matches(dir, &prior) && super::sync_directory(dir) {
             LinePublish::Already
         } else {
             LinePublish::Failed
         };
     }
+    let mut entries = prior_laws;
     entries.push(line);
     entries.sort();
-    let Some(bytes) = encode(&entries) else {
+    let Some(bytes) = fresh_bytes(lock, &entries) else {
+        return LinePublish::Failed;
+    };
+    let Ok(locked) = fstat(lock) else {
         return LinePublish::Failed;
     };
     if !install(dir, &bytes, &prior) {
         return LinePublish::Failed;
     }
     detach_after_line(dir);
-    LinePublish::Installed
+    if !super::lock_bound(dir, lock) {
+        return LinePublish::Installed;
+    }
+    let Ok(still) = fstat(lock) else {
+        return LinePublish::Installed;
+    };
+    if still.st_dev != locked.st_dev || still.st_ino != locked.st_ino {
+        return LinePublish::Installed;
+    }
+    match super::head::publish_head(dir, &bytes) {
+        super::head::HeadPut::Durable | super::head::HeadPut::Unconfirmed => LinePublish::Standing,
+        super::head::HeadPut::Absent => LinePublish::Installed,
+    }
 }
 
-fn retract_line(dir: &File, kind: &str, case: &str) -> bool {
-    let Some(prior) = current_bytes(dir) else {
+fn fresh_bytes(lock: &File, laws: &[String]) -> Option<Vec<u8>> {
+    let id = super::head::fresh_id()?;
+    let stat = fstat(lock).ok()?;
+    super::head::encode(stat.st_dev, stat.st_ino, &id, laws)
+}
+
+fn retract_line(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
+    let Some(super::LedgerRead::Present(prior)) = super::read_ledger(dir) else {
         return false;
     };
-    let Some(mut entries) = super::parse_ledger(&prior) else {
+    let Some(parsed) = super::head::parse(&prior) else {
         return false;
     };
     let line = format!("{kind}-{case}");
-    let before = entries.len();
-    entries.retain(|entry| entry != &line);
-    if entries.len() == before {
+    let mut laws = parsed.laws;
+    let before = laws.len();
+    laws.retain(|entry| entry != &line);
+    if laws.len() == before {
         return true;
     }
-    let Some(bytes) = encode(&entries) else {
+    let Some(bytes) = fresh_bytes(lock, &laws) else {
         return false;
     };
     replace_ledger(dir, &bytes, &prior, false)
@@ -298,9 +351,6 @@ fn restore_prior(dir: &File, prior: &[u8]) {
     if !restore_blocked() && put_prior(dir, prior) && prior_visible(dir, prior) {
         return;
     }
-    if prior_visible(dir, prior) {
-        return;
-    }
     let _ = hide_ledger(dir);
 }
 
@@ -316,6 +366,7 @@ fn restore_blocked() -> bool {
 }
 
 fn put_prior(dir: &File, prior: &[u8]) -> bool {
+    // An empty slice is an absent name. A present empty file never reaches restore.
     if prior.is_empty() {
         return remove_ledger(dir) && super::sync_directory(dir);
     }
@@ -335,28 +386,54 @@ fn put_prior(dir: &File, prior: &[u8]) -> bool {
 }
 
 fn prior_visible(dir: &File, prior: &[u8]) -> bool {
-    current_bytes(dir).is_some_and(|bytes| bytes == prior)
+    match super::read_ledger(dir) {
+        Some(super::LedgerRead::Absent) => prior.is_empty(),
+        Some(super::LedgerRead::Present(bytes)) => bytes == prior,
+        None => false,
+    }
 }
 
 fn hide_ledger(dir: &File) -> bool {
+    if hide_blocked() {
+        return false;
+    }
     let hold = super::temp_name();
     if renameat_with(dir, LEDGER, dir, hold.as_str(), RenameFlags::NOREPLACE).is_err() {
         return remove_ledger(dir) && super::sync_directory(dir);
     }
-    let _ = super::sync_directory(dir);
+    if !super::sync_directory(dir) {
+        return false;
+    }
     matches!(
         statat(dir, LEDGER, AtFlags::SYMLINK_NOFOLLOW),
         Err(Errno::NOENT)
     )
 }
 
-fn clear_fresh_line(dir: &File, kind: &str, case: &str) {
-    let line = format!("{kind}-{case}");
-    if matches!(ledger_contains(dir, &line), Some(true)) {
-        let _ = retract_line(dir, kind, case);
+fn hide_blocked() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var_os("SIM_WORLD_NATIVE_FAIL_HIDE").is_some()
     }
-    if matches!(ledger_contains(dir, &line), Some(true)) {
-        let _ = hide_ledger(dir);
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+fn clear_fresh_line(dir: &File, lock: &File, kind: &str, case: &str) {
+    let line = format!("{kind}-{case}");
+    match ledger_contains(dir, &line) {
+        Some(true) => {
+            let _ = retract_line(dir, lock, kind, case);
+            if !matches!(ledger_contains(dir, &line), Some(false)) {
+                let _ = hide_ledger(dir);
+            }
+        }
+        Some(false) => {}
+        None => {
+            let _ = hide_ledger(dir);
+        }
     }
 }
 
@@ -382,10 +459,6 @@ fn remove_ledger(dir: &File) -> bool {
         Ok(stat) => stat.st_dev != opened.st_dev || stat.st_ino != opened.st_ino,
         Err(_) => false,
     }
-}
-
-fn current_bytes(dir: &File) -> Option<Vec<u8>> {
-    super::read_ledger_bytes(dir)
 }
 
 fn detach_after_line(dir: &File) {
@@ -417,18 +490,13 @@ fn detach_after_line(dir: &File) {
 }
 
 fn ledger_contains(dir: &File, line: &str) -> Option<bool> {
-    let bytes = current_bytes(dir)?;
-    let entries = super::parse_ledger(&bytes)?;
-    Some(entries.iter().any(|entry| entry == line))
-}
-
-fn encode(entries: &[String]) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    for entry in entries {
-        bytes.extend(entry.as_bytes());
-        bytes.push(b'\n');
+    match super::read_ledger(dir)? {
+        super::LedgerRead::Absent => Some(false),
+        super::LedgerRead::Present(bytes) => {
+            let entries = super::parse_ledger(&bytes)?;
+            Some(entries.iter().any(|entry| entry == line))
+        }
     }
-    (bytes.len() <= super::LEDGER_LIMIT as usize).then_some(bytes)
 }
 
 fn sync_marker_directory(dir: &File) -> bool {

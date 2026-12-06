@@ -282,7 +282,8 @@ fn ledger_publish_failure_keeps_the_line_unreadable() {
 #[test]
 fn rejected_publish_windows_leave_no_commit() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("extra") | Some("detach") | Some("after") | Some("restore") | Some("fifo-write") => {
+        Some("extra") | Some("detach") | Some("after") | Some("restore") | Some("fifo-write")
+        | Some("chmod") => {
             super::print_record(&crate::converge::run("preserve").expect("preserve"));
             return;
         }
@@ -392,12 +393,124 @@ fn rejected_publish_windows_leave_no_commit() {
     ));
     assert_eq!(super::value(&created, "reason"), "native-unretained");
     assert!(!state.exists());
+
+    let chmod_dir = super::scratch("chmod-pending");
+    fs::write(chmod_dir.join("converge-preserve"), b"pending!!\n").expect("pending");
+    fs::set_permissions(
+        chmod_dir.join("converge-preserve"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .expect("mode");
+    let chmod = super::fact(&super::spawn_env(
+        &chmod_dir,
+        "chmod",
+        name,
+        &[("SIM_WORLD_NATIVE_CHMOD_PENDING", "1")],
+    ));
+    assert_eq!(super::value(&chmod, "reason"), "native-unretained");
+    assert_ne!(
+        fs::read(chmod_dir.join("converge-preserve")).unwrap_or_default(),
+        b"committed\n"
+    );
+    assert_line_absent(&chmod_dir);
+    let chmod_later = super::fact(&super::spawn(&chmod_dir, "native", name));
+    assert_eq!(super::value(&chmod_later, "reason"), "native-uncommitted");
+
     let _ = fs::remove_dir_all(extra);
     let _ = fs::remove_dir_all(detached);
     let _ = fs::remove_dir_all(after);
     let _ = fs::remove_dir_all(restored);
     let _ = fs::remove_dir_all(fifo);
     let _ = fs::remove_dir_all(parent);
+    let _ = fs::remove_dir_all(chmod_dir);
+}
+
+#[test]
+fn stale_head_does_not_accept_a_replayed_ledger() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("commit-a") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("fail-b") => {
+            super::print_record(&crate::converge::run("honest").expect("honest"));
+            return;
+        }
+        Some("replay") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::epoch::stale_head_does_not_accept_a_replayed_ledger";
+    let dir = super::scratch("stale-head");
+    let committed = super::fact(&super::spawn(&dir, "commit-a", name));
+    assert_eq!(super::value(&committed, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&committed, "invokes"), "0");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "fail-b",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_RESTORE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("ledger").is_file());
+    let replayed = super::fact(&super::spawn_env(
+        &dir,
+        "replay",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_LEDGER_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_RESTORE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HIDE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&replayed, "reason"), "native-unretained");
+    assert!(dir.join("ledger").is_file());
+    assert!(dir.join("head").is_file());
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn empty_ledger_is_not_a_first_write() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("write") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("native") => {
+            super::print_record(&crate::converge::run("native").expect("native"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::epoch::empty_ledger_is_not_a_first_write";
+    let dir = super::scratch("empty-ledger");
+    let ledger = dir.join("ledger");
+    fs::write(&ledger, b"").expect("empty");
+    fs::set_permissions(&ledger, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn(&dir, "write", name));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(&ledger).expect("ledger"), b"");
+    assert!(!dir.join("head").exists());
+    assert_ne!(
+        fs::read(dir.join("converge-preserve")).unwrap_or_default(),
+        b"committed\n"
+    );
+    let native = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn assert_line_absent(dir: &std::path::Path) {
