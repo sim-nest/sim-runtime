@@ -45,7 +45,11 @@ pub(crate) fn note_committed(kind: &str, case: &str) -> bool {
         let _ = fs::remove_file(&temporary);
         return false;
     }
-    sync_dir(&dir) && file_ok(&path)
+    if sync_dir(&dir) && file_ok(&path) {
+        return true;
+    }
+    let _ = fs::remove_file(&path);
+    false
 }
 
 /// Reports whether a different case of this kind is already committed.

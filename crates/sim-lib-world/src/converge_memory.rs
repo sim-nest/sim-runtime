@@ -118,12 +118,14 @@ pub(super) fn has_ready_other(case: &str) -> bool {
     if FORCE_UNREADY.get() {
         return false;
     }
-    let guard = lock();
-    guard
-        .slots
-        .iter()
-        .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
-        || super::native_store::other_committed("converge", case)
+    let remembered = {
+        let guard = lock();
+        guard
+            .slots
+            .iter()
+            .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
+    };
+    remembered || super::native_store::other_committed("converge", case)
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Table> {

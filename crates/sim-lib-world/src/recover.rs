@@ -65,7 +65,7 @@ fn durable_commit(case: &str, rendered: &Datum) -> bool {
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/recover-v1" => {
-            crate::converge::native_store::note_committed("recover", case)
+            crate::converge::native_store::note_committed("recover", canonical_case(case))
         }
         _ => true,
     }

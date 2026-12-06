@@ -118,12 +118,14 @@ pub(super) fn has_ready_other(case: &str) -> bool {
     if FORCE_UNREADY.get() {
         return false;
     }
-    let guard = lock();
-    guard
-        .slots
-        .iter()
-        .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
-        || crate::converge::native_store::other_committed("recover", case)
+    let remembered = {
+        let guard = lock();
+        guard
+            .slots
+            .iter()
+            .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
+    };
+    remembered || crate::converge::native_store::other_committed("recover", case)
 }
 
 fn lock() -> std::sync::MutexGuard<'static, Table> {

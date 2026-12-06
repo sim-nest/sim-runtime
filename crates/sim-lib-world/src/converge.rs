@@ -66,7 +66,7 @@ fn durable_commit(case: &str, rendered: &Datum) -> bool {
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/converge-v1" => {
-            native_store::note_committed("converge", case)
+            native_store::note_committed("converge", canonical_case(case))
         }
         _ => true,
     }
