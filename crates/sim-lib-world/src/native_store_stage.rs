@@ -11,9 +11,9 @@
 //! failure is not the absence of that copy.
 
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 
-use rustix::fs::{Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
+use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
 use rustix::io::Errno;
 
 const PRIMARY: (&str, &str, &str) = ("ledger", "head", "seal");
@@ -154,6 +154,179 @@ pub(super) fn primary_observed(dir: &File, lock: &File) -> Observed {
             None => Observed::Unreadable,
         },
     }
+}
+
+pub(super) enum HeldView {
+    Sealed(Vec<String>, String),
+    GenerationChanged,
+    Missing,
+    Unreadable,
+}
+
+pub(super) enum HeldDecision {
+    Ready,
+    Changed,
+    Rejected,
+}
+
+pub(super) fn held_decision(
+    dir: &File,
+    lock: &File,
+    head: &File,
+    seal: &File,
+    kind: &str,
+    case: &str,
+) -> HeldDecision {
+    #[cfg(test)]
+    arm_final_view_fail();
+    #[cfg(test)]
+    super::hooks::arm_final_marker_fail();
+    #[cfg(test)]
+    arm_receipt_reopen_fail();
+    #[cfg(test)]
+    super::hooks::rewrite_generation_early(lock);
+    let (entries, generation) = match held_view(dir, lock, head, seal) {
+        HeldView::Sealed(entries, generation) => (entries, generation),
+        HeldView::GenerationChanged => return HeldDecision::Changed,
+        HeldView::Missing | HeldView::Unreadable => return HeldDecision::Rejected,
+    };
+    let markers = !entries.is_empty()
+        && entries
+            .iter()
+            .all(|entry| matches!(super::classify(dir, entry), super::MarkerKind::Committed));
+    if !markers || !super::lock_bound(dir, lock) {
+        return HeldDecision::Rejected;
+    }
+    #[cfg(test)]
+    super::hooks::rewrite_generation(lock);
+    match super::head::generation(lock) {
+        Some(live) if live == generation => {}
+        Some(_) => return HeldDecision::Changed,
+        None => return HeldDecision::Rejected,
+    }
+    #[cfg(test)]
+    arm_standing_view_fail();
+    match held_view(dir, lock, head, seal) {
+        HeldView::Unreadable => HeldDecision::Rejected,
+        HeldView::GenerationChanged => HeldDecision::Changed,
+        HeldView::Missing => standing_gap(dir, lock, &generation),
+        HeldView::Sealed(entries, seen) => {
+            let name = format!("{kind}-{case}");
+            let matched = seen == generation
+                && entries.iter().any(|entry| entry == &name)
+                && matches!(super::classify(dir, &name), super::MarkerKind::Committed);
+            if matched && standing_matches(dir, lock, &generation) {
+                HeldDecision::Ready
+            } else {
+                standing_gap(dir, lock, &generation)
+            }
+        }
+    }
+}
+
+fn standing_matches(dir: &File, lock: &File, generation: &str) -> bool {
+    matches!(
+        standing_generation(lock),
+        super::head::GenerationRead::Ready(id) if id == generation
+    ) && super::lock_bound(dir, lock)
+}
+
+fn standing_gap(dir: &File, lock: &File, generation: &str) -> HeldDecision {
+    match standing_generation(lock) {
+        super::head::GenerationRead::Ready(id)
+            if id != generation || !super::lock_bound(dir, lock) =>
+        {
+            HeldDecision::Changed
+        }
+        _ => HeldDecision::Rejected,
+    }
+}
+
+fn standing_generation(lock: &File) -> super::head::GenerationRead {
+    #[cfg(test)]
+    if fail_standing_generation() {
+        return super::head::GenerationRead::Unreadable;
+    }
+    super::head::read_generation(lock)
+}
+
+#[cfg(test)]
+fn fail_standing_generation() -> bool {
+    super::hooks::fail_standing_generation()
+}
+
+pub(super) fn held_view(dir: &File, lock: &File, head: &File, seal: &File) -> HeldView {
+    #[cfg(test)]
+    if consume_final_view_fail() || consume_standing_view_fail() {
+        return HeldView::Unreadable;
+    }
+    if !super::sync_directory(dir) {
+        return HeldView::Unreadable;
+    }
+    let Some(head_bytes) = read_held(head) else {
+        return HeldView::Unreadable;
+    };
+    let Some(seal_bytes) = read_held(seal) else {
+        return HeldView::Unreadable;
+    };
+    if !held_name(dir, PRIMARY.1, head) || !held_name(dir, PRIMARY.2, seal) {
+        return HeldView::Missing;
+    }
+    if head_bytes != seal_bytes {
+        return HeldView::Missing;
+    }
+    let Body::Bytes(ledger) = read_body(dir, PRIMARY.0) else {
+        return HeldView::Unreadable;
+    };
+    let receipt = format!("sha256 {}\n", super::head::digest_of(&ledger));
+    if head_bytes != receipt.into_bytes() {
+        return HeldView::Missing;
+    }
+    let Some(parsed) = super::head::parse(&ledger) else {
+        return HeldView::Unreadable;
+    };
+    match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
+        super::head::LockMatch::Yes => HeldView::Sealed(parsed.laws, parsed.generation),
+        super::head::LockMatch::Unreadable => HeldView::Unreadable,
+        super::head::LockMatch::No => generation_shift(lock, &parsed),
+    }
+}
+
+fn generation_shift(lock: &File, parsed: &super::head::Parsed) -> HeldView {
+    let Ok(stat) = fstat(lock) else {
+        return HeldView::Unreadable;
+    };
+    if stat.st_dev != parsed.dev || stat.st_ino != parsed.ino {
+        return HeldView::Missing;
+    }
+    match super::head::read_generation(lock) {
+        super::head::GenerationRead::Ready(id) if id != parsed.generation => {
+            HeldView::GenerationChanged
+        }
+        super::head::GenerationRead::Unreadable => HeldView::Unreadable,
+        _ => HeldView::Missing,
+    }
+}
+
+fn read_held(file: &File) -> Option<Vec<u8>> {
+    let mut owned = file.try_clone().ok()?;
+    owned.seek(SeekFrom::Start(0)).ok()?;
+    let mut bytes = vec![0_u8; 72];
+    owned.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+fn held_name(dir: &File, name: &str, file: &File) -> bool {
+    let Ok(opened) = fstat(file) else {
+        return false;
+    };
+    let Ok(named) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    opened.st_dev == named.st_dev
+        && opened.st_ino == named.st_ino
+        && super::private_file(&opened)
+        && super::private_file(&named)
 }
 
 pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
@@ -386,7 +559,7 @@ fn copy_name(dir: &File, from: &str, to: &str) -> bool {
 
 fn read_body(dir: &File, name: &str) -> Body {
     #[cfg(test)]
-    if fail_seal_read() {
+    if fail_seal_read() || receipt_reopen_blocked(name) {
         return Body::Unreadable;
     }
     let file = match openat(
@@ -444,4 +617,21 @@ fn fail_receipt_sync(name: &str) -> bool {
 #[cfg(test)]
 fn fail_seal_read() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_READ").is_some()
+}
+
+#[cfg(test)]
+static RECEIPT_REOPEN_FAILS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn arm_receipt_reopen_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_RECEIPT_REOPEN").is_some() {
+        RECEIPT_REOPEN_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+fn receipt_reopen_blocked(name: &str) -> bool {
+    (name == "head" || name == "seal")
+        && RECEIPT_REOPEN_FAILS.load(std::sync::atomic::Ordering::Relaxed)
 }

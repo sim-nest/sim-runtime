@@ -197,6 +197,33 @@ pub(super) fn fail_post_head_lock_stat() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_POST_HEAD_LOCK_STAT").is_some()
 }
 
+pub(super) fn fail_pre_seal_lock_stat() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_PRE_SEAL_LOCK_STAT").is_some()
+}
+
+pub(super) fn fail_standing_generation() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_STANDING_GENERATION").is_some()
+}
+
+pub(super) fn rewrite_generation_early(lock: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REWRITE_BEFORE_VIEW").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let Ok(mut file) = lock.try_clone() else {
+        return;
+    };
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return;
+    }
+    let text = format!("{}\n", "c".repeat(64));
+    let _ = file.write_all(text.as_bytes());
+    let _ = file.sync_all();
+}
+
 pub(super) fn detach_after_line(dir: &File) {
     if std::env::var_os("SIM_WORLD_NATIVE_DETACH_AFTER_LINE").is_none() {
         return;

@@ -28,6 +28,7 @@ pub(super) enum HeadPut {
     Absent,
     Unconfirmed,
     Rejected,
+    Changed,
 }
 
 pub(super) fn fresh_id() -> Option<String> {
@@ -390,8 +391,20 @@ fn publish_seal(
         drop_head(dir, lock, head);
         return HeadPut::Unconfirmed;
     }
-    if !super::lock_bound(dir, lock) {
-        return HeadPut::Unconfirmed;
+    match pre_seal_hold(dir, lock) {
+        super::LockHold::Same => {}
+        super::LockHold::Replaced => {
+            let _ = super::unlink_if_same(dir, &temp, &file);
+            return HeadPut::Unconfirmed;
+        }
+        super::LockHold::Unreadable => {
+            let _ = super::unlink_if_same(dir, &temp, &file);
+            return if super::release_new_head(dir, head) {
+                HeadPut::Absent
+            } else {
+                HeadPut::Unconfirmed
+            };
+        }
     }
     if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
@@ -439,14 +452,22 @@ fn publish_seal(
     if live.as_deref() != generation_id.as_deref() {
         return HeadPut::Unconfirmed;
     }
-    match super::commit::finish_install(dir, lock, kind, case) {
+    match super::commit::finish_install(dir, lock, head, &file, kind, case) {
         super::commit::Install::Ready => HeadPut::Durable,
-        super::commit::Install::Changed => HeadPut::Unconfirmed,
+        super::commit::Install::Changed => HeadPut::Changed,
         super::commit::Install::Rejected => {
             let _ = clear_live_receipts(dir, lock, head, &file);
             HeadPut::Unconfirmed
         }
     }
+}
+
+fn pre_seal_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::fail_pre_seal_lock_stat() {
+        return super::LockHold::Unreadable;
+    }
+    super::lock_hold(dir, lock)
 }
 
 fn drop_head(dir: &File, lock: &File, head: &File) {

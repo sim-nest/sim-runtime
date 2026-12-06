@@ -131,43 +131,18 @@ pub(super) enum Install {
     Rejected,
 }
 
-pub(super) fn finish_install(dir: &File, lock: &File, kind: &str, case: &str) -> Install {
-    #[cfg(test)]
-    super::stage::arm_final_view_fail();
-    #[cfg(test)]
-    super::hooks::arm_final_marker_fail();
-    let (entries, generation) = match super::stage::primary_observed(dir, lock) {
-        super::stage::Observed::Sealed(entries, generation) => (entries, generation),
-        super::stage::Observed::Open | super::stage::Observed::Unreadable => {
-            return Install::Rejected;
-        }
-    };
-    let markers = !entries.is_empty()
-        && entries
-            .iter()
-            .all(|entry| matches!(super::classify(dir, entry), super::MarkerKind::Committed));
-    if !markers || !super::lock_bound(dir, lock) {
-        return Install::Rejected;
-    }
-    #[cfg(test)]
-    super::hooks::rewrite_generation(lock);
-    match super::head::generation(lock) {
-        Some(live) if live == generation => {}
-        Some(_) => return Install::Changed,
-        None => return Install::Rejected,
-    }
-    #[cfg(test)]
-    super::stage::arm_standing_view_fail();
-    match writer_view(dir, lock, kind, case) {
-        WriterView::Held => Install::Ready,
-        WriterView::Unreadable => Install::Rejected,
-        WriterView::Missing => {
-            if super::lock_bound(dir, lock) && super::same_generation(lock, &generation) {
-                Install::Rejected
-            } else {
-                Install::Changed
-            }
-        }
+pub(super) fn finish_install(
+    dir: &File,
+    lock: &File,
+    head: &File,
+    seal: &File,
+    kind: &str,
+    case: &str,
+) -> Install {
+    match super::stage::held_decision(dir, lock, head, seal, kind, case) {
+        super::stage::HeldDecision::Ready => Install::Ready,
+        super::stage::HeldDecision::Changed => Install::Changed,
+        super::stage::HeldDecision::Rejected => Install::Rejected,
     }
 }
 
@@ -401,6 +376,8 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     }
     match super::head::publish_head(dir, lock, &bytes, kind, case) {
         super::head::HeadPut::Durable => LinePublish::Standing,
+        // A read generation change leaves the receipts this call published.
+        super::head::HeadPut::Changed => LinePublish::Failed,
         _ => {
             restore_prior(dir, lock, &prior.bytes);
             LinePublish::Failed
