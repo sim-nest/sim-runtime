@@ -70,7 +70,7 @@ fn a_head_stays_when_the_lock_detaches_before_withdraw() {
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert!(dir.join("head").exists());
-    assert!(!dir.join("seal").exists());
+    assert!(dir.join("seal").exists(), "a replaced lock lost the seal");
     let native = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&native, "reason"), "native-uncommitted");
     let _ = fs::remove_dir_all(dir);

@@ -452,8 +452,11 @@ pub(super) enum LockHold {
     Replaced,
     Unreadable,
 }
-
 pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
+    #[cfg(test)]
+    if hooks::consume_drop_after_lock() {
+        return LockHold::Unreadable;
+    }
     #[cfg(test)]
     detach_lock_for_test(dir);
     let Ok(opened) = fstat(lock) else {
@@ -472,11 +475,9 @@ pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
         LockHold::Replaced
     }
 }
-
 fn lock_bound(dir: &File, lock: &File) -> bool {
     matches!(lock_hold(dir, lock), LockHold::Same)
 }
-
 pub(super) fn lock_after_head(dir: &File, lock: &File) -> LockHold {
     #[cfg(test)]
     if hooks::fail_post_head_lock_stat() {

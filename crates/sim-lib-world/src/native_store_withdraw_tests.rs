@@ -494,3 +494,108 @@ fn a_failed_drop_sync_keeps_the_ledger() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_temp_unlink_failure_does_not_restore() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::withdraw::a_temp_unlink_failure_does_not_restore";
+    let dir = super::scratch("temp-unlink");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the head was renamed");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the ledger while the temporary remained"
+    );
+    let temps = fs::read_dir(&dir)
+        .expect("dir")
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|item| item.starts_with(".n."))
+        });
+    assert!(temps, "the head temporary was removed");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_pre_seal_temp_unlink_keeps_the_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::withdraw::a_pre_seal_temp_unlink_keeps_the_head";
+    let dir = super::scratch("pre-seal-temp");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PRE_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "the head was removed");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the ledger while the temporary remained"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_drop_after_lock_still_restores() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::withdraw::a_drop_after_lock_still_restores";
+    let dir = super::scratch("drop-after-lock");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_DROP_AFTER_LOCK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the flushed head remained");
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}

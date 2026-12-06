@@ -334,21 +334,21 @@ pub(super) fn publish_head(
         || !super::sync_file(&file)
         || !super::sync_directory(dir)
     {
-        let _ = super::unlink_if_same(dir, &temp, &file);
-        return HeadPut::Absent;
+        return removed_temp(dir, &temp, &file);
     }
     if !super::lock_bound(dir, lock) {
-        return HeadPut::Absent;
+        return removed_temp(dir, &temp, &file);
     }
-    detach_before_head_rename(dir);
+    #[cfg(test)]
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", false);
     if !super::lock_bound(dir, lock) {
-        return HeadPut::Absent;
+        return removed_temp(dir, &temp, &file);
     }
     if renameat_with(dir, temp.as_str(), dir, HEAD, RenameFlags::empty()).is_err() {
-        let _ = super::unlink_if_same(dir, &temp, &file);
-        return HeadPut::Absent;
+        return removed_temp(dir, &temp, &file);
     }
-    detach_after_head_rename(dir);
+    #[cfg(test)]
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", true);
     let synced = head_directory_synced(dir);
     match super::lock_after_head(dir, lock) {
         super::LockHold::Same => {}
@@ -408,7 +408,9 @@ fn publish_seal(
             return HeadPut::Unconfirmed;
         }
         super::LockHold::Unreadable => {
-            let _ = super::unlink_if_same(dir, &temp, &file);
+            if !matches!(removed_temp(dir, &temp, &file), HeadPut::Absent) {
+                return HeadPut::Unsynced;
+            }
             return released_head(dir, head);
         }
     }
@@ -475,6 +477,10 @@ fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<H
 }
 
 fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
+    match super::stage::release_hold(dir, lock) {
+        super::LockHold::Replaced => return HeadPut::Unconfirmed,
+        super::LockHold::Same | super::LockHold::Unreadable => {}
+    }
     #[cfg(test)]
     super::hooks::drop_seal_before_release(dir);
     // An already-absent seal still allows the head removal below.
@@ -523,16 +529,26 @@ fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
     if super::hooks::fail_head_unlink() {
         return HeadPut::Unsynced;
     }
-    let removed = super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD);
+    if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
+        return HeadPut::Unsynced;
+    }
     #[cfg(test)]
     super::hooks::arm_drop_head_sync();
-    if removed && super::lock_bound(dir, lock) && super::sync_directory(dir) {
+    if !super::sync_directory(dir) {
+        return HeadPut::Unsynced;
+    }
+    match super::lock_hold(dir, lock) {
+        super::LockHold::Replaced => HeadPut::Unsynced,
+        super::LockHold::Same | super::LockHold::Unreadable => HeadPut::Absent,
+    }
+}
+fn removed_temp(dir: &File, name: &str, file: &File) -> HeadPut {
+    if super::dir::temp_durably_removed(dir, name, file) {
         HeadPut::Absent
     } else {
         HeadPut::Unsynced
     }
 }
-
 fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
         return HeadPut::Unconfirmed;
@@ -640,20 +656,6 @@ fn head_directory_synced(dir: &File) -> bool {
         return false;
     }
     super::sync_directory(dir)
-}
-
-fn detach_after_head_rename(dir: &File) {
-    #[cfg(test)]
-    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", true);
-    #[cfg(not(test))]
-    let _ = dir;
-}
-
-fn detach_before_head_rename(dir: &File) {
-    #[cfg(test)]
-    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", false);
-    #[cfg(not(test))]
-    let _ = dir;
 }
 
 fn digest(bytes: &[u8]) -> String {

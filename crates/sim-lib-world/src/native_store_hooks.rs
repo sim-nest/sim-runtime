@@ -451,6 +451,9 @@ pub(super) fn arm_drop_head_sync() {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_DROP_HEAD_SYNC").is_some() {
         DROP_HEAD_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_DROP_AFTER_LOCK").is_some() {
+        DROP_AFTER_LOCK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub(super) fn consume_drop_head_sync() -> bool {
@@ -529,6 +532,16 @@ pub(super) fn seal_directory_blocked(dir: &File) -> bool {
         );
     }
     true
+}
+
+static DROP_AFTER_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn consume_drop_after_lock() -> bool {
+    DROP_AFTER_LOCK.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn fail_temp_unlink() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK").is_some()
 }
 
 pub(super) fn mark_withdraw_sync(dir: &File) {

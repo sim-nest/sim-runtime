@@ -366,3 +366,13 @@ fn swap_final_for_test(parent: &File, name: &std::ffi::OsStr) -> bool {
     }
     mkdirat(parent, name, Mode::from_raw_mode(0o700)).is_ok()
 }
+
+pub(super) fn temp_durably_removed(dir: &File, name: &str, file: &File) -> bool {
+    #[cfg(test)]
+    if super::hooks::fail_temp_unlink() {
+        return false;
+    }
+    super::unlink_if_same(dir, name, file)
+        && super::name_absent(dir, name)
+        && super::sync_directory(dir)
+}
