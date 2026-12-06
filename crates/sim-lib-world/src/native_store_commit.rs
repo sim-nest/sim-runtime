@@ -65,8 +65,22 @@ pub(super) fn commit_case(
     }
     match add_line(dir, lock, kind, case) {
         LinePublish::Failed => false,
-        LinePublish::Already | LinePublish::Standing => {
-            matches!(writer_view(dir, lock, kind, case), WriterView::Held)
+        LinePublish::Already => matches!(writer_view(dir, lock, kind, case), WriterView::Held),
+        LinePublish::Standing => standing_view(dir, lock, kind, case),
+    }
+}
+
+fn standing_view(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
+    // This check runs only after the new seal is installed. A failed read
+    // must not leave that install for a later process to treat as zero work.
+    #[cfg(test)]
+    super::stage::arm_final_view_fail();
+    match writer_view(dir, lock, kind, case) {
+        WriterView::Held => true,
+        WriterView::Missing => false,
+        WriterView::Unreadable => {
+            super::head::withdraw_unconfirmed(dir, lock);
+            false
         }
     }
 }

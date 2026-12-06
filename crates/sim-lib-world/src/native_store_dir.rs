@@ -101,15 +101,55 @@ fn published_rejected(
 ) -> bool {
     match named_inode(parent, name, created) {
         Named::Unreadable => true,
-        Named::Same if super::private_dir_file(file) => false,
-        Named::Same | Named::Other => {
-            discard_other(parent, name);
-            if sync {
-                let _ = super::sync_directory(parent);
-            }
-            true
-        }
+        Named::Other => discard_published(parent, name, sync),
+        Named::Same => match held_dir(file) {
+            Held::Private => false,
+            Held::Unreadable => true,
+            Held::Other => discard_published(parent, name, sync),
+        },
     }
+}
+
+fn discard_published(parent: &File, name: &std::ffi::OsStr, sync: bool) -> bool {
+    discard_other(parent, name);
+    if sync {
+        let _ = super::sync_directory(parent);
+    }
+    true
+}
+
+enum Held {
+    Private,
+    Other,
+    Unreadable,
+}
+
+fn held_dir(file: &File) -> Held {
+    #[cfg(test)]
+    if let Some(forced) = force_held_stat(file) {
+        return forced;
+    }
+    match fstat(file) {
+        Ok(stat) if super::private_dir(&stat) => Held::Private,
+        Ok(_) => Held::Other,
+        Err(_) => Held::Unreadable,
+    }
+}
+
+#[cfg(test)]
+fn force_held_stat(dir: &File) -> Option<Held> {
+    use std::io::Write;
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HELD_STAT")?;
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    if let Some(mut created) = super::exclusive_create(dir, "cooperator")
+        && created.write_all(b"kept\n").is_ok()
+    {
+        let _ = super::sync_file(&created);
+    }
+    Some(Held::Unreadable)
 }
 
 enum Named {

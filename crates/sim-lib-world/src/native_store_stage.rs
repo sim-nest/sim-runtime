@@ -107,7 +107,26 @@ pub(super) enum Observed {
     Unreadable,
 }
 
+#[cfg(test)]
+pub(super) fn arm_final_view_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW").is_some() {
+        FINAL_VIEW_FAILS.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+static FINAL_VIEW_FAILS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn consume_final_view_fail() -> bool {
+    FINAL_VIEW_FAILS.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn primary_observed(dir: &File, lock: &File) -> Observed {
+    #[cfg(test)]
+    if consume_final_view_fail() {
+        return Observed::Unreadable;
+    }
     if !super::sync_directory(dir) {
         return Observed::Unreadable;
     }
@@ -158,6 +177,36 @@ pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> bool {
         && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
 
+fn detach_before_recover_seal(dir: &File) -> bool {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_RECOVER_SEAL").is_none() {
+            return false;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let replacement = super::temp_name();
+        if super::exclusive_create(dir, &replacement).is_none() {
+            return false;
+        }
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
 fn detach_before_seal_restore(dir: &File) -> bool {
     #[cfg(test)]
     {
@@ -202,10 +251,18 @@ pub(super) fn recover(dir: &File, lock: &File) -> Recover {
         Seal::Unreadable => Recover::Unreadable,
         Seal::Absent => Recover::Open,
         Seal::Match(_) => {
-            if copy_name(dir, BAK.0, PRIMARY.0)
-                && copy_name(dir, BAK.1, PRIMARY.1)
-                && copy_name(dir, BAK.2, PRIMARY.2)
+            if !copy_name(dir, BAK.0, PRIMARY.0)
+                || !super::lock_bound(dir, lock)
+                || !copy_name(dir, BAK.1, PRIMARY.1)
+                || !super::lock_bound(dir, lock)
+                || detach_before_recover_seal(dir)
+                || !super::lock_bound(dir, lock)
+            {
+                return Recover::Unreadable;
+            }
+            if copy_name(dir, BAK.2, PRIMARY.2)
                 && super::sync_directory(dir)
+                && super::lock_bound(dir, lock)
                 && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
             {
                 Recover::Sealed

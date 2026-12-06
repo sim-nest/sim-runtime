@@ -17,6 +17,9 @@ mod authority;
 #[path = "native_store_caller_tests.rs"]
 mod caller;
 
+#[path = "native_store_confirm_tests.rs"]
+mod confirm;
+
 #[path = "native_store_epoch_tests.rs"]
 mod epoch;
 

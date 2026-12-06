@@ -395,10 +395,7 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
         // The receipts are installed, but this process did not read the
         // ledger. Leaving them would let a later process treat the failed
         // install as zero work. Do not remove them after the lock detaches.
-        if super::lock_bound(dir, lock) {
-            let _ = super::unlink_if_same(dir, SEAL, &file);
-            withdraw_head(dir);
-        }
+        withdraw_unconfirmed(dir, lock);
         return HeadPut::Unconfirmed;
     };
     if generation(lock).as_deref() == Some(generation_id.as_str()) {
@@ -406,6 +403,36 @@ fn publish_seal(dir: &File, lock: &File, text: &str) -> HeadPut {
     } else {
         HeadPut::Unconfirmed
     }
+}
+
+pub(super) fn withdraw_unconfirmed(dir: &File, lock: &File) {
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    unlink_name(dir, SEAL);
+    if !super::lock_bound(dir, lock) || detach_before_head_withdraw(dir) {
+        return;
+    }
+    withdraw_head(dir);
+    if !super::lock_bound(dir, lock) {
+        return;
+    }
+    #[cfg(test)]
+    mark_withdraw_sync(dir);
+    let _ = super::sync_directory(dir);
+}
+
+fn unlink_name(dir: &File, name: &str) {
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let file = File::from(fd);
+    let _ = super::unlink_if_same(dir, name, &file);
 }
 
 fn withdraw_head(dir: &File) {
@@ -419,6 +446,48 @@ fn withdraw_head(dir: &File) {
     };
     let head = File::from(fd);
     let _ = super::unlink_if_same(dir, HEAD, &head);
+}
+
+fn detach_before_head_withdraw(dir: &File) -> bool {
+    #[cfg(test)]
+    {
+        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD_WITHDRAW").is_none() {
+            return false;
+        }
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let replacement = super::temp_name();
+        if super::exclusive_create(dir, &replacement).is_none() {
+            return false;
+        }
+        let _ = renameat_with(
+            dir,
+            replacement.as_str(),
+            dir,
+            ".lock",
+            RenameFlags::empty(),
+        );
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+#[cfg(test)]
+fn mark_withdraw_sync(dir: &File) {
+    use std::io::Write;
+    if std::env::var_os("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC").is_none() {
+        return;
+    }
+    let Some(mut file) = super::exclusive_create(dir, "withdraw-synced") else {
+        return;
+    };
+    let _ = file.write_all(b"synced\n");
 }
 
 fn published_generation(dir: &File, expected: &str) -> Option<String> {
