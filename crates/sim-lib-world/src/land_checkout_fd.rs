@@ -59,7 +59,7 @@ pub(super) use scan::{
 };
 
 const PARTIAL: &str = ".land-partial";
-const TARGET: &str = "a.txt";
+pub(super) const TARGET: &str = "a.txt";
 
 pub(super) struct Src {
     fd: OwnedFd,
@@ -93,6 +93,7 @@ pub(super) enum Rel {
     Bytes(Vec<u8>),
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct Written {
     file: File,
     dev: u64,
@@ -118,6 +119,33 @@ pub(super) fn open_src(root: &Path) -> Result<Src, Stop> {
         }
         Err(err) => Err(stop_io(err)),
     }
+}
+
+/// Opens `src/a.txt` for writing on the same inode `pin` already names.
+///
+/// The landing reads this descriptor and does not write it. Publication
+/// installs a different inode. A caller path that no longer names the
+/// admitted inode is not updated.
+pub(super) fn open_writer(root: &Root, pin: &File) -> Result<File, Stop> {
+    let pinned = fstat(pin).map_err(stop_io)?;
+    if !matches!(classify(&pinned), Kind::File) {
+        return Err(Stop::Alias);
+    }
+    let Some(file) = open_maybe(&root.fd, "src/a.txt", OFlags::RDWR | OFlags::NONBLOCK)? else {
+        return Err(Stop::Bound);
+    };
+    let opened = fstat(&file).map_err(stop_io)?;
+    if opened.st_dev != pinned.st_dev || opened.st_ino != pinned.st_ino {
+        return Err(Stop::Bound);
+    }
+    if !matches!(classify(&opened), Kind::File) {
+        return Err(Stop::Alias);
+    }
+    Ok(file)
+}
+
+pub(super) fn root_fd(root: &Root) -> &OwnedFd {
+    &root.fd
 }
 
 pub(super) fn open_root(root: &Path) -> Result<Root, Stop> {
@@ -164,6 +192,7 @@ pub(super) fn retain_existing(src: &Src) -> Result<(), Stop> {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn write_partial(src: &Src, bytes: &[u8]) -> Result<Written, Stop> {
     retain_existing(src)?;
     let file = unnamed(src, bytes)?;
@@ -241,7 +270,13 @@ pub(super) fn read_rel(root: &Root, rel: &str, skip: &[Identity]) -> Result<Rel,
     match classify(&stat) {
         Kind::Link => return Err(Stop::Escape),
         Kind::Other => return Err(Stop::Bound),
-        Kind::File | Kind::Alias => {}
+        Kind::Alias => {
+            if skipped(skip, identity(&stat)) {
+                return Ok(Rel::Skipped);
+            }
+            return Err(Stop::Alias);
+        }
+        Kind::File => {}
     }
     if skipped(skip, identity(&stat)) {
         return Ok(Rel::Skipped);
@@ -304,6 +339,7 @@ pub(super) fn read_name(src: &Src, name: &str) -> Result<Vec<u8>, Stop> {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn publish(
     src: &Src,
     written: &Written,
@@ -316,6 +352,30 @@ pub(super) fn publish(
         return Err(Stop::Bound);
     }
     install(src, &written.file, pin, original, root)
+}
+
+/// Opens an inode with no directory entry.
+///
+/// The caller writes it before any name exists. `st_nlink` is zero, so
+/// another process cannot open it.
+pub(super) fn exclusive_inode(src: &Src) -> Result<File, Stop> {
+    let fd = openat(
+        &src.fd,
+        ".",
+        OFlags::RDWR | OFlags::TMPFILE | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o644),
+    )
+    .map_err(stop_io)?;
+    let file = File::from(fd);
+    let stat = fstat(&file).map_err(stop_io)?;
+    if stat.st_nlink != 0 || !FileType::from_raw_mode(stat.st_mode).is_file() {
+        return Err(Stop::Bound);
+    }
+    Ok(file)
+}
+
+pub(super) fn src_directory(src: &Src) -> &OwnedFd {
+    &src.fd
 }
 
 pub(super) fn unnamed(src: &Src, bytes: &[u8]) -> Result<File, Stop> {
@@ -336,6 +396,7 @@ pub(super) fn pin(src: &Src, file: &File, name: &str) -> Result<(), Stop> {
     linkat(file, "", &src.fd, name, AtFlags::EMPTY_PATH).map_err(stop_io)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn install(
     src: &Src,
     held: &File,
@@ -491,6 +552,7 @@ fn relative_parts(path: &str) -> bool {
     seen
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
     let stat = fstat(held).map_err(stop_io)?;
     if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_nlink != 0 {
@@ -510,10 +572,21 @@ fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Interval {
     BeforeApply,
+    BeforeRevise,
+    #[cfg_attr(not(test), allow(dead_code))]
     BeforeClass,
+    #[cfg_attr(not(test), allow(dead_code))]
     BeforeStore,
+    #[cfg_attr(not(test), allow(dead_code))]
     AfterRead,
+    #[cfg_attr(not(test), allow(dead_code))]
     AfterStore,
+    /// Before the content write, after the last admission check is armed.
+    BeforeOverwrite,
+    /// After the unnamed inode holds the finished bytes and before it is linked.
+    BeforePublish,
+    /// After the published inode has the caller's file name.
+    AfterPublish,
 }
 
 pub(super) enum PinClass {
@@ -540,7 +613,8 @@ type Armed = (Interval, fn(&Path));
 
 #[cfg(test)]
 thread_local! {
-    static INTERVAL: Cell<Option<Armed>> = Cell::new(None);
+    static INTERVAL: Cell<Option<Armed>> = const { Cell::new(None) };
+    static POST_STAT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -551,13 +625,25 @@ pub(super) fn arm_interval(when: Interval, hook: fn(&Path)) {
 #[cfg(test)]
 pub(super) fn clear_interval() {
     INTERVAL.with(|slot| slot.set(None));
+    POST_STAT.with(|slot| slot.set(false));
     store::clear_failures();
     scan::clear_failures();
 }
 
 #[cfg(test)]
-pub(super) fn arm_fstat_failure() {
-    store::arm_fstat_failure();
+pub(super) fn arm_post_stat_failure() {
+    POST_STAT.with(|slot| slot.set(true));
+}
+
+pub(super) fn post_stat_failed() -> bool {
+    #[cfg(test)]
+    {
+        POST_STAT.with(|slot| slot.replace(false))
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 #[cfg(test)]

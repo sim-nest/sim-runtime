@@ -26,6 +26,11 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
     write(&repo, "generated/out.txt", b"gen\n");
     let head = rev_parse(&repo);
     let commits = commit_count(&repo);
+    let dirt_mode = fs::metadata(repo.join("dirt.txt"))
+        .unwrap()
+        .permissions()
+        .mode();
+    let root_mode = fs::metadata(&repo).unwrap().permissions().mode();
     let first = land(&repo);
     assert_eq!(tag(&first), "world/land-checkout-v1");
     assert_eq!(text(&first, "reason"), "landed");
@@ -47,13 +52,94 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
     assert_eq!(number(&second, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(rev_parse(&repo), head);
-    let _ = fs::remove_dir_all(&repo);
+    assert_eq!(
+        fs::metadata(repo.join("dirt.txt"))
+            .unwrap()
+            .permissions()
+            .mode(),
+        dirt_mode
+    );
+    assert_eq!(fs::metadata(&repo).unwrap().permissions().mode(), root_mode);
+    retire(&repo);
+}
+
+#[test]
+fn a_directory_without_write_access_refuses_before_a_mutation() {
+    let repo = repo("frozen-denied");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    write(&repo, "src/.land-partial", b"partial-prefix-not-plan\n");
+    let writable = Writable(&repo);
+    let mut perms = fs::metadata(&repo).unwrap().permissions();
+    perms.set_mode(0o555);
+    fs::set_permissions(&repo, perms).unwrap();
+    let first = land(&repo);
+    drop(writable);
+    assert_eq!(text(&first, "reason"), "custody-refused");
+    assert_eq!(number(&first, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    assert_eq!(
+        fs::read(repo.join("src/.land-partial")).unwrap(),
+        b"partial-prefix-not-plan\n"
+    );
+    retire(&repo);
+}
+
+struct Writable<'a>(&'a Path);
+
+impl Drop for Writable<'_> {
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::metadata(self.0) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(self.0, perms);
+        }
+    }
+}
+
+#[test]
+fn a_custody_checkout_reports_private_bytes_without_writing() {
+    let repo = repo("private");
+    write(&repo, "src/a.txt", b"private-material:token\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    let landed = land(&repo);
+    assert_eq!(text(&landed, "reason"), "private-leakage");
+    assert_eq!(number(&landed, "writes"), 0);
+    assert_eq!(
+        fs::read(repo.join("src/a.txt")).unwrap(),
+        b"private-material:token\n"
+    );
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    retire(&repo);
+}
+
+#[test]
+fn a_custody_checkout_leaves_bytes_that_are_not_the_foreign_edit() {
+    let repo = repo("changed");
+    write(&repo, "src/a.txt", b"changed\n");
+    write(&repo, "dirt.txt", b"keep\n");
+    fs::create_dir(repo.join("generated")).unwrap();
+    write(&repo, "generated/out.txt", b"gen\n");
+    let landed = land(&repo);
+    assert_eq!(text(&landed, "reason"), "bound");
+    assert_eq!(number(&landed, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"changed\n");
+    assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
+    assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
+    retire(&repo);
 }
 
 #[test]
 fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let repo = repo("guards");
-    let outside = repo.with_extension("outside");
+    let outside = beside(&repo, "outside");
     fs::write(&outside, b"outside\n").unwrap();
     fs::remove_file(repo.join("src/a.txt")).unwrap();
     std::os::unix::fs::symlink(&outside, repo.join("src/a.txt")).unwrap();
@@ -95,7 +181,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let linked = repo.with_extension("linked");
+    let linked = beside(&repo, "linked");
     std::os::unix::fs::symlink(&repo, &linked).unwrap();
     let through = land(&linked);
     assert_eq!(text(&through, "reason"), "symlink-escape");
@@ -109,7 +195,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
         fs::read(repo.join("src/a.txt")).unwrap(),
         b"private-material:token\n"
     );
-    let outside_partial = repo.with_extension("partial");
+    let outside_partial = beside(&repo, "partial");
     fs::write(&outside_partial, b"partial-target\n").unwrap();
     write(&repo, "src/a.txt", b"A\nb\nc\n");
     fs::remove_file(repo.join("src/.land-partial")).unwrap();
@@ -163,6 +249,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     let replaced_again = land(&repo);
     assert_eq!(text(&replaced_again, "reason"), "already-landed");
     assert_eq!(number(&replaced_again, "writes"), 0);
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(
         fs::read(repo.join("src/.land-partial")).unwrap(),
         b"partial-prefix-not-plan\n"
@@ -180,7 +267,7 @@ fn a_symlink_is_not_followed_and_a_rollback_restores_the_worktree() {
     assert_eq!(tag(&model), "world/land-v1");
     assert_eq!(number(&model, "effects"), 0);
     assert_eq!(number(&model, "subprocesses"), 0);
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
     let _ = fs::remove_file(&outside);
     let _ = fs::remove_file(&outside_partial);
     let _ = fs::remove_file(&linked);
@@ -255,7 +342,7 @@ fn a_readonly_alias_and_a_private_partial_stay_unwritten() {
     assert_eq!(tag(&model), "world/land-v1");
     assert_eq!(number(&model, "effects"), 0);
     assert_eq!(number(&model, "subprocesses"), 0);
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -315,7 +402,7 @@ fn a_private_hard_link_stays_hardlink_escape_and_another_file_still_leaks() {
     );
     assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -379,7 +466,7 @@ fn a_private_partial_is_not_truncated_and_a_replaced_name_is_not_published() {
         b"private-material:after\n"
     );
     assert!(!repo.join("src/.land-drop").exists());
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -405,7 +492,7 @@ fn a_second_link_does_not_leave_the_plan_bytes_in_place() {
         fs::read(repo.join("src/.land-drop")).unwrap(),
         b"keep-drop\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -425,7 +512,7 @@ fn a_linked_inode_is_not_published_onto_the_target() {
         fs::read(repo.join("src/.land-publish")).unwrap(),
         b"fake-publish\n"
     );
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 #[test]
@@ -439,14 +526,16 @@ fn a_non_utf8_private_marker_is_not_truncated() {
     assert_eq!(number(&leaked, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/.land-partial")).unwrap(), partial);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    let _ = fs::remove_dir_all(&repo);
+    retire(&repo);
 }
 
 fn repo(name: &str) -> PathBuf {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let root =
+    let parent =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-{name}-{id}"));
-    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&parent);
+    let root = parent.join("checkout");
+    super::provision(&root).expect("provision");
     fs::create_dir_all(root.join("src")).unwrap();
     git(&root, &["init", "-b", "main"]);
     git(&root, &["config", "user.email", "bo@idipsum.se"]);
@@ -455,6 +544,28 @@ fn repo(name: &str) -> PathBuf {
     git(&root, &["add", "src/a.txt"]);
     git(&root, &["commit", "-m", "base"]);
     root
+}
+
+pub(super) fn beside(root: &Path, label: &str) -> PathBuf {
+    let parent = root.parent().unwrap();
+    let grand = parent.parent().unwrap();
+    let mut name = parent.file_name().unwrap().to_os_string();
+    name.push("-");
+    name.push(label);
+    grand.join(name)
+}
+
+pub(super) fn retire(root: &Path) {
+    if let Some(parent) = root.parent()
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("lc07-"))
+    {
+        let _ = fs::remove_dir_all(parent);
+        return;
+    }
+    let _ = fs::remove_dir_all(root);
 }
 
 fn land(root: &Path) -> Datum {
@@ -557,3 +668,5 @@ fn number(value: &Datum, name: &str) -> u64 {
 mod hold;
 #[path = "land_checkout_name_tests.rs"]
 mod name;
+#[path = "land_checkout_owner_tests.rs"]
+mod owner;

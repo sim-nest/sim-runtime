@@ -39,6 +39,7 @@ const MARKERS: &[&str] = &[
 pub(crate) fn run_args(args: &[String]) -> Result<Datum, WorldError> {
     match args {
         [case] => run(case),
+        [case, root] if case == "provision" => checkout::provision_record(root),
         [case, root] if case == "checkout" => checkout::perform(root),
         [case, _] => Ok(gap(case, "unknown-case", "")),
         _ => Ok(gap("", "unknown-case", "")),

@@ -5,50 +5,34 @@
 
 //! Checkout landing for one real git worktree.
 //!
-//! The foreign postimage comes from the published landing law. This module
-//! writes that postimage into the worktree and does not create a git commit.
-//! A second call writes nothing. An interrupt leaves a partial name and the
-//! worktree bytes in place. Rollback leaves a partial name and the original
-//! bytes in place. A symlink is not followed, including a symlink root
-//! written with a trailing slash or a symlink at `src`. Writes use the opened
-//! source directory. A hard link is classified before its bytes are scanned,
-//! including when those bytes carry a private marker or when another name
-//! shares that inode. An existing partial is classified and left in place.
-//! Publication copies the held unnamed inode through a descriptor for the
-//! pinned target. An inode that already has a link is not published. A hard
-//! link that appears after observation stays a hard-link escape, including
-//! when the target already holds the postimage. A private edit before the
-//! store is left in place. A descriptor this process still holds for that
-//! inode blocks the store. A missing descriptor listing, or an unreadable
-//! flag word for a descriptor of this process, returns bound and does not
-//! write. A failed publication restores the prior bytes. A stat failure after
-//! the write returns that restore result. When the pinned inode has no
-//! remaining directory link, the name that stands there is classified and
-//! left in place: private bytes are leakage, and any other replacement is
-//! bound. The same classification applies when that link count reaches zero
-//! while the store descriptor is open, and when the count is zero after the
-//! write. A name that no longer refers to that descriptor is classified the
-//! same way, including when the old inode remains linked under another name.
-//! The store stats `a.txt` and compares it with the pin before any
-//! read-write open. A mismatch is classified and that name is not opened.
-//! The open uses nonblocking mode. A cached postimage is not treated as
-//! already landed when the name no longer refers to the pin. A worktree
-//! read stats each component before it opens the final file, and it skips
-//! an identity that was already classified. The last name check is
-//! immediately before the byte write. A name-check error after the write
-//! restores the prior bytes. A rename during the write can still expose
-//! the plan through the old inode until that check restores it. The
-//! advisory lock is not a compare-and-swap. The holder scan does not see
-//! another process.
-//! An identity lookup that fails for a
-//! reason other than a missing descriptor number returns bound and does not
-//! write. A missing number is closed. A read beneath the worktree rejects a
-//! symlink at every component.
+//! The production caller is `sim world land checkout PATH`.
+//! The postimage is written to an unnamed inode and installed with one
+//! rename. That write does not modify the observed inode, including when
+//! the process pauses after the lease check.
+//! `sim world land provision PATH` creates
+//! the protected parent and the checkout together and writes a seal naming
+//! their device, inode, the creating owner, and the parent directory
+//! timestamp. Admission accepts only that owner and creates nothing. A
+//! missing seal, another owner, a parent that already existed, a changed
+//! parent timestamp, a shared mode, a checkout the owner
+//! cannot write, or a visible writable descriptor refuses the call before
+//! the first mutation and leaves names, bytes, and permissions untouched.
+//! The lock file is created with the checkout. An admitted call holds it
+//! through the final read-back. The result hashes the bytes read back under that
+//! hold, including a second call that writes nothing. The caller path is not
+//! replaced by a canonical path. The call does not create a git commit. An
+//! interrupt classifies a partial name and leaves the worktree bytes in
+//! place. A symlink is not followed, including a symlink root written with a
+//! trailing slash or a symlink at `src`. A hard link is classified before
+//! its bytes are scanned, including when those bytes carry a private marker.
+//! Private bytes are leakage and are left in place. A read beneath the
+//! worktree rejects a symlink at every component.
+//! The committed blob is read through a private git directory, so the
+//! checkout configuration is not opened.
 
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -58,8 +42,12 @@ use crate::query;
 
 use super::drive;
 
+#[path = "land_checkout_custody.rs"]
+mod custody;
 #[path = "land_checkout_fd.rs"]
 mod fd;
+#[path = "land_checkout_git.rs"]
+mod git_read;
 
 const BASE: &[u8] = b"a\nb\nc\n";
 const FOREIGN: &[u8] = b"A\nb\nc\n";
@@ -86,16 +74,34 @@ struct Observed {
 
 #[derive(Debug)]
 enum Stop {
-    Landed,
-    Already,
     Absent,
     Interrupted,
     RolledBack,
     Escape,
     Alias,
     Leak,
+    #[cfg_attr(not(test), allow(dead_code))]
     Unlinked,
     Bound,
+    Custody,
+}
+
+/// Creates one protected checkout at `root`. The parent must not exist.
+///
+/// # Errors
+/// Returns an error when the record cannot be represented.
+pub(super) fn provision_record(root: &str) -> Result<Datum, WorldError> {
+    match custody::provision(Path::new(root)) {
+        Ok(()) => gap("", "provisioned", root, 0),
+        Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
+        Err(Stop::Custody) => gap("", "custody-refused", "", 0),
+        Err(_) => gap("", "bound", "", 0),
+    }
+}
+
+#[cfg(test)]
+fn provision(checkout: &Path) -> Result<(), Stop> {
+    custody::provision(checkout)
 }
 
 /// Lands the foreign specimen in `root` or returns a checkout gap.
@@ -108,16 +114,18 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
         Err(_) => return gap("", "bound", "", 0),
     };
     match observe(Path::new(root)) {
-        Ok(seen) => apply(&seen, &postimage),
+        Ok(mut seen) => apply(&mut seen, &postimage),
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
         Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
+        Err(Stop::Custody) => gap("", "custody-refused", "", 0),
         Err(_) => gap("", "bound", "", 0),
     }
 }
 
-fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
-    let root = &seen.root;
+fn apply(seen: &mut Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
+    let root_owned = seen.root.clone();
+    let root = root_owned.as_path();
     fd::fire(root, fd::Interval::BeforeApply);
     if let Some(pin) = seen.pin.as_ref() {
         match fd::class_pin(pin) {
@@ -143,29 +151,37 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
         return gap(&seen.head, "hardlink-escape", &seen.head, 0);
     }
     let outcome = if marker(root, "interrupt") {
-        match clear_partial(&seen.src) {
-            Ok(()) => Stop::Interrupted,
+        match custody::admit(seen) {
+            Ok(_hold) => match clear_partial(&seen.src) {
+                Ok(()) => classify_interrupt(&seen.src),
+                Err(stop) => stop,
+            },
             Err(stop) => stop,
         }
     } else if marker(root, "rollback") {
-        rollback(&seen.src, &seen.current)
-    } else if seen.current == postimage {
-        Stop::Already
+        match custody::admit(seen) {
+            Ok(_hold) => rollback(seen),
+            Err(stop) => stop,
+        }
+    } else if seen.current == postimage || seen.current == FOREIGN {
+        if seen.pin.is_none() {
+            Stop::Bound
+        } else {
+            return match custody::publish(seen, postimage) {
+                Ok(custody::Decision::Landed(read_back)) => success(seen, &read_back, "landed", 1),
+                Ok(custody::Decision::Already(read_back)) => {
+                    success(seen, &read_back, "already-landed", 0)
+                }
+                Err(stop) => report(seen, stop),
+            };
+        }
     } else if seen.current == BASE {
         Stop::Absent
-    } else if seen.current == FOREIGN {
-        match seen.pin.as_ref() {
-            Some(pin) => match write_postimage(&seen.src, postimage, pin, &seen.current, root) {
-                Ok(()) => Stop::Landed,
-                Err(stop) => stop,
-            },
-            None => Stop::Bound,
-        }
     } else {
         Stop::Bound
     };
     if matches!(outcome, Stop::Alias | Stop::Escape | Stop::Leak) {
-        return report(seen, postimage, outcome);
+        return report(seen, outcome);
     }
     if head_of(root).as_deref() != Some(seen.head.as_str()) {
         return gap(&seen.head, "bound", &seen.head, 0);
@@ -175,7 +191,7 @@ fn apply(seen: &Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
     {
         return gap(&seen.head, "bound", &seen.head, 0);
     }
-    report(seen, postimage, outcome)
+    report(seen, outcome)
 }
 
 /// The pinned inode has no directory name. Classify the name that stands
@@ -196,11 +212,9 @@ fn replaced_name(seen: &Observed) -> Result<Datum, WorldError> {
     }
 }
 
-fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, WorldError> {
-    let writes = u64::from(matches!(outcome, Stop::Landed));
+fn report(seen: &Observed, outcome: Stop) -> Result<Datum, WorldError> {
+    let writes = 0;
     match outcome {
-        Stop::Landed => success(seen, postimage, "landed", writes),
-        Stop::Already => success(seen, postimage, "already-landed", writes),
         Stop::Absent => gap(&seen.head, "foreign-absent", &seen.head, writes),
         Stop::Interrupted => gap(&seen.head, "interrupted", &seen.head, writes),
         Stop::RolledBack => gap(&seen.head, "rolled-back", &seen.head, writes),
@@ -209,11 +223,13 @@ fn report(seen: &Observed, postimage: &[u8], outcome: Stop) -> Result<Datum, Wor
         Stop::Leak => gap(&seen.head, "private-leakage", &seen.head, writes),
         Stop::Unlinked => gap(&seen.head, "bound", &seen.head, writes),
         Stop::Bound => gap(&seen.head, "bound", &seen.head, writes),
+        Stop::Custody => gap(&seen.head, "custody-refused", &seen.head, writes),
     }
 }
 
 fn observe(root: &Path) -> Result<Observed, Stop> {
     let root = real_dir(root)?;
+    custody::require_provisioned(&root)?;
     real_git(&root)?;
     let head = head_of(&root).ok_or(Stop::Bound)?;
     let committed = git(&root, &["show", "HEAD:src/a.txt"]).ok_or(Stop::Bound)?;
@@ -268,15 +284,15 @@ fn partial_hold(root: &Path) -> Result<(fd::Src, Option<fd::Identity>), Stop> {
     Ok((src, skip))
 }
 
-fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
-    if let Err(stop) = fd::retain_existing(src) {
+fn rollback(seen: &mut Observed) -> Stop {
+    if let Err(stop) = fd::retain_existing(&seen.src) {
         return stop;
     }
-    if fd::hold_closed(src, original).is_err() {
-        return Stop::Bound;
+    if let Err(stop) = custody::stage_rollback(seen) {
+        return stop;
     }
-    match fd::read_name(src, "a.txt") {
-        Ok(bytes) if bytes == original => Stop::RolledBack,
+    match fd::read_name(&seen.src, "a.txt") {
+        Ok(bytes) if bytes == seen.current => Stop::RolledBack,
         Ok(bytes) if private_bytes(&bytes) => Stop::Leak,
         Err(Stop::Escape) => Stop::Escape,
         Err(Stop::Alias) => Stop::Alias,
@@ -285,19 +301,17 @@ fn rollback(src: &fd::Src, original: &[u8]) -> Stop {
     }
 }
 
-fn write_postimage(
-    src: &fd::Src,
-    bytes: &[u8],
-    pin: &std::fs::File,
-    original: &[u8],
-    root: &Path,
-) -> Result<(), Stop> {
-    let written = fd::write_partial(src, bytes)?;
-    fd::publish(src, &written, pin, original, root)
-}
-
 fn clear_partial(src: &fd::Src) -> Result<(), Stop> {
     fd::retain_existing(src)
+}
+
+fn classify_interrupt(src: &fd::Src) -> Stop {
+    match fd::class_target(src) {
+        Ok(fd::Target::File { bytes, .. }) if private_bytes(&bytes) => Stop::Leak,
+        Ok(fd::Target::File { .. }) => Stop::Interrupted,
+        Ok(fd::Target::Alias(_)) => Stop::Alias,
+        Err(stop) => stop,
+    }
 }
 
 fn unchanged(tree: &fd::Root, rel: &str, before: &Option<Vec<u8>>) -> bool {
@@ -331,7 +345,7 @@ fn real_dir(root: &Path) -> Result<PathBuf, Stop> {
     if meta.file_type().is_symlink() || !meta.is_dir() {
         return Err(Stop::Escape);
     }
-    probe.canonicalize().map_err(|_| Stop::Bound)
+    Ok(probe)
 }
 
 /// Removes a trailing slash and a trailing `/.` before `lstat`.
@@ -355,17 +369,7 @@ fn directory_probe(root: &Path) -> PathBuf {
 }
 
 fn real_git(root: &Path) -> Result<(), Stop> {
-    let git = root.join(".git");
-    let meta = fs::symlink_metadata(&git).map_err(|_| Stop::Bound)?;
-    if !meta.file_type().is_dir() {
-        return Err(Stop::Escape);
-    }
-    let canon = git.canonicalize().map_err(|_| Stop::Bound)?;
-    if canon.starts_with(root) {
-        Ok(())
-    } else {
-        Err(Stop::Escape)
-    }
+    custody::git_directory(root)
 }
 
 fn head_of(root: &Path) -> Option<String> {
@@ -380,17 +384,7 @@ fn head_of(root: &Path) -> Option<String> {
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()?;
-    if output.status.success() {
-        Some(output.stdout)
-    } else {
-        None
-    }
+    git_read::committed(root, args)
 }
 
 fn private_bytes(bytes: &[u8]) -> bool {
