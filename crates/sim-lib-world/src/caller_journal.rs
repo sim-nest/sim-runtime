@@ -58,6 +58,9 @@ fn owns_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
     if !operation_name(kind, case, change) {
         return false;
     }
+    if super::native_store::open_state(root, false).is_none() {
+        return false;
+    }
     let dir = operation_dir(root, kind, case, change);
     dir.is_dir() && open(&dir).is_some_and(|journal| one_match(&journal, kind, case, change))
 }
@@ -502,6 +505,39 @@ mod tests {
         assert_eq!(value(&miss, "reason"), "native-uncommitted");
         assert!(!missing.exists(), "a read miss created the root");
         let _ = fs::remove_dir_all(missing.parent().expect("parent"));
+    }
+
+    #[test]
+    fn a_widened_root_is_not_a_retained_commit() {
+        if let Ok(role) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+            let record = match role.as_str() {
+                "commit" | "retry" => {
+                    crate::deliver::command(&["native".to_owned(), CHANGE_A.to_owned()])
+                }
+                "read" => {
+                    crate::deliver::command(&["native-fixed".to_owned(), CHANGE_A.to_owned()])
+                }
+                other => panic!("unexpected child {other}"),
+            };
+            show_deliver(&record.expect("deliver"));
+            return;
+        }
+        let name = "converge::caller_journal::tests::a_widened_root_is_not_a_retained_commit";
+        let root = absent_root("widened");
+        let wrote = fact(&spawn(&root, "commit", name));
+        assert_eq!(value(&wrote, "tag"), "world/deliver-v1");
+        assert_eq!(value(&wrote, "noop"), "false");
+        assert_eq!(unix_mode(&root), 0o700);
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).expect("mode");
+        let read = fact(&spawn(&root, "read", name));
+        assert_ne!(value(&read, "noop"), "true");
+        assert_eq!(value(&read, "reason"), "native-uncommitted");
+        assert_eq!(unix_mode(&root), 0o755);
+        let retry = fact(&spawn(&root, "retry", name));
+        assert_eq!(value(&retry, "reason"), "native-unretained");
+        assert_eq!(unix_mode(&root), 0o755);
+        assert!(!root.join(".lock").exists(), "a widened root gained a lock");
+        let _ = fs::remove_dir_all(root.parent().expect("parent"));
     }
 
     fn absent_root(name: &str) -> PathBuf {

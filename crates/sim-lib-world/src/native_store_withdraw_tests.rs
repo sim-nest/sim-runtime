@@ -353,6 +353,48 @@ fn a_failed_already_view_removes_the_published_marker() {
 }
 
 #[test]
+fn a_replaced_already_view_keeps_the_marker() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("deliver") => {
+            super::print_record(&crate::deliver::catalog("native").expect("deliver"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::withdraw::a_replaced_already_view_keeps_the_marker";
+    let dir = super::scratch("already-replaced");
+    let delivered = super::fact(&super::spawn(&dir, "deliver", name));
+    assert_eq!(super::value(&delivered, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&delivered, "noop"), "false");
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "deliver",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SECOND_MARKER_READ", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("deliver-native").is_file(),
+        "a replaced view removed the marker"
+    );
+    assert!(dir.join("head").is_file());
+    assert!(dir.join("seal").is_file());
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_failed_head_unlink_after_rename_keeps_the_ledger() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("preserve") => {

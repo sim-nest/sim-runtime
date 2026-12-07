@@ -234,6 +234,59 @@ fn a_replaced_during_temp_sync_keeps_the_head() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_replaced_pre_seal_stat_keeps_the_marker() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_pre_seal_stat_keeps_the_marker";
+    let dir = super::scratch("pre-seal-stat-replaced");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PRE_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_DURING_TEMP_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "a replaced lock removed the marker"
+    );
+    assert!(dir.join("head").is_file(), "the head was removed");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_release_keeps_the_marker() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_release_keeps_the_marker";
+    let dir = super::scratch("release-replaced-marker");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_LOCK_DURING_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "a replaced lock removed the marker"
+    );
+    assert!(dir.join("head").is_file(), "the head was removed");
+    assert!(!dir.join("seal").exists(), "the seal stayed");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn prior_honest(dir: &Path, name: &str) {
     let first = super::fact(&super::spawn(dir, "honest", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");

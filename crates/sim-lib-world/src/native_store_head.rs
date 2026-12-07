@@ -420,7 +420,7 @@ fn publish_seal(
                 return HeadPut::Unsynced;
             }
             if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
-                return HeadPut::Unconfirmed;
+                return HeadPut::Rejected;
             }
             return released_head(dir, head);
         }
@@ -489,7 +489,7 @@ fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<H
 
 fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     match super::stage::release_hold(dir, lock) {
-        super::LockHold::Replaced => return HeadPut::Unconfirmed,
+        super::LockHold::Replaced => return HeadPut::Rejected,
         super::LockHold::Same | super::LockHold::Unreadable => {}
     }
     #[cfg(test)]
@@ -501,7 +501,7 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     #[cfg(test)]
     super::hooks::replace_lock_during_release(dir);
     match super::stage::release_hold(dir, lock) {
-        super::LockHold::Replaced => return HeadPut::Unconfirmed,
+        super::LockHold::Replaced => return HeadPut::Rejected,
         super::LockHold::Same | super::LockHold::Unreadable => {}
     }
     if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {

@@ -95,7 +95,11 @@ pub(super) fn commit_case(
         LinePublish::Already => {
             #[cfg(test)]
             super::hooks::arm_already_view_sync();
-            let held = matches!(writer_view(dir, lock, kind, case), WriterView::Held);
+            let view = writer_view(dir, lock, kind, case);
+            if matches!(view, WriterView::Replaced) {
+                return false;
+            }
+            let held = matches!(view, WriterView::Held);
             if published_marker && !held {
                 hide_new_marker(dir, lock, &name);
             }
@@ -106,7 +110,6 @@ pub(super) fn commit_case(
 }
 
 fn hide_new_marker(dir: &File, lock: &File, name: &str) {
-    // A replaced lock leaves the marker. A stat error still opens it.
     if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
         return;
     }
@@ -242,7 +245,6 @@ fn publish_marker(dir: &File, lock: &File, name: &str, expected: super::MarkerKi
     if sync_marker_directory(dir) {
         return true;
     }
-    // A replaced lock leaves the marker. A stat error still removes it.
     match super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MARKER_SYNC_LOCK_STAT") {
         super::LockHold::Replaced => {}
         super::LockHold::Same | super::LockHold::Unreadable => {
@@ -476,9 +478,7 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
     #[cfg(test)]
     super::hooks::rewind_prior_guard(dir, prior);
     match prior_seen(dir, prior) {
-        // A failed read is not a different ledger. Do not replace the name.
         PriorSeen::Unreadable => return,
-        // The ledger already matches. Losing the lock must not replace it.
         PriorSeen::Yes => {
             if !detach_prior_guard(dir) && super::lock_kept(dir, lock) {
                 let _ = super::stage::restore_primary_receipts(dir, lock);
