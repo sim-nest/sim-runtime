@@ -295,6 +295,25 @@ mod tests {
 
     #[test]
     fn overlapping_guards_restore_sigio_after_the_last_drop() {
+        if std::env::var_os("SIM_WORLD_SIGIO_CHILD").is_none() {
+            let name = "land::checkout::custody::open::tests::overlapping_guards_restore_sigio_after_the_last_drop";
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("test executable"))
+                    .args(["--exact", name, "--nocapture", "--test-threads=1"])
+                    .env("SIM_WORLD_SIGIO_CHILD", "1")
+                    .output()
+                    .expect("sigio child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "sigio child failed\n{stdout}\n{stderr}"
+            );
+            return;
+        }
+        // SIG_IGN survives exec, so the child sets the default itself.
+        set_sigio_default();
+        assert_eq!(sigio_disposition(), nix::libc::SIG_DFL as usize);
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/lc07-open-sigio");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -312,25 +331,37 @@ mod tests {
             .write(true)
             .open(&second_path)
             .unwrap();
-        let before = sigio_is_ignored();
         let first = super::acquire(&first_file).expect("first lease");
-        assert!(sigio_is_ignored());
         let second = super::acquire(&second_file).expect("second lease");
-        assert!(sigio_is_ignored());
+        assert_eq!(sigio_disposition(), nix::libc::SIG_IGN as usize);
         drop(first);
-        assert!(sigio_is_ignored());
+        assert_eq!(sigio_disposition(), nix::libc::SIG_IGN as usize);
         assert!(second.held().is_ok());
         drop(second);
-        assert_eq!(sigio_is_ignored(), before);
+        assert_eq!(sigio_disposition(), nix::libc::SIG_DFL as usize);
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[allow(unsafe_code)]
-    fn sigio_is_ignored() -> bool {
+    fn set_sigio_default() {
+        let action = nix::sys::signal::SigAction::new(
+            nix::sys::signal::SigHandler::SigDfl,
+            nix::sys::signal::SaFlags::empty(),
+            nix::sys::signal::SigSet::empty(),
+        );
+        // SAFETY: the installed action is the default disposition.
+        // It has no handler body.
+        unsafe { nix::sys::signal::sigaction(nix::sys::signal::Signal::SIGIO, &action) }
+            .expect("default sigio");
+    }
+
+    #[allow(unsafe_code)]
+    fn sigio_disposition() -> usize {
         let mut old = unsafe { std::mem::zeroed() };
         // SAFETY: a null new-action queries the current disposition and
         // does not change it. `old` is a valid `sigaction` slot.
         let rc = unsafe { nix::libc::sigaction(nix::libc::SIGIO, std::ptr::null(), &mut old) };
-        rc == 0 && old.sa_sigaction == nix::libc::SIG_IGN
+        assert_eq!(rc, 0);
+        old.sa_sigaction as usize
     }
 }
