@@ -21,17 +21,14 @@ pub(super) fn commit_case(
     seen: super::MarkerKind,
 ) -> bool {
     let name = format!("{kind}-{case}");
-    // An absent or unreadable ledger is not a first write.
     if ledger_contains(dir, &name).is_none() {
         return false;
     }
-    // Retain only a matching primary head and seal.
     match writer_view(dir, lock, kind, case) {
         WriterView::Held => return true,
-        WriterView::Unreadable => return false,
         WriterView::Missing => {}
+        WriterView::Unreadable | WriterView::Replaced => return false,
     }
-    // Remove only a marker this call created when its seal does not land.
     let published_marker = if seen != super::MarkerKind::Committed {
         let expected = super::classify(dir, &name);
         if !matches!(
@@ -65,6 +62,7 @@ pub(super) fn commit_case(
     super::hooks::arm_second_marker_read();
     match writer_view(dir, lock, kind, case) {
         WriterView::Held => return true,
+        WriterView::Replaced => return false,
         WriterView::Unreadable => {
             if published_marker {
                 hide_new_marker(dir, lock, &name);
@@ -75,7 +73,6 @@ pub(super) fn commit_case(
     }
     #[cfg(test)]
     super::hooks::arm_marker_classify_fail();
-    // A replaced lock leaves the marker. A stat error still opens it.
     let hold = super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MISSING_VIEW_LOCK_STAT");
     let replaced = matches!(hold, super::LockHold::Replaced);
     if replaced
@@ -178,6 +175,7 @@ enum WriterView {
     Held,
     Missing,
     Unreadable,
+    Replaced,
 }
 
 fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
@@ -189,10 +187,13 @@ fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
     let name = format!("{kind}-{case}");
     let matched = entries.iter().any(|entry| entry == &name)
         && matches!(super::classify(dir, &name), super::MarkerKind::Committed);
-    if matched && super::same_generation(lock, &generation) && super::lock_bound(dir, lock) {
-        WriterView::Held
-    } else {
-        WriterView::Missing
+    if !matched || !super::same_generation(lock, &generation) {
+        return WriterView::Missing;
+    }
+    match super::dir::view_hold(dir, lock) {
+        super::LockHold::Same => WriterView::Held,
+        super::LockHold::Replaced => WriterView::Replaced,
+        super::LockHold::Unreadable => WriterView::Missing,
     }
 }
 

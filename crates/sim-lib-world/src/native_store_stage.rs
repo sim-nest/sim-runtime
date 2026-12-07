@@ -656,11 +656,7 @@ fn receipt_reopen_blocked(name: &str) -> bool {
 }
 
 pub(super) fn pre_seal_hold(dir: &File, lock: &File) -> super::LockHold {
-    #[cfg(test)]
-    if super::hooks::fail_pre_seal_lock_stat() {
-        return super::LockHold::Unreadable;
-    }
-    super::lock_hold(dir, lock)
+    super::dir::pre_seal_lock_hold(dir, lock)
 }
 
 pub(super) fn release_hold(dir: &File, lock: &File) -> super::LockHold {

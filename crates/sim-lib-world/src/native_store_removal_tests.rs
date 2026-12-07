@@ -16,6 +16,10 @@ fn child() -> bool {
             super::print_record(&crate::converge::run("honest").expect("honest"));
             true
         }
+        Some("deliver") => {
+            super::print_record(&crate::deliver::catalog("native").expect("deliver"));
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
@@ -502,6 +506,85 @@ fn a_prelink_absent_error_drops_the_head() {
     assert!(
         !dir.join("ledger").exists(),
         "a pre-link absence kept the first ledger"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_pre_seal_keeps_the_marker() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_pre_seal_keeps_the_marker";
+    let dir = super::scratch("replaced-pre-seal");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "the replaced lock removed the marker"
+    );
+    assert!(dir.join("head").is_file(), "the head was removed");
+    assert!(!dir.join("seal").exists(), "the seal was published");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_post_seal_keeps_the_marker() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_post_seal_keeps_the_marker";
+    let dir = super::scratch("replaced-post-seal");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_REPLACE_AFTER_SEAL", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "the replaced lock removed the marker"
+    );
+    assert!(dir.join("head").is_file(), "the head was removed");
+    assert!(dir.join("seal").is_file(), "the seal was removed");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_seal_view_keeps_the_marker() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_seal_view_keeps_the_marker";
+    let dir = super::scratch("replaced-seal-view");
+    let first = super::fact(&super::spawn(&dir, "deliver", name));
+    assert_eq!(super::value(&first, "tag"), "world/deliver-v1");
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "deliver",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("deliver-native").is_file(),
+        "the replaced lock removed the marker"
     );
     let _ = fs::remove_dir_all(dir);
 }

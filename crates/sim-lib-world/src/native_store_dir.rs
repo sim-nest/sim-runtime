@@ -431,6 +431,57 @@ fn open_error(dir: &File, name: &str, err: Errno) -> FreshCreate {
     }
 }
 
+#[cfg(test)]
+fn replace_named_once(dir: &File, env: &str, once: &std::sync::atomic::AtomicBool) {
+    if std::env::var_os(env).is_none() || once.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    super::hooks::replace_lock_now(dir);
+}
+
+fn note_replaced(hold: super::LockHold) -> super::LockHold {
+    #[cfg(test)]
+    if matches!(hold, super::LockHold::Replaced) {
+        super::hooks::arm_lock_stat_off();
+    }
+    hold
+}
+
+pub(super) fn pre_seal_lock_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::fail_pre_seal_lock_stat() {
+        return super::LockHold::Unreadable;
+    }
+    #[cfg(test)]
+    {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        replace_named_once(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL", &ONCE);
+    }
+    note_replaced(super::lock_hold(dir, lock))
+}
+
+pub(super) fn post_seal_lock_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::fail_post_seal_lock_stat() {
+        return super::LockHold::Unreadable;
+    }
+    #[cfg(test)]
+    {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        replace_named_once(dir, "SIM_WORLD_NATIVE_REPLACE_AFTER_SEAL", &ONCE);
+    }
+    note_replaced(super::lock_hold(dir, lock))
+}
+
+pub(super) fn view_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        replace_named_once(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL_VIEW", &ONCE);
+    }
+    note_replaced(super::lock_hold(dir, lock))
+}
+
 pub(super) fn hold_temp(
     dir: &File,
     lock: &File,

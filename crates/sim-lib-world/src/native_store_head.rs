@@ -411,7 +411,7 @@ fn publish_seal(
         super::LockHold::Same => {}
         super::LockHold::Replaced => {
             let _ = super::unlink_if_same(dir, &temp, &file);
-            return HeadPut::Unconfirmed;
+            return HeadPut::Rejected;
         }
         super::LockHold::Unreadable => {
             #[cfg(test)]
@@ -480,13 +480,9 @@ fn publish_seal(
 }
 
 fn post_seal_hold(dir: &File, lock: &File, head: &File, seal: &File) -> Option<HeadPut> {
-    #[cfg(test)]
-    if super::hooks::fail_post_seal_lock_stat() {
-        return Some(released(dir, lock, head, seal));
-    }
-    match super::lock_hold(dir, lock) {
+    match super::dir::post_seal_lock_hold(dir, lock) {
         super::LockHold::Same => None,
-        super::LockHold::Replaced => Some(HeadPut::Unconfirmed),
+        super::LockHold::Replaced => Some(HeadPut::Rejected),
         super::LockHold::Unreadable => Some(released(dir, lock, head, seal)),
     }
 }
