@@ -3,23 +3,42 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Primary seal classification and a backup the primary head still names.
+//! Primary seal classification and a backup of the committed delivery.
+//!
+//! A backup is readable while the primary head still names it. A head
+//! published before its seal leaves that prior seal in place, and the
+//! backup stays readable. An unreadable primary seal is not a backup.
 
 use std::fs::File;
 
 use super::Seal;
 
 pub(super) fn witnessed(dir: &File, lock: &File) -> Option<Vec<u8>> {
+    if matches!(
+        super::receipt_hex(dir, super::PRIMARY.2),
+        Err(Seal::Unreadable)
+    ) {
+        return None;
+    }
     let Seal::Match(bytes) = super::seal_of(dir, lock, super::BAK) else {
         return None;
     };
-    match (
+    let (Ok(primary_head), Ok(backup_head)) = (
         super::receipt_hex(dir, super::PRIMARY.1),
         super::receipt_hex(dir, super::BAK.1),
-    ) {
-        (Ok(primary), Ok(backup)) if primary == backup => Some(bytes),
-        _ => None,
+    ) else {
+        return None;
+    };
+    if primary_head == backup_head {
+        return Some(bytes);
     }
+    let (Ok(primary_seal), Ok(backup_seal)) = (
+        super::receipt_hex(dir, super::PRIMARY.2),
+        super::receipt_hex(dir, super::BAK.2),
+    ) else {
+        return None;
+    };
+    (primary_seal == backup_seal).then_some(bytes)
 }
 
 pub(in super::super) fn seal_known(

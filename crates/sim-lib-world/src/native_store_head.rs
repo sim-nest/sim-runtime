@@ -373,6 +373,10 @@ pub(super) fn publish_head(
         }
         return HeadPut::Unsynced;
     }
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_SEAL").is_some() {
+        std::process::exit(91);
+    }
     let installed = parse(ledger).map(|parsed| parsed.generation);
     publish_seal(dir, lock, &file, &text, kind, case, installed.as_deref())
 }

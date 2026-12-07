@@ -41,6 +41,9 @@ fn a_fresh_reader_uses_the_synced_head() {
     reused_open_is_not_removed(name);
     leftover_hold_is_not_zero_work(name);
     backup_head_is_not_zero_work(name);
+    head_before_seal_keeps_the_delivery(name);
+    seal_space_keeps_the_delivery(name);
+    unreadable_seal_is_not_zero_work(name);
     leftover_hold_blocks_the_next_writer(name);
     cleanup_ledger_miss_keeps_the_readable_commit(name);
     missed_first_read_does_not_finish(name);
@@ -309,6 +312,69 @@ fn backup_head_is_not_zero_work(name: &str) {
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn head_before_seal_keeps_the_delivery(name: &str) {
+    let dir = super::scratch("decision-before-seal");
+    deliver(&dir, name);
+    let stopped = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "preserve")
+        .env("SIM_WORLD_NATIVE_DIR", &dir)
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_SEAL", "1")
+        .output()
+        .expect("interrupted preserve");
+    assert_eq!(stopped.status.code(), Some(91));
+    let head = fs::read(dir.join("head")).expect("head");
+    let backup = fs::read(dir.join("head.bak")).expect("backup head");
+    assert_ne!(head, backup, "preserve stopped before publishing the head");
+    let seal = fs::read(dir.join("seal")).expect("seal");
+    let seal_bak = fs::read(dir.join("seal.bak")).expect("backup seal");
+    assert_eq!(seal, seal_bak, "the new seal was published");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn seal_space_keeps_the_delivery(name: &str) {
+    let dir = super::scratch("decision-seal-space");
+    deliver(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_OPEN_LINKED_ABSENT", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let head = fs::read(dir.join("head")).expect("head");
+    let backup = fs::read(dir.join("head.bak")).expect("backup head");
+    assert_ne!(head, backup, "seal space did not publish the head");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn unreadable_seal_is_not_zero_work(name: &str) {
+    let dir = super::scratch("decision-unreadable-seal");
+    deliver(&dir, name);
+    let stopped = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "preserve")
+        .env("SIM_WORLD_NATIVE_DIR", &dir)
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD", "1")
+        .output()
+        .expect("interrupted preserve");
+    assert_eq!(stopped.status.code(), Some(91));
+    fs::remove_file(dir.join("ledger")).expect("ledger");
+    let seal = dir.join("seal");
+    fs::set_permissions(&seal, fs::Permissions::from_mode(0o000)).expect("mode");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::set_permissions(&seal, fs::Permissions::from_mode(0o600));
     let _ = fs::remove_dir_all(dir);
 }
 
