@@ -7,7 +7,9 @@
 //!
 //! The marker is not the law. A later call may replace a missing marker
 //! only after it has recorded an open repair. A first install has no
-//! sealed head, and that call may publish directly.
+//! head, and that call may publish directly. A head that is already
+//! present is an existing delivery. A missing seal on that delivery is
+//! an incomplete repair and records open before another publication.
 
 use std::fs::File;
 
@@ -28,6 +30,10 @@ pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::R
 
 pub(super) fn sealed(dir: &File, lock: &File, kind: &str, case: &str) -> super::Ready {
     sealed_name(dir, lock, &format!("{kind}-{case}"))
+}
+
+pub(super) fn head_absent(dir: &File) -> bool {
+    matches!(named(dir, "head"), Named::Absent)
 }
 
 fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {

@@ -31,6 +31,32 @@ fn a_fresh_reader_uses_the_synced_head() {
     readable_commit_survives_cooperating_retry(name);
     receipt_reopen_does_not_fail_delivery(name);
     lost_ack_reads_the_original_decision(name);
+    missing_seal_is_not_a_first_install(name);
+}
+
+fn missing_seal_is_not_a_first_install(name: &str) {
+    let dir = super::scratch("decision-missing-seal");
+    deliver(&dir, name);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let aside = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&aside, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&aside, "noop"), "true");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a missing seal published without an open repair"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn failed_precommit_across_restart(name: &str) {
