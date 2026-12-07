@@ -166,8 +166,9 @@ fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
             super::LockHold::Same | super::LockHold::Unreadable => WriterView::Unreadable,
         };
     }
-    let matched = entries.iter().any(|entry| entry == &name)
-        && matches!(marker, super::MarkerKind::Committed);
+    let matched = matches!(marker, super::MarkerKind::Committed)
+        && (entries.iter().any(|entry| entry == &name)
+            || super::repair::staged_held(dir, lock, kind, case));
     if !matched {
         return WriterView::Missing;
     }

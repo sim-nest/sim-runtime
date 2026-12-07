@@ -26,6 +26,15 @@ mod decision;
 #[path = "native_store_repair_stage.rs"]
 mod staged;
 pub(super) use staged::staged_law;
+
+pub(super) fn staged_held(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
+    staged_law(dir, kind, case)
+        && matches!(
+            super::stage::seal_of(dir, lock, super::stage::PRIMARY),
+            super::stage::Seal::Match(_)
+        )
+}
+
 #[path = "native_store_repair_hold.rs"]
 mod hold;
 #[path = "native_store_repair_law.rs"]

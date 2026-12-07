@@ -9,8 +9,6 @@
 //! Repair tracking refuses that call instead of treating it as a first
 //! install.
 
-use sim_lib_journal::JournalObject;
-
 pub(crate) enum JournalState {
     Owned,
     Absent,
@@ -49,8 +47,9 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
     let entries = snapshot.entries();
     // An empty snapshot is a directory that exists and has no head. The
     // parent of a change-scoped journal has this shape. It is not a missing
-    // directory: a later repair records open before it publishes. A rival
-    // head has entries that do not match and refuses below.
+    // directory: a later repair records open before it publishes. A
+    // generation this operation staged is the same head. A rival payload
+    // is not, and it refuses below.
     if entries.is_empty() {
         return JournalState::Empty;
     }
@@ -61,8 +60,7 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
     if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
         return JournalState::Unreadable;
     }
-    let expected = JournalObject::from_bytes(super::identity(kind, case, None));
-    if snapshot.datum(&entry.payloads[0]) == Some(expected.datum()) {
+    if super::bind::names(&journal, kind, case, None) {
         JournalState::Owned
     } else {
         JournalState::Unreadable

@@ -26,6 +26,9 @@ pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::R
         | super::super::MarkerKind::Pending
         | super::super::MarkerKind::Foreign => return super::Ready::Repair,
     }
+    if super::staged_held(dir, lock, kind, case) {
+        return super::Ready::Intact;
+    }
     sealed_name(dir, lock, &name)
 }
 

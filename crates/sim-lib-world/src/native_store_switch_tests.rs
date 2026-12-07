@@ -193,9 +193,17 @@ fn fresh_delivery_selects_its_staged_generation() {
     let native = super::fact(&super::spawn(&alone, "native", name));
     assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&native, "noop"), "false");
+    let committed = snapshot(&alone);
+    let staged = staged_names(&alone);
+    let repeated = super::fact(&super::spawn(&alone, "native", name));
+    assert_eq!(super::value(&repeated, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&repeated, "noop"), "false");
+    assert_eq!(snapshot(&alone), committed);
+    assert_eq!(staged_names(&alone), staged);
     let fixed = super::fact(&super::spawn(&alone, "fixed", name));
     assert_eq!(super::value(&fixed, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&fixed, "noop"), "true");
+    assert_eq!(snapshot(&alone), committed);
     let _ = fs::remove_dir_all(alone);
 
     let shared = super::scratch("order-preserve");
@@ -207,14 +215,34 @@ fn fresh_delivery_selects_its_staged_generation() {
     assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&native, "noop"), "false");
     assert_eq!(snapshot(&shared), committed);
+    let staged = staged_names(&shared);
+    assert_eq!(staged.len(), 1);
+    let repeated = super::fact(&super::spawn(&shared, "native", name));
+    assert_eq!(super::value(&repeated, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&repeated, "noop"), "false");
+    assert_eq!(snapshot(&shared), committed);
+    assert_eq!(staged_names(&shared), staged);
+    assert!(read_repair(&shared).starts_with(b"done "));
     let fixed = super::fact(&super::spawn(&shared, "fixed", name));
     assert_eq!(super::value(&fixed, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&fixed, "noop"), "true");
     assert_eq!(snapshot(&shared), committed);
+    assert_eq!(staged_names(&shared), staged);
     let again = super::fact(&super::spawn(&shared, "preserve", name));
     assert_eq!(super::value(&again, "invokes"), "0");
     assert_eq!(snapshot(&shared), committed);
     let _ = fs::remove_dir_all(shared);
+}
+
+fn staged_names(dir: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(dir)
+        .expect("store")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".n."))
+        .collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 fn snapshot(dir: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
