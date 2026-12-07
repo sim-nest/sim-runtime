@@ -313,7 +313,7 @@ mod tests {
         }
         // SIG_IGN survives exec, so the child sets the default itself.
         set_sigio_default();
-        assert_eq!(sigio_disposition(), nix::libc::SIG_DFL as usize);
+        assert_eq!(sigio_disposition(), nix::libc::SIG_DFL);
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/lc07-open-sigio");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -333,12 +333,12 @@ mod tests {
             .unwrap();
         let first = super::acquire(&first_file).expect("first lease");
         let second = super::acquire(&second_file).expect("second lease");
-        assert_eq!(sigio_disposition(), nix::libc::SIG_IGN as usize);
+        assert_eq!(sigio_disposition(), nix::libc::SIG_IGN);
         drop(first);
-        assert_eq!(sigio_disposition(), nix::libc::SIG_IGN as usize);
+        assert_eq!(sigio_disposition(), nix::libc::SIG_IGN);
         assert!(second.held().is_ok());
         drop(second);
-        assert_eq!(sigio_disposition(), nix::libc::SIG_DFL as usize);
+        assert_eq!(sigio_disposition(), nix::libc::SIG_DFL);
         let _ = fs::remove_dir_all(&dir);
     }
 
