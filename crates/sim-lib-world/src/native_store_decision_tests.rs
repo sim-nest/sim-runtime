@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn a_fresh_reader_uses_the_synced_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::decision::a_fresh_reader_uses_the_synced_head";
+    failed_precommit_across_restart(name);
+    readable_commit_survives_cooperating_retry(name);
+    receipt_reopen_does_not_fail_delivery(name);
+    lost_ack_reads_the_original_decision(name);
+}
+
+fn failed_precommit_across_restart(name: &str) {
+    let dir = super::scratch("decision-precommit");
+    deliver(&dir, name);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let lock = dir.join(".lock");
+    fs::write(&lock, b"damaged\n").expect("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a generation change published without an open repair"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn readable_commit_survives_cooperating_retry(name: &str) {
+    let dir = super::scratch("decision-cooperate");
+    deliver(&dir, name);
+    let stopped = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "preserve")
+        .env("SIM_WORLD_NATIVE_DIR", &dir)
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD", "1")
+        .output()
+        .expect("interrupted preserve");
+    assert_eq!(stopped.status.code(), Some(91));
+    assert!(
+        dir.join("ledger.bak").is_file(),
+        "the backup ledger is missing"
+    );
+    assert!(dir.join("head.bak").is_file(), "the backup head is missing");
+    let readable = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&readable, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&readable, "noop"), "true");
+    for _ in 0..2 {
+        let retried = super::fact(&super::spawn(&dir, "native", name));
+        assert_eq!(super::value(&retried, "reason"), "native-unretained");
+        assert!(
+            !dir.join("repair-deliver-native").exists(),
+            "an unchanged retry left an open record over the backup"
+        );
+        let still = super::fact(&super::spawn(&dir, "fixed", name));
+        assert_eq!(super::value(&still, "tag"), "world/deliver-v1");
+        assert_eq!(super::value(&still, "noop"), "true");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn receipt_reopen_does_not_fail_delivery(name: &str) {
+    let dir = super::scratch("decision-reopen");
+    let delivered = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_RECEIPT_REOPEN", "1")],
+    ));
+    assert_eq!(super::value(&delivered, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&delivered, "noop"), "false");
+    assert!(dir.join("head").is_file(), "delivery removed the head");
+    assert!(dir.join("seal").is_file(), "delivery removed the seal");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn lost_ack_reads_the_original_decision(name: &str) {
+    let dir = super::scratch("decision-ack");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    let prior = read_repair(&dir);
+    assert!(prior.starts_with(b"done "), "repair did not finish");
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_READ", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let id = &prior[b"done ".len()..];
+    let mut expected = b"open ".to_vec();
+    expected.extend_from_slice(id);
+    assert_eq!(
+        read_repair(&dir),
+        expected,
+        "a lost acknowledgement ignored the original done id"
+    );
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "a failed relink left a hold"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn deliver(dir: &Path, name: &str) {
+    let first = super::fact(&super::spawn(dir, "native", name));
+    assert_eq!(super::value(&first, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&first, "noop"), "false");
+}
+
+fn read_repair(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("repair-deliver-native")).unwrap_or_default()
+}

@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The one decision that authorizes zero work.
+//!
+//! That decision is the synced head matching the synced ledger and the
+//! current lock. Finish compares the head and seal inodes noted at that
+//! commit. It does not read their bytes again. A failed attempt removes
+//! an open record only when those receipt names are unchanged and the
+//! earlier law is still readable.
+
+use std::cell::RefCell;
+use std::fs::File;
+
+use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
+use rustix::io::Errno;
+
+const NAMES: [&str; 6] = [
+    "ledger",
+    "head",
+    "seal",
+    "ledger.bak",
+    "head.bak",
+    "seal.bak",
+];
+
+#[derive(Clone, Copy)]
+struct Id {
+    dev: u64,
+    ino: u64,
+    size: i64,
+}
+
+pub(super) struct Snap {
+    files: [Option<Id>; 6],
+    marker: Option<Id>,
+}
+
+#[derive(Clone)]
+struct Note {
+    head: Id,
+    seal: Id,
+    lock_dev: u64,
+    lock_ino: u64,
+    generation: String,
+}
+
+thread_local! {
+    static NOTED: RefCell<Option<Note>> = const { RefCell::new(None) };
+}
+
+pub(super) fn clear() {
+    NOTED.with(|cell| *cell.borrow_mut() = None);
+}
+
+pub(super) fn snap(dir: &File, marker: &str) -> Option<Snap> {
+    let mut files = [None, None, None, None, None, None];
+    for (slot, name) in files.iter_mut().zip(NAMES) {
+        *slot = one(dir, name)?;
+    }
+    Some(Snap {
+        files,
+        marker: one(dir, marker)?,
+    })
+}
+
+pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64, before: &Snap) {
+    let line = format!("{kind}-{case}");
+    let Some(after) = snap(dir, &line) else {
+        return;
+    };
+    if !same_snap(before, &after) {
+        return;
+    }
+    if super::super::stage::primary_sealed(dir, lock) {
+        return;
+    }
+    let Some(prior) = super::super::stage::prior(dir, lock) else {
+        return;
+    };
+    if !prior.laws.iter().any(|law| law == &line) {
+        return;
+    }
+    let name = super::record_name(kind, case);
+    let expected = format!("open {id}\n");
+    let Ok(fd) = openat(
+        dir,
+        name.as_str(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let file = File::from(fd);
+    let Some(bytes) = super::read_limited(&file, 32) else {
+        return;
+    };
+    if bytes != expected.as_bytes() {
+        return;
+    }
+    if super::super::unlink_if_same(dir, &name, &file) {
+        let _ = super::super::sync_directory(dir);
+    }
+}
+
+pub(super) fn remember(dir: &File, lock: &File) -> bool {
+    let Some(head) = receipt(dir, "head") else {
+        return false;
+    };
+    let Some(seal) = receipt(dir, "seal") else {
+        return false;
+    };
+    let Ok(locked) = fstat(lock) else {
+        return false;
+    };
+    let Some(generation) = super::super::head::generation(lock) else {
+        return false;
+    };
+    NOTED.with(|cell| {
+        *cell.borrow_mut() = Some(Note {
+            head,
+            seal,
+            lock_dev: locked.st_dev,
+            lock_ino: locked.st_ino,
+            generation,
+        });
+    });
+    true
+}
+
+pub(super) fn same(dir: &File, lock: &File) -> bool {
+    #[cfg(test)]
+    super::super::stage::arm_receipt_reopen_fail();
+    let Some(note) = NOTED.with(|cell| cell.borrow().clone()) else {
+        return false;
+    };
+    let Some(head) = receipt(dir, "head") else {
+        return false;
+    };
+    let Some(seal) = receipt(dir, "seal") else {
+        return false;
+    };
+    if head.dev != note.head.dev
+        || head.ino != note.head.ino
+        || seal.dev != note.seal.dev
+        || seal.ino != note.seal.ino
+    {
+        return false;
+    }
+    let Ok(locked) = fstat(lock) else {
+        return false;
+    };
+    locked.st_dev == note.lock_dev
+        && locked.st_ino == note.lock_ino
+        && super::super::head::generation(lock).as_deref() == Some(note.generation.as_str())
+}
+
+fn one(dir: &File, name: &str) -> Option<Option<Id>> {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Some(None),
+        Err(_) => None,
+        Ok(stat) => Some(Some(Id {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            size: stat.st_size,
+        })),
+    }
+}
+
+fn receipt(dir: &File, name: &str) -> Option<Id> {
+    let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if !super::super::private_file(&stat) || stat.st_size != 72 {
+        return None;
+    }
+    Some(Id {
+        dev: stat.st_dev,
+        ino: stat.st_ino,
+        size: stat.st_size,
+    })
+}
+
+fn same_id(before: &Option<Id>, after: &Option<Id>) -> bool {
+    match (before, after) {
+        (None, None) => true,
+        (Some(before), Some(after)) => {
+            before.dev == after.dev && before.ino == after.ino && before.size == after.size
+        }
+        _ => false,
+    }
+}
+
+fn same_snap(left: &Snap, right: &Snap) -> bool {
+    same_id(&left.marker, &right.marker)
+        && left
+            .files
+            .iter()
+            .zip(right.files.iter())
+            .all(|(before, after)| same_id(before, after))
+}

@@ -61,7 +61,7 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
                 super::super::head::LockMatch::Yes => super::Ready::Intact,
                 super::super::head::LockMatch::Unreadable => super::Ready::Unreadable,
                 super::super::head::LockMatch::No | super::super::head::LockMatch::Different => {
-                    super::Ready::Repair
+                    super::Ready::Generation
                 }
             }
         }

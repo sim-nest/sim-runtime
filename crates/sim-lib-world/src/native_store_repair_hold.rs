@@ -82,10 +82,13 @@ fn link_hold(dir: &File, name: &str) -> bool {
 }
 
 fn release(dir: &File, name: &str) -> bool {
-    // Keep the done descriptor before the hold name disappears. A later
-    // pathname open can fail after the unlink, and that failure must not
-    // leave done visible with the hold gone.
+    // Read the original done id before the hold name disappears. A later
+    // read of that descriptor is not the decision, and a lost
+    // acknowledgement must not leave done visible with the hold gone.
     let Some(mut kept) = open_kept(dir, name) else {
+        return false;
+    };
+    let Some(next) = captured_open(&mut kept) else {
         return false;
     };
     let hold = hold_name(name);
@@ -99,10 +102,35 @@ fn release(dir: &File, name: &str) -> bool {
     if relink_hold(dir, name, &hold) {
         return false;
     }
-    if !rewrite_kept(&mut kept) {
+    if !write_open(&mut kept, &next) {
         let _ = path_reopen(dir, name);
     }
     false
+}
+
+fn captured_open(file: &mut File) -> Option<String> {
+    let Ok(stat) = fstat(&*file) else {
+        return None;
+    };
+    if stat.st_size <= 0 || stat.st_size > 32 {
+        return None;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    if file.read(&mut bytes).ok() != Some(bytes.len()) {
+        return None;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return None;
+    };
+    let rest = text.strip_prefix("done ")?;
+    Some(format!("open {rest}"))
+}
+
+fn write_open(file: &mut File, next: &str) -> bool {
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.write_all(next.as_bytes()).is_ok()
+        && file.set_len(next.len() as u64).is_ok()
+        && super::super::sync_file(file)
 }
 
 fn release_confirmed(dir: &File, hold: &str) -> bool {
@@ -139,6 +167,10 @@ fn open_kept(dir: &File, name: &str) -> Option<File> {
 }
 
 fn rewrite_kept(file: &mut File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_READ").is_some() {
+        return false;
+    }
     let Ok(stat) = fstat(&*file) else {
         return false;
     };

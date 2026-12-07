@@ -5,13 +5,13 @@
 
 //! One durable commit for one repair of an already published law.
 //!
-//! The law journal keeps the original operation. A later repair writes
-//! `repair-<kind>-<case>` before it changes receipts. Fresh zero work
-//! accepts the original receipts only while that file is absent. It
-//! accepts a repair only after `done <id>` is positively committed.
-//! A hold of that attempt keeps a visible `done` from counting.
-//! `open <id>` is not zero work, even when the earlier bytes remain.
-//! A failed attempt leaves the open record and the earlier law.
+//! Zero work is the synced head that matches the synced ledger and the
+//! current lock. A missing repair file is not that decision. A later
+//! repair writes `repair-<kind>-<case>` before it changes receipts.
+//! `done <id>` counts only while its hold is absent. `open <id>` is not
+//! zero work. A failed attempt that changed receipts keeps its open
+//! record. A failed attempt that left the earlier law readable removes
+//! only the open record it just wrote.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -19,6 +19,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
 
+#[path = "native_store_repair_decision.rs"]
+mod decision;
 #[path = "native_store_repair_hold.rs"]
 mod hold;
 #[path = "native_store_repair_law.rs"]
@@ -41,6 +43,7 @@ enum Begin {
 enum Ready {
     Intact,
     Repair,
+    Generation,
     Unreadable,
 }
 
@@ -64,6 +67,7 @@ fn take_prepared() -> Prepared {
 }
 
 pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
+    decision::clear();
     set_prepared(Prepared::Idle);
     let Some(dir) = super::open_state(root, true) else {
         return false;
@@ -95,17 +99,26 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     } else {
         seen
     };
+    let before = decision::snap(&dir, &name);
     let committed = match seen {
         super::MarkerKind::Foreign | super::MarkerKind::Unreadable => false,
         seen => super::commit::commit_case(&dir, &lock, kind, case, seen),
     };
     if !committed {
+        if let Some(id) = repair.filter(|_| !prior_open)
+            && let Some(before) = before.as_ref()
+        {
+            decision::undo_open(&dir, &lock, kind, case, id, before);
+        }
         return false;
     }
     let closed = match (repair, close) {
         (Some(id), true) => close_repair(&dir, kind, case, id),
         _ => true,
     };
+    if closed && !close && !decision::remember(&dir, &lock) {
+        return false;
+    }
     if closed && !close {
         set_prepared(match repair {
             Some(id) => Prepared::Open(id),
@@ -178,6 +191,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
             Record::Absent => match law::sealed(dir, lock, kind, case) {
                 Ready::Unreadable => Begin::Refuse,
                 Ready::Repair => Begin::Ready,
+                Ready::Generation => open_record(dir, kind, case, 0),
                 Ready::Intact => match probe_marker(dir, &format!("{kind}-{case}")) {
                     Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
                     Probe::Other => open_record(dir, kind, case, 0),
@@ -346,7 +360,7 @@ fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> 
     match law::ready(dir, lock, kind, case) {
         Ready::Intact => return Begin::Ready,
         Ready::Unreadable => return Begin::Refuse,
-        Ready::Repair => {}
+        Ready::Repair | Ready::Generation => {}
     }
     open_record(dir, kind, case, previous)
 }
@@ -363,10 +377,7 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
 }
 
 fn primaries_sealed(dir: &File, lock: &File) -> bool {
-    matches!(
-        super::stage::primary_observed(dir, lock),
-        super::stage::Observed::Sealed(_, _)
-    )
+    decision::same(dir, lock)
 }
 
 fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
