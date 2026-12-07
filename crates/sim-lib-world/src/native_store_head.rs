@@ -495,7 +495,7 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     #[cfg(test)]
     super::hooks::drop_seal_before_release(dir);
     let seal_kept = !super::name_absent(dir, SEAL);
-    if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
+    if seal_kept && !super::stage::seal_withdrawn(dir, head, seal) {
         return HeadPut::Unconfirmed;
     }
     #[cfg(test)]
@@ -623,7 +623,7 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     #[cfg(test)]
     super::hooks::drop_seal_before_clear(dir);
     let seal_kept = !super::name_absent(dir, SEAL);
-    if seal_kept && !super::stage::seal_withdrawn(dir, seal) {
+    if seal_kept && !super::stage::seal_withdrawn(dir, head, seal) {
         return Clear::Stopped;
     }
     #[cfg(test)]

@@ -669,7 +669,7 @@ pub(super) fn lower_hex(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(byte)
 }
 
-pub(super) fn seal_withdrawn(dir: &File, seal: &File) -> bool {
+pub(super) fn seal_withdrawn(dir: &File, head: &File, seal: &File) -> bool {
     #[cfg(test)]
     let blocked = super::hooks::fail_seal_unlink();
     #[cfg(not(test))]
@@ -677,11 +677,11 @@ pub(super) fn seal_withdrawn(dir: &File, seal: &File) -> bool {
     if !blocked && super::unlink_if_same(dir, "seal", seal) && super::name_absent(dir, "seal") {
         return true;
     }
-    if let (Ok(opened), Ok(named)) = (fstat(seal), statat(dir, "seal", AtFlags::SYMLINK_NOFOLLOW))
-        && opened.st_dev == named.st_dev
-        && opened.st_ino == named.st_ino
-    {
-        let _ = seal.set_len(0).map(|_| super::sync_file(seal));
+    if matches!(
+        super::spoil::spoil_same(dir, "seal", seal),
+        super::spoil::Spoil::Kept
+    ) {
+        let _ = super::spoil::spoil_same(dir, "head", head);
     }
     false
 }

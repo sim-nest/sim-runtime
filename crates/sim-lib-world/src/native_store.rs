@@ -218,7 +218,7 @@ fn classify(dir: &File, name: &str) -> MarkerKind {
         || opened.st_ino != stat.st_ino
         || !private_file(&opened)
         || opened.st_size != MARKER.len() as i64
-        || !sync_marker_read(&file)
+        || !spoil::sync_marker_read(&file)
     {
         return MarkerKind::Foreign;
     }
@@ -499,17 +499,6 @@ fn sync_marker(file: &File) -> bool {
     sync_file(file)
 }
 
-fn sync_marker_read(file: &File) -> bool {
-    if !sync_file(file) {
-        return false;
-    }
-    #[cfg(test)]
-    if hooks::consume_marker_read_fail() {
-        return false;
-    }
-    true
-}
-
 fn sync_directory(file: &File) -> bool {
     #[cfg(test)]
     if hooks::consume_replace_during_sync() {
@@ -689,6 +678,9 @@ mod commit;
 
 #[path = "native_store_head.rs"]
 mod head;
+
+#[path = "native_store_spoil.rs"]
+mod spoil;
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

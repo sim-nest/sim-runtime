@@ -563,6 +563,113 @@ fn a_directory_stat_error_keeps_the_published_name() {
     let _ = fs::remove_dir_all(parent);
 }
 
+#[test]
+fn a_failed_withdrawal_is_not_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::caller::a_failed_withdrawal_is_not_zero_work";
+    refused_seal(
+        name,
+        "gen-release",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLISHED_GENERATION", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK", "1"),
+        ],
+        true,
+    );
+    refused_seal(
+        name,
+        "lock-release",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK", "1"),
+        ],
+        true,
+    );
+    refused_seal(
+        name,
+        "truncate-release",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_RECEIPT_TRUNCATE", "1"),
+        ],
+        false,
+    );
+    refused_marker(name);
+}
+
+fn refused_seal(name: &str, label: &str, env: &[(&str, &str)], emptied: bool) {
+    let dir = super::scratch(label);
+    let first = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&first, "noop"), "false", "{label}");
+    fs::remove_file(dir.join("seal")).expect(label);
+    let missed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(
+        super::value(&missed, "reason"),
+        "native-uncommitted",
+        "{label}"
+    );
+    let failed = super::fact(&super::spawn_env(&dir, "native", name, env));
+    assert_eq!(
+        super::value(&failed, "reason"),
+        "native-unretained",
+        "{label}"
+    );
+    let seal = fs::read(dir.join("seal")).expect(label);
+    if emptied {
+        assert!(seal.is_empty(), "{label}");
+    } else {
+        assert!(seal.starts_with(b"void\n"), "{label}");
+    }
+    assert!(dir.join("caller/deliver/native").is_dir(), "{label}");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(
+        super::value(&later, "reason"),
+        "native-uncommitted",
+        "{label}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn refused_marker(name: &str) {
+    let dir = super::scratch("marker-release");
+    let first = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&first, "noop"), "false");
+    let seal = fs::read(dir.join("seal")).expect("seal");
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let missed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&missed, "reason"), "native-uncommitted");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_ne!(
+        fs::read(dir.join("deliver-native")).expect("marker"),
+        b"committed\n"
+    );
+    assert_eq!(fs::read(dir.join("seal")).expect("seal"), seal);
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn copy_private(dir: &std::path::Path, from: &str, to: &str) {
     let destination = dir.join(to);
     fs::copy(dir.join(from), &destination).expect("copy");

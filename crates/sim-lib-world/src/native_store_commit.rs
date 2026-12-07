@@ -248,8 +248,7 @@ fn publish_marker(dir: &File, lock: &File, name: &str, expected: super::MarkerKi
     match super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_MARKER_SYNC_LOCK_STAT") {
         super::LockHold::Replaced => {}
         super::LockHold::Same | super::LockHold::Unreadable => {
-            let _ = super::unlink_if_same(dir, name, &file);
-            let _ = super::sync_directory(dir);
+            super::spoil::drop_marker(dir, name, &file);
         }
     }
     false
