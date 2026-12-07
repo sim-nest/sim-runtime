@@ -190,7 +190,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
             },
             Record::Absent => match law::sealed(dir, lock, kind, case) {
                 Ready::Unreadable => Begin::Refuse,
-                Ready::Repair if law::head_absent(dir) => Begin::Ready,
+                Ready::Repair if law::store_is_new(dir, kind, case) => Begin::Ready,
                 Ready::Repair | Ready::Generation => open_record(dir, kind, case, 0),
                 Ready::Intact => match probe_marker(dir, &format!("{kind}-{case}")) {
                     Probe::Spoiled | Probe::Unreadable => Begin::Refuse,

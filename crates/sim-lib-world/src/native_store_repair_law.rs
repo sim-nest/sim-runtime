@@ -7,13 +7,14 @@
 //!
 //! The marker is not the law. A later call may replace a missing marker
 //! only after it has recorded an open repair. A first install has no
-//! head, and that call may publish directly. A head that is already
-//! present is an existing delivery. A missing seal on that delivery is
-//! an incomplete repair and records open before another publication.
+//! head, seal, ledger, marker, or backup, and that call may publish
+//! directly. Any one of those witnesses is an existing delivery. Losing
+//! one of them is an incomplete repair and records open before another
+//! publication.
 
 use std::fs::File;
 
-use rustix::fs::{Mode, OFlags, fstat, openat};
+use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
 use rustix::io::Errno;
 
 pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::Ready {
@@ -32,8 +33,21 @@ pub(super) fn sealed(dir: &File, lock: &File, kind: &str, case: &str) -> super::
     sealed_name(dir, lock, &format!("{kind}-{case}"))
 }
 
-pub(super) fn head_absent(dir: &File) -> bool {
-    matches!(named(dir, "head"), Named::Absent)
+pub(super) fn store_is_new(dir: &File, kind: &str, case: &str) -> bool {
+    witness_absent(dir, "head")
+        && witness_absent(dir, "seal")
+        && witness_absent(dir, "ledger")
+        && witness_absent(dir, &format!("{kind}-{case}"))
+        && witness_absent(dir, "head.bak")
+        && witness_absent(dir, "seal.bak")
+        && witness_absent(dir, "ledger.bak")
+}
+
+fn witness_absent(dir: &File, name: &str) -> bool {
+    matches!(
+        statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
 }
 
 fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
