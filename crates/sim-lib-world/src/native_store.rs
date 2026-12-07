@@ -269,8 +269,9 @@ fn sync_parent(path: &Path) -> Option<()> {
 }
 
 pub(super) fn create_state(path: &Path) -> Option<File> {
+    let path = plain_path(path)?;
     let name = path.file_name()?;
-    let parent_fd = ensure_dir(parent_path(path))?;
+    let parent_fd = ensure_dir(parent_path(&path))?;
     dir::mkdir_private(&parent_fd, name)
 }
 
@@ -536,7 +537,7 @@ fn temp_name() -> String {
     )
 }
 
-fn plain_path(path: &Path) -> Option<PathBuf> {
+pub(super) fn plain_path(path: &Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty() {
         return None;
     }

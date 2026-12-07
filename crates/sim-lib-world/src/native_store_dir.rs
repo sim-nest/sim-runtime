@@ -21,15 +21,26 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 pub(crate) fn ensure_private_root(path: &std::path::Path) -> bool {
-    if super::open_state(path, false).is_some() {
+    let Some(path) = super::plain_path(path) else {
+        return false;
+    };
+    if super::open_state(&path, false).is_some() {
         return true;
     }
-    match std::fs::symlink_metadata(path) {
+    match std::fs::symlink_metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            super::create_state(path).is_some()
+            super::create_state(&path).is_some()
         }
         _ => false,
     }
+}
+pub(super) fn cleared_head(dir: &File, head: &File) -> bool {
+    let _ = super::unlink_if_same(dir, "head", head);
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_UNREADABLE_HEAD").is_some() {
+        return false;
+    }
+    super::name_absent(dir, "head")
 }
 
 pub(super) fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {

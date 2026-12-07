@@ -639,7 +639,7 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     if super::hooks::fail_head_unlink() {
         return Clear::Unsynced;
     }
-    if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
+    if !super::dir::cleared_head(dir, head) {
         return Clear::Unsynced;
     }
     #[cfg(test)]

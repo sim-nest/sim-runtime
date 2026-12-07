@@ -210,6 +210,10 @@ pub(super) fn held_decision(
     arm_standing_view_fail();
     #[cfg(test)]
     super::hooks::extend_held_head(head);
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_HEAD_BEFORE_STANDING").is_some() {
+        let _ = rustix::fs::unlinkat(dir, "head", AtFlags::empty());
+    }
     match held_view(dir, lock, head, seal, installed) {
         HeldView::Unreadable => HeldDecision::Rejected,
         HeldView::GenerationChanged => HeldDecision::Changed,

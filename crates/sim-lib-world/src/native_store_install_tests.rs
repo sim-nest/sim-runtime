@@ -410,3 +410,122 @@ fn a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail() {
     assert!(dir.join("converge-honest").is_file(), "marker removed");
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_parent_relative_root_is_not_a_scoped_commit() {
+    const CHANGE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("write") => {
+            super::print_record(
+                &crate::deliver::command(&["native".to_owned(), CHANGE.to_owned()]).expect("write"),
+            );
+            return;
+        }
+        Some("read") => {
+            super::print_record(
+                &crate::deliver::command(&["native-fixed".to_owned(), CHANGE.to_owned()])
+                    .expect("read"),
+            );
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::install::a_parent_relative_root_is_not_a_scoped_commit";
+    let parent = super::scratch("parent-rel");
+    let work = parent.join("work");
+    fs::create_dir(&work).expect("work");
+    let wrote = super::fact(&super::spawn_rel(&work, "../state", "write", name));
+    assert_eq!(super::value(&wrote, "tag"), "world/deliver-gap-v1");
+    assert_eq!(super::value(&wrote, "reason"), "native-unretained");
+    assert!(
+        !parent.join("state").exists(),
+        "the writer created ../state"
+    );
+    let read = super::fact(&super::spawn_rel(&work, "../state", "read", name));
+    assert_eq!(super::value(&read, "tag"), "world/deliver-gap-v1");
+    assert_eq!(super::value(&read, "reason"), "native-uncommitted");
+    assert!(
+        !parent.join("state").exists(),
+        "the reader created ../state"
+    );
+    let dotted = std::path::PathBuf::from(format!("{}/work/../state", parent.display()));
+    let dotted_write = super::fact(&super::spawn(&dotted, "write", name));
+    assert_eq!(super::value(&dotted_write, "reason"), "native-unretained");
+    let dotted_read = super::fact(&super::spawn(&dotted, "read", name));
+    assert_eq!(super::value(&dotted_read, "reason"), "native-uncommitted");
+    assert!(
+        !parent.join("state").exists(),
+        "a dotted absolute root was created"
+    );
+    let _ = fs::remove_dir_all(parent);
+}
+
+#[test]
+fn a_missing_head_syncs_before_rollback() {
+    if role_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_missing_head_syncs_before_rollback";
+    let dir = super::scratch("absent-head-sync");
+    let first = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    super::write_private(&dir.join("converge-honest"));
+    let prior = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DROP_HEAD_BEFORE_STANDING", "1"),
+            ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("withdraw-synced").is_file(),
+        "the directory sync did not run before rollback"
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior);
+    assert!(
+        dir.join("converge-honest").is_file(),
+        "marker cleanup removed the committed marker"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unreadable_head_does_not_sync_or_roll_back() {
+    if role_child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::install::an_unreadable_head_does_not_sync_or_roll_back";
+    let dir = super::scratch("unreadable-head");
+    let first = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    super::write_private(&dir.join("converge-honest"));
+    let prior = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DROP_HEAD_BEFORE_STANDING", "1"),
+            ("SIM_WORLD_NATIVE_UNREADABLE_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("withdraw-synced").exists(),
+        "an unreadable head stat synced the removal"
+    );
+    assert_ne!(
+        fs::read(dir.join("ledger")).expect("ledger"),
+        prior,
+        "an unreadable head stat rolled the ledger back"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
