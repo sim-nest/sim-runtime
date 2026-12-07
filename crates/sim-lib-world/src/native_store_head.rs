@@ -596,12 +596,14 @@ enum Clear {
     Synced,
     Unsynced,
     Stopped,
+    Replaced,
 }
 
 fn put_cleared(dir: &File, lock: &File, head: &File, seal: &File, _: HeadPut) -> HeadPut {
     match clear_live_receipts(dir, lock, head, seal) {
         Clear::Synced => HeadPut::Absent,
         Clear::Unsynced => HeadPut::Unsynced,
+        Clear::Replaced => HeadPut::Rejected,
         Clear::Stopped => super::dir::stopped_receipt(dir, lock),
     }
 }
@@ -616,7 +618,7 @@ fn receipt_hold(dir: &File, lock: &File) -> super::LockHold {
 
 fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Clear {
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
-        return Clear::Stopped;
+        return Clear::Replaced;
     }
     #[cfg(test)]
     super::hooks::drop_seal_before_clear(dir);
@@ -631,7 +633,7 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     #[cfg(test)]
     super::dir::replace_between_receipts(dir);
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
-        return Clear::Stopped;
+        return Clear::Replaced;
     }
     #[cfg(test)]
     if super::hooks::fail_head_unlink() {
@@ -648,7 +650,7 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
         return Clear::Unsynced;
     }
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
-        return Clear::Stopped;
+        return Clear::Replaced;
     }
     if super::name_absent(dir, SEAL) && super::name_absent(dir, HEAD) {
         Clear::Synced

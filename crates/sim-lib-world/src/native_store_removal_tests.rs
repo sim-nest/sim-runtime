@@ -665,3 +665,33 @@ fn a_failed_prior_create_restores_both_receipts() {
     prior_head_restored(&dir);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_replaced_recover_keeps_the_ledger() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_recover_keeps_the_ledger";
+    let dir = super::scratch("replaced-recover");
+    prior_honest(&dir, name);
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_PRIOR_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_RECOVER", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("converge-preserve").is_file(), "marker removed");
+    assert_ne!(
+        fs::read(dir.join("ledger")).expect("ledger"),
+        fs::read(dir.join("ledger.bak")).expect("backup"),
+        "recovery overwrote the ledger"
+    );
+    law_kept(&dir);
+    assert!(!dir.join("head").exists(), "the withdrawn head remained");
+    let _ = fs::remove_dir_all(dir);
+}

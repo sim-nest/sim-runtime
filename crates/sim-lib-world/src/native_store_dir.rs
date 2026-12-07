@@ -621,11 +621,31 @@ pub(super) fn withdraw_replaced(dir: &File, lock: &File) -> bool {
 }
 
 pub(super) fn stopped_receipt(dir: &File, lock: &File) -> super::head::HeadPut {
+    #[cfg(test)]
+    super::hooks::arm_stopped_stat();
     if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
         super::head::HeadPut::Rejected
     } else {
         super::head::HeadPut::Unconfirmed
     }
+}
+
+pub(super) fn line_if_kept(kept: bool) -> super::commit::LinePublish {
+    if kept {
+        super::commit::LinePublish::Failed
+    } else {
+        super::commit::LinePublish::Replaced
+    }
+}
+
+#[cfg(test)]
+pub(super) fn replace_before_restore(dir: &File) {
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_RESTORE", false);
+}
+
+#[cfg(test)]
+pub(super) fn replace_before_recover(dir: &File) {
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_RECOVER", false);
 }
 
 #[cfg(test)]

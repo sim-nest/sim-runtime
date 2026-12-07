@@ -459,7 +459,10 @@ pub(super) fn recover(dir: &File, lock: &File) -> Recover {
         Seal::Unreadable => Recover::Unreadable,
         Seal::Absent => Recover::Open,
         Seal::Match(_) => {
-            if !copy_name(dir, BAK.0, PRIMARY.0)
+            #[cfg(test)]
+            super::dir::replace_before_recover(dir);
+            if !super::lock_kept(dir, lock)
+                || !copy_name(dir, BAK.0, PRIMARY.0)
                 || !super::lock_kept(dir, lock)
                 || !copy_name(dir, BAK.1, PRIMARY.1)
                 || !super::lock_kept(dir, lock)

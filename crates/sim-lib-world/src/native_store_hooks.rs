@@ -464,6 +464,12 @@ pub(super) fn marker_lock_unreadable() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT").is_some()
 }
 
+pub(super) fn arm_stopped_stat() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_STOPPED_LOCK_STAT").is_some() {
+        DROP_AFTER_LOCK.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub(super) fn fail_withdraw_directory_sync() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_WITHDRAW_DIR_SYNC").is_some()
 }

@@ -177,6 +177,7 @@ fn a_replaced_clear_keeps_the_marker() {
             ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
             ("SIM_WORLD_NATIVE_REPLACE_BEFORE_CLEAR", "1"),
             ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_STOPPED_LOCK_STAT", "1"),
         ],
     );
     assert!(
@@ -204,6 +205,7 @@ fn a_replaced_between_receipts_keeps_the_marker() {
             ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
             ("SIM_WORLD_NATIVE_REPLACE_BETWEEN_RECEIPTS", "1"),
             ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_STOPPED_LOCK_STAT", "1"),
         ],
     );
     assert!(
@@ -227,6 +229,7 @@ fn a_replaced_after_receipts_keeps_the_marker() {
             ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
             ("SIM_WORLD_NATIVE_REPLACE_AFTER_RECEIPT_UNLINK", "1"),
             ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_STOPPED_LOCK_STAT", "1"),
         ],
     );
     assert!(!dir.join("head").exists(), "the withdrawn head remained");
@@ -279,6 +282,33 @@ fn a_replaced_withdraw_keeps_the_marker() {
     assert!(
         dir.join("seal").is_file(),
         "the replacement removed the seal"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_restore_keeps_the_marker() {
+    if preserve_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_restore_keeps_the_marker";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-restore",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLISHED_GENERATION", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_RESTORE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert!(!dir.join("head").exists(), "the withdrawn head remained");
+    assert!(!dir.join("seal").exists(), "the withdrawn seal remained");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the ledger"
     );
     let _ = fs::remove_dir_all(dir);
 }

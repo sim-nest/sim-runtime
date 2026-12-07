@@ -200,7 +200,7 @@ fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
     }
 }
 
-enum LinePublish {
+pub(super) enum LinePublish {
     Failed,
     Already,
     Standing,
@@ -410,10 +410,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     }
     match super::head::publish_head(dir, lock, &bytes, kind, case) {
         super::head::HeadPut::Durable => LinePublish::Standing,
-        super::head::HeadPut::Absent => {
-            restore_prior(dir, lock, &prior.bytes);
-            LinePublish::Failed
-        }
+        super::head::HeadPut::Absent => restore_prior(dir, lock, &prior.bytes),
         super::head::HeadPut::Rejected => LinePublish::Replaced,
         super::head::HeadPut::Unconfirmed
         | super::head::HeadPut::Changed
@@ -465,25 +462,27 @@ fn replace_ledger(dir: &File, lock: &File, bytes: &[u8], prior: &[u8], commit_sy
         super::arm_published_ledger_fail();
         return true;
     }
-    restore_prior(dir, lock, prior);
+    let _ = restore_prior(dir, lock, prior);
     false
 }
 
-fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
+fn restore_prior(dir: &File, lock: &File, prior: &[u8]) -> LinePublish {
     #[cfg(test)]
     super::hooks::arm_lock_stat_off();
+    #[cfg(test)]
+    super::dir::replace_before_restore(dir);
     if !super::lock_kept(dir, lock) {
-        return;
+        return LinePublish::Replaced;
     }
     #[cfg(test)]
     super::hooks::rewind_prior_guard(dir, prior);
     match prior_seen(dir, prior) {
-        PriorSeen::Unreadable => return,
+        PriorSeen::Unreadable => return LinePublish::Failed,
         PriorSeen::Yes => {
             if !detach_prior_guard(dir) && super::lock_kept(dir, lock) {
                 let _ = super::stage::restore_primary_receipts(dir, lock);
             }
-            return;
+            return LinePublish::Failed;
         }
         PriorSeen::No => {}
     }
@@ -491,13 +490,13 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
         let _ = plant_empty_ledger(dir);
     }
     if !super::lock_kept(dir, lock) {
-        return;
+        return LinePublish::Replaced;
     }
     match prior_seen(dir, prior) {
-        PriorSeen::Unreadable => return,
+        PriorSeen::Unreadable => return LinePublish::Failed,
         PriorSeen::Yes => {
             let _ = super::stage::restore_primary_receipts(dir, lock);
-            return;
+            return LinePublish::Failed;
         }
         PriorSeen::No => {}
     }
@@ -505,9 +504,10 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
         super::stage::recover(dir, lock),
         super::stage::Recover::Open
     ) {
-        return;
+        return super::dir::line_if_kept(super::lock_kept(dir, lock));
     }
     let _ = hide_ledger(dir);
+    LinePublish::Failed
 }
 
 fn plant_empty_ledger(dir: &File) -> bool {
