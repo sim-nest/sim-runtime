@@ -10,20 +10,27 @@ use std::io::Read;
 
 use rustix::fs::{Mode, OFlags, fstat, openat};
 
-pub(crate) fn staged_law(dir: &File, kind: &str, case: &str) -> bool {
+pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let Some((name, digest)) = crate::converge::caller_journal::binding(kind, case) else {
         return false;
     };
     let Some(bytes) = read_staged(dir, &name) else {
         return false;
     };
-    super::super::head::digest_of(&bytes) == digest
-        && super::super::head::parse(&bytes).is_some_and(|parsed| {
-            parsed
-                .laws
-                .iter()
-                .any(|entry| entry == &format!("{kind}-{case}"))
-        })
+    if super::super::head::digest_of(&bytes) != digest {
+        return false;
+    }
+    let Some(parsed) = super::super::head::parse(&bytes) else {
+        return false;
+    };
+    parsed
+        .laws
+        .iter()
+        .any(|entry| entry == &format!("{kind}-{case}"))
+        && matches!(
+            super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation),
+            super::super::head::LockMatch::Yes
+        )
 }
 
 fn read_staged(dir: &File, name: &str) -> Option<Vec<u8>> {

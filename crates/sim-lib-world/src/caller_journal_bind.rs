@@ -7,8 +7,8 @@
 
 use std::cell::Cell;
 
-use sim_kernel::Datum;
-use sim_lib_journal::{HostDirJournalBackend, Journal};
+use sim_kernel::{Datum, Symbol};
+use sim_lib_journal::{HostDirJournalBackend, Journal, JournalEntry, JournalObject};
 
 thread_local! {
     static STAGED: Cell<Option<Staged>> = const { Cell::new(None) };
@@ -34,6 +34,49 @@ pub(crate) fn remember(kind: &str, case: &str, name: &str, digest: &str) {
             digest: digest.to_owned(),
         }));
     });
+}
+
+pub(super) fn staged_already_named(kind: &str, case: &str) -> bool {
+    let Some((name, digest)) = peek(kind, case) else {
+        return true;
+    };
+    binding(kind, case) == Some((name, digest))
+}
+
+pub(super) fn commit_payload(
+    journal: &Journal<HostDirJournalBackend>,
+    kind: &str,
+    case: &str,
+    change: Option<&str>,
+) -> bool {
+    let Ok(head) = journal.head() else {
+        return false;
+    };
+    if head.is_some() && staged_already_named(kind, case) {
+        return names(journal, kind, case, change);
+    }
+    let Ok(lease) = journal.acquire_lease() else {
+        return false;
+    };
+    let object = JournalObject::from_bytes(payload(kind, case, change));
+    let (sequence, previous) = match &head {
+        None => (0, None),
+        Some(current) => {
+            let Some(sequence) = current.sequence.checked_add(1) else {
+                return false;
+            };
+            (sequence, Some(current.entry.clone()))
+        }
+    };
+    let entry = JournalEntry::new(
+        sequence,
+        previous,
+        Symbol::qualified("world", "caller"),
+        vec![object.id.clone()],
+    );
+    journal
+        .publish(&lease, head.as_ref(), vec![object], vec![entry])
+        .is_ok()
 }
 
 pub(super) fn payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -76,6 +119,20 @@ pub(crate) fn binding(kind: &str, case: &str) -> Option<(String, String)> {
     generation_suffix(&actual, &expected)
 }
 
+fn peek(kind: &str, case: &str) -> Option<(String, String)> {
+    STAGED.with(|cell| {
+        let staged = cell.take();
+        let found = match &staged {
+            Some(found) if found.kind == kind && found.case == case => {
+                Some((found.name.clone(), found.digest.clone()))
+            }
+            _ => None,
+        };
+        cell.set(staged);
+        found
+    })
+}
+
 fn take_match(kind: &str, case: &str) -> Option<Staged> {
     STAGED.with(|cell| {
         let staged = cell.take();
@@ -92,10 +149,7 @@ fn take_match(kind: &str, case: &str) -> Option<Staged> {
 fn payload_bytes(journal: &Journal<HostDirJournalBackend>) -> Option<Vec<u8>> {
     let snapshot = journal.verified_snapshot().ok()?;
     let entries = snapshot.entries();
-    if entries.len() != 1 {
-        return None;
-    }
-    let entry = &entries[0];
+    let entry = entries.last()?;
     if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
         return None;
     }

@@ -17,6 +17,7 @@ pub(super) const BAK: (&str, &str, &str) = ("ledger.bak", "head.bak", "seal.bak"
 pub(super) struct Prior {
     pub(super) bytes: Vec<u8>,
     pub(super) laws: Vec<String>,
+    pub(super) sealed: bool,
 }
 
 pub(super) enum Recover {
@@ -39,36 +40,7 @@ enum Body {
 }
 
 pub(super) fn prior(dir: &File, lock: &File) -> Option<Prior> {
-    let entry = entry_bytes(dir)?;
-    match seal_of(dir, lock, PRIMARY) {
-        Seal::Unreadable => return None,
-        Seal::Match(bytes) => {
-            let laws = super::head::parse(&bytes)?.laws;
-            return Some(Prior { bytes, laws });
-        }
-        Seal::Absent => {}
-    }
-    match seal_of(dir, lock, BAK) {
-        Seal::Unreadable => return None,
-        Seal::Match(bytes) => {
-            if !entry.is_empty() && super::head::parse(&entry).is_none() {
-                return None;
-            }
-            let laws = super::head::parse(&bytes)?.laws;
-            return Some(Prior { bytes: entry, laws });
-        }
-        Seal::Absent => {}
-    }
-    if entry.is_empty() {
-        return receipts_absent(dir).then_some(Prior {
-            bytes: Vec::new(),
-            laws: Vec::new(),
-        });
-    }
-    super::head::parse(&entry).is_some().then_some(Prior {
-        bytes: entry,
-        laws: Vec::new(),
-    })
+    seal::read_prior(dir, lock)
 }
 
 pub(super) fn hold(dir: &File, lock: &File) -> bool {
@@ -590,13 +562,28 @@ fn read_body(dir: &File, name: &str) -> Body {
 
 fn sync_body(file: &File, name: &str) -> bool {
     #[cfg(test)]
-    if fail_receipt_sync(name) {
+    if fail_receipt_sync(name) || take_later_primary(name) {
         return false;
     }
     #[cfg(not(test))]
     let _ = name;
     super::sync_file(file)
 }
+
+#[cfg(test)]
+fn take_later_primary(name: &str) -> bool {
+    name == "head" && LATER_PRIMARY.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(super) fn arm_later_primary() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LATER_PRIMARY").is_some() {
+        LATER_PRIMARY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+static LATER_PRIMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 fn fail_receipt_sync(name: &str) -> bool {

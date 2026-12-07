@@ -26,6 +26,12 @@ pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::R
         | super::super::MarkerKind::Pending
         | super::super::MarkerKind::Foreign => return super::Ready::Repair,
     }
+    if matches!(
+        super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY),
+        super::super::stage::Seal::Unreadable
+    ) {
+        return super::Ready::Unreadable;
+    }
     if super::staged_held(dir, lock, kind, case) {
         return super::Ready::Intact;
     }

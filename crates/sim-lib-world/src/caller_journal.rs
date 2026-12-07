@@ -14,10 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sim_kernel::Symbol;
-use sim_lib_journal::{
-    BackendCapabilities, HostDirJournalBackend, Journal, JournalEntry, JournalObject,
-};
+use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal};
 use sim_table_fs::UbuntuHostDirPort;
 
 const BOUND: usize = 64;
@@ -75,7 +72,7 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
     }
     let dir = operation_dir(root, kind, case, change);
-    if owns_in(root, kind, case, change) {
+    if owns_in(root, kind, case, change) && bind::staged_already_named(kind, case) {
         return true;
     }
     if super::native_store::open_state(root, false).is_none() {
@@ -84,27 +81,8 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     let Some(journal) = open(&dir) else {
         return false;
     };
-    let Ok(head) = journal.head() else {
-        return false;
-    };
-    if head.is_some() {
-        return one_match(&journal, kind, case, change);
-    }
-    let Ok(lease) = journal.acquire_lease() else {
-        return false;
-    };
-    let object = JournalObject::from_bytes(bind::payload(kind, case, change));
-    let entry = JournalEntry::new(
-        0,
-        None,
-        Symbol::qualified("world", "caller"),
-        vec![object.id.clone()],
-    );
-    let published = journal.publish(&lease, None, vec![object], vec![entry]);
-    if published.is_ok() {
-        return true;
-    }
-    open(&dir).is_some_and(|reopened| one_match(&reopened, kind, case, change))
+    bind::commit_payload(&journal, kind, case, change)
+        || open(&dir).is_some_and(|reopened| one_match(&reopened, kind, case, change))
 }
 
 fn one_match(

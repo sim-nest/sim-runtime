@@ -53,10 +53,7 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
     if entries.is_empty() {
         return JournalState::Empty;
     }
-    if entries.len() != 1 {
-        return JournalState::Unreadable;
-    }
-    let entry = &entries[0];
+    let entry = &entries[entries.len() - 1];
     if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
         return JournalState::Unreadable;
     }

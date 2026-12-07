@@ -49,6 +49,12 @@ pub(in super::super) fn seal_known(
 ) -> Seal {
     let head = match super::receipt_hex(dir, names.1) {
         Ok(text) => text,
+        Err(Seal::Absent) => {
+            return match super::receipt_hex(dir, names.2) {
+                Err(Seal::Unreadable) => Seal::Unreadable,
+                _ => Seal::Absent,
+            };
+        }
         Err(state) => return state,
     };
     let seal = match super::receipt_hex(dir, names.2) {
@@ -68,4 +74,51 @@ pub(in super::super) fn seal_known(
         }
         super::super::head::LockMatch::Unreadable => Seal::Unreadable,
     }
+}
+
+pub(super) fn read_prior(dir: &File, lock: &File) -> Option<super::Prior> {
+    let entry = super::entry_bytes(dir)?;
+    match super::seal_of(dir, lock, super::PRIMARY) {
+        super::Seal::Unreadable => return None,
+        super::Seal::Match(bytes) => {
+            let laws = super::super::head::parse(&bytes)?.laws;
+            #[cfg(test)]
+            super::arm_later_primary();
+            return Some(super::Prior {
+                bytes,
+                laws,
+                sealed: true,
+            });
+        }
+        super::Seal::Absent => {}
+    }
+    match super::seal_of(dir, lock, super::BAK) {
+        super::Seal::Unreadable => return None,
+        super::Seal::Match(bytes) => {
+            if !entry.is_empty() && super::super::head::parse(&entry).is_none() {
+                return None;
+            }
+            let laws = super::super::head::parse(&bytes)?.laws;
+            return Some(super::Prior {
+                bytes: entry,
+                laws,
+                sealed: false,
+            });
+        }
+        super::Seal::Absent => {}
+    }
+    if entry.is_empty() {
+        return super::receipts_absent(dir).then_some(super::Prior {
+            bytes: Vec::new(),
+            laws: Vec::new(),
+            sealed: false,
+        });
+    }
+    super::super::head::parse(&entry)
+        .is_some()
+        .then(|| super::Prior {
+            bytes: entry,
+            laws: Vec::new(),
+            sealed: false,
+        })
 }

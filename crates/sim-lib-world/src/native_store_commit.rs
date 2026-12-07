@@ -395,7 +395,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
         );
         return LinePublish::Standing;
     }
-    if !super::stage::hold(dir, lock) {
+    if prior.sealed || !super::stage::hold(dir, lock) {
         return LinePublish::Failed;
     }
     let Ok(locked) = fstat(lock) else {
