@@ -58,17 +58,32 @@ enum MarkerKind {
 /// private, or the record cannot be flushed. The caller then reports that
 /// the case was not retained and does not keep the process slot.
 pub(crate) fn note_committed(kind: &str, case: &str) -> bool {
-    note_at(place(), kind, case)
+    note_at(place(), kind, case, true)
 }
 
-fn note_at(place: Place, kind: &str, case: &str) -> bool {
+pub(crate) fn note_prepared(kind: &str, case: &str) -> bool {
+    note_at(place(), kind, case, false)
+}
+
+pub(crate) fn note_finished(kind: &str, case: &str) -> bool {
+    if !law(kind, case) {
+        return false;
+    }
+    match place() {
+        Place::MemoryOnly => true,
+        Place::Unavailable => false,
+        Place::Dir(dir) => repair::finish_open(&dir, kind, case),
+    }
+}
+
+fn note_at(place: Place, kind: &str, case: &str, close: bool) -> bool {
     if !law(kind, case) {
         return false;
     }
     match place {
         Place::MemoryOnly => true,
         Place::Unavailable => false,
-        Place::Dir(dir) => retain(&dir, kind, case),
+        Place::Dir(dir) => repair::retain_closing(&dir, kind, case, close),
     }
 }
 
@@ -129,10 +144,6 @@ fn laws(kind: &str) -> &'static [&'static str] {
         "deliver" => &["native"],
         _ => &[],
     }
-}
-
-fn retain(dir: &Path, kind: &str, case: &str) -> bool {
-    repair::retain(dir, kind, case)
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
@@ -255,6 +266,9 @@ pub(super) fn open_state(path: &Path, create: bool) -> Option<File> {
 }
 
 fn sync_parent(path: &Path) -> Option<()> {
+    if repair::parent_sync_blocked(path) {
+        return None;
+    }
     let parent = open_dir(parent_path(path))?;
     sync_file(&parent).then_some(())
 }

@@ -26,8 +26,14 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
         return JournalState::Absent;
     }
     let dir = super::operation_dir(&root, kind, case, None);
-    if !dir.is_dir() {
-        return JournalState::Absent;
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_JOURNAL_STAT").is_some() {
+        return JournalState::Unreadable;
+    }
+    match std::fs::metadata(&dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return JournalState::Absent,
+        _ => return JournalState::Unreadable,
     }
     let Some(journal) = super::open(&dir) else {
         return JournalState::Unreadable;

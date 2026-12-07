@@ -37,7 +37,7 @@ enum Ready {
     Unreadable,
 }
 
-pub(super) fn retain(root: &std::path::Path, kind: &str, case: &str) -> bool {
+pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
     let Some(dir) = super::open_state(root, true) else {
         return false;
     };
@@ -47,22 +47,55 @@ pub(super) fn retain(root: &std::path::Path, kind: &str, case: &str) -> bool {
     if !super::sync_file(&dir) {
         return false;
     }
+    let prior_open = matches!(read_record(&dir, kind, case), Record::Open(_));
     let repair = match begin(&dir, kind, case) {
         Begin::Ready => None,
         Begin::Refuse => return false,
         Begin::Open(id) => Some(id),
     };
     let name = format!("{kind}-{case}");
-    let committed = match super::classify(&dir, &name) {
+    let seen = super::classify(&dir, &name);
+    // An open attempt can leave its own marker empty. Only that
+    // private file is removed. Any other body stays where it is.
+    let seen = if prior_open
+        && matches!(seen, super::MarkerKind::Foreign)
+        && journal_owned(kind, case)
+        && own_spoiled_marker(&dir, &name)
+    {
+        if !retire_own_marker(&dir, &name) {
+            return false;
+        }
+        super::MarkerKind::Absent
+    } else {
+        seen
+    };
+    let committed = match seen {
         super::MarkerKind::Foreign | super::MarkerKind::Unreadable => false,
         seen => super::commit::commit_case(&dir, &lock, kind, case, seen),
     };
     if !committed {
         return false;
     }
-    match repair {
-        None => true,
-        Some(id) => close_repair(&dir, kind, case, id),
+    match (repair, close) {
+        (Some(id), true) => close_repair(&dir, kind, case, id),
+        _ => true,
+    }
+}
+
+pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let Some(dir) = super::open_state(root, false) else {
+        return false;
+    };
+    let Some(_lock) = super::lock_file(&dir, true) else {
+        return false;
+    };
+    if !super::sync_file(&dir) {
+        return false;
+    }
+    match read_record(&dir, kind, case) {
+        Record::Open(id) => close_repair(&dir, kind, case, id),
+        Record::Absent | Record::Done(_) => true,
+        Record::Unreadable => false,
     }
 }
 
@@ -75,17 +108,75 @@ pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
 
 fn begin(dir: &File, kind: &str, case: &str) -> Begin {
     use crate::converge::caller_journal::{JournalState, journal_state};
+    let record = read_record(dir, kind, case);
     match journal_state(kind, case) {
-        JournalState::Unreadable => return Begin::Refuse,
-        JournalState::Absent => return Begin::Ready,
-        JournalState::Owned => {}
+        JournalState::Unreadable => Begin::Refuse,
+        JournalState::Absent => match record {
+            Record::Open(id) => Begin::Open(id),
+            Record::Absent | Record::Done(_) => Begin::Ready,
+            Record::Unreadable => Begin::Refuse,
+        },
+        JournalState::Owned => {
+            let spoiled = own_spoiled_marker(dir, &format!("{kind}-{case}"));
+            match record {
+                Record::Unreadable => Begin::Refuse,
+                Record::Open(id) => Begin::Open(id),
+                Record::Absent | Record::Done(_) if spoiled => Begin::Refuse,
+                Record::Absent => open_next(dir, kind, case, 0),
+                Record::Done(id) => open_next(dir, kind, case, id),
+            }
+        }
     }
-    match read_record(dir, kind, case) {
-        Record::Unreadable => Begin::Refuse,
-        Record::Open(id) => Begin::Open(id),
-        Record::Absent => open_next(dir, kind, case, 0),
-        Record::Done(id) => open_next(dir, kind, case, id),
+}
+
+fn journal_owned(kind: &str, case: &str) -> bool {
+    use crate::converge::caller_journal::{JournalState, journal_state};
+    matches!(journal_state(kind, case), JournalState::Owned)
+}
+
+fn own_spoiled_marker(dir: &File, name: &str) -> bool {
+    let Ok(named) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    if !super::private_file(&named) || named.st_size != 0 {
+        return false;
     }
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let Ok(opened) = fstat(File::from(fd)) else {
+        return false;
+    };
+    opened.st_dev == named.st_dev
+        && opened.st_ino == named.st_ino
+        && super::private_file(&opened)
+        && opened.st_size == 0
+}
+
+fn retire_own_marker(dir: &File, name: &str) -> bool {
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let file = File::from(fd);
+    let Ok(opened) = fstat(&file) else {
+        return false;
+    };
+    if !super::private_file(&opened) || opened.st_size != 0 {
+        return false;
+    }
+    super::unlink_if_same(dir, name, &file)
+        && super::name_absent(dir, name)
+        && super::sync_directory(dir)
 }
 
 fn open_next(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
@@ -127,12 +218,12 @@ fn ready(dir: &File, kind: &str, case: &str) -> Ready {
     }
     let head = match named(dir, "head") {
         Named::Bytes(bytes) => bytes,
-        Named::Absent => return Ready::Repair,
+        Named::Absent | Named::Foreign => return Ready::Repair,
         Named::Unreadable => return Ready::Unreadable,
     };
     let seal = match named(dir, "seal") {
         Named::Bytes(bytes) => bytes,
-        Named::Absent => return Ready::Repair,
+        Named::Absent | Named::Foreign => return Ready::Repair,
         Named::Unreadable => return Ready::Unreadable,
     };
     if head != seal || !receipt(&head) {
@@ -219,6 +310,7 @@ fn parse_record(bytes: &[u8]) -> Record {
 enum Named {
     Bytes(Vec<u8>),
     Absent,
+    Foreign,
     Unreadable,
 }
 
@@ -237,7 +329,14 @@ fn named(dir: &File, name: &str) -> Named {
         Err(Errno::NOENT) => return Named::Absent,
         Err(_) => return Named::Unreadable,
     };
-    match read_limited(&File::from(fd), 128) {
+    let file = File::from(fd);
+    let Ok(stat) = fstat(&file) else {
+        return Named::Unreadable;
+    };
+    if !super::private_file(&stat) {
+        return Named::Foreign;
+    }
+    match read_limited(&file, 128) {
         Some(bytes) => Named::Bytes(bytes),
         None => Named::Unreadable,
     }
@@ -256,6 +355,10 @@ fn seal_id(bytes: &[u8]) -> Option<String> {
 }
 
 fn rewrite_existing(dir: &File, name: &str, bytes: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN").is_some() {
+        return false;
+    }
     let Ok(fd) = openat(
         dir,
         name,
@@ -302,10 +405,35 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     if !same_name(dir, name, &file) {
         return false;
     }
-    if done_sync_blocked(bytes) {
-        return false;
+    let published = !done_sync_blocked(bytes) && super::sync_directory(dir);
+    if published {
+        return true;
     }
-    super::sync_directory(dir)
+    if let Some(rest) = bytes.strip_prefix("done ") {
+        let _ = rewrite_fd(&mut file, &format!("open {rest}"));
+    }
+    false
+}
+
+fn rewrite_fd(file: &mut File, bytes: &str) -> bool {
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.write_all(bytes.as_bytes()).is_ok()
+        && file.set_len(bytes.len() as u64).is_ok()
+        && super::sync_file(file)
+}
+
+pub(super) fn parent_sync_blocked(path: &std::path::Path) -> bool {
+    #[cfg(test)]
+    {
+        std::env::var_os("SIM_WORLD_NATIVE_FAIL_PARENT_SYNC").is_some()
+            && std::fs::read(path.join("repair-deliver-native"))
+                .is_ok_and(|bytes| bytes.starts_with(b"open "))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn create_temp(dir: &File, temp: &str, bytes: &str) -> Option<File> {

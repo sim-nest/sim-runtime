@@ -79,23 +79,14 @@ fn marker_repair(name: &str) {
             .starts_with(b"open "),
         "a failed repair wrote done"
     );
-    assert_ne!(
-        fs::read(dir.join("deliver-native")).expect("marker"),
-        b"committed\n"
-    );
+    assert_eq!(fs::read(dir.join("deliver-native")).expect("marker"), b"");
     assert_eq!(fs::read(dir.join("seal")).expect("seal"), seal);
     assert_eq!(tree(&dir.join("caller")), journal);
-    fs::write(dir.join("deliver-native"), &marker).expect("restore");
-    fs::set_permissions(
-        dir.join("deliver-native"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .expect("mode");
-    let restored = super::fact(&super::spawn(&dir, "fixed", name));
+    let blocked = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(
-        super::value(&restored, "reason"),
+        super::value(&blocked, "reason"),
         "native-uncommitted",
-        "surviving bytes became zero work"
+        "an open repair became zero work"
     );
     let repaired = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&repaired, "noop"), "false");
@@ -176,6 +167,12 @@ fn a_failed_repair_identity_is_not_zero_work() {
     head_gap(name);
     journal_gap(name);
     marker_read_gap(name);
+    parent_sync_gap(name);
+    journal_stat_gap(name);
+    mode_gap(name);
+    planted_empty_marker(name);
+    foreign_marker(name);
+    reopen_gap(name);
 }
 
 fn done_sync_gap(name: &str) {
@@ -290,6 +287,146 @@ fn marker_read_gap(name: &str) {
             .expect("open")
             .starts_with(b"open "),
         "a failed marker read closed the repair"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn parent_sync_gap(name: &str) {
+    let dir = super::scratch("repair-parent-sync");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_PARENT_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("open")
+            .starts_with(b"open "),
+        "a failed journal sync closed the repair"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn journal_stat_gap(name: &str) {
+    let dir = super::scratch("repair-journal-stat");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_JOURNAL_STAT", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !repair_file(&dir).exists(),
+        "a journal stat error opened a repair"
+    );
+    assert!(
+        !dir.join("deliver-native").exists(),
+        "the marker was repaired"
+    );
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("done")
+            .starts_with(b"done ")
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn mode_gap(name: &str) {
+    let dir = super::scratch("repair-mode");
+    deliver(&dir, name);
+    fs::set_permissions(dir.join("head"), fs::Permissions::from_mode(0o644)).expect("mode");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("done")
+            .starts_with(b"done "),
+        "a nonprivate head skipped its record"
+    );
+    let mode = fs::metadata(dir.join("head"))
+        .expect("head")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn planted_empty_marker(name: &str) {
+    let dir = super::scratch("repair-planted-empty");
+    deliver(&dir, name);
+    let marker = dir.join("deliver-native");
+    fs::write(&marker, b"").expect("empty");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), b"");
+    assert!(
+        !repair_file(&dir).exists(),
+        "a foreign empty file opened a repair"
+    );
+    let again = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&again, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), b"");
+    assert!(!repair_file(&dir).exists(), "a second look opened a repair");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn foreign_marker(name: &str) {
+    let dir = super::scratch("repair-foreign-marker");
+    deliver(&dir, name);
+    let marker = dir.join("deliver-native");
+    let foreign = b"foreign!!\n";
+    fs::write(&marker, foreign).expect("foreign");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), foreign);
+    let again = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&again, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), foreign);
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn reopen_gap(name: &str) {
+    let dir = super::scratch("repair-reopen");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("open")
+            .starts_with(b"open "),
+        "a failed reopen left done"
     );
     let later = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&later, "reason"), "native-uncommitted");

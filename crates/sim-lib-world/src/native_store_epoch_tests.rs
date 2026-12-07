@@ -56,7 +56,8 @@ fn cold_oversized_marker_is_not_truncated() {
     assert!(!super::super::note_at(
         super::super::Place::Dir(dir.clone()),
         "converge",
-        "preserve"
+        "preserve",
+        true,
     ));
     assert_eq!(fs::read(&marker).expect("marker"), b"committed\nOVERSIZE");
     let _ = fs::remove_dir_all(dir);

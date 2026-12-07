@@ -21,10 +21,13 @@ pub(super) fn note_native_catalog(record: &Datum) -> bool {
     if tag_of(record) != "world/deliver-v1" {
         return true;
     }
-    if !crate::converge::native_store::note_committed("deliver", "native") {
+    if !crate::converge::native_store::note_prepared("deliver", "native") {
         return false;
     }
     if !crate::converge::caller_journal::publish("deliver", "native", None) {
+        return false;
+    }
+    if !crate::converge::native_store::note_finished("deliver", "native") {
         return false;
     }
     SEEN.store(true, Ordering::SeqCst);

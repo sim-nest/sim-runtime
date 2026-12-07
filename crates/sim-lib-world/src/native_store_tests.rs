@@ -51,17 +51,20 @@ fn an_empty_home_does_not_report_retention() {
     assert!(!super::note_at(
         super::Place::Unavailable,
         "converge",
-        "preserve"
+        "preserve",
+        true,
     ));
     assert!(super::note_at(
         super::Place::MemoryOnly,
         "converge",
-        "preserve"
+        "preserve",
+        true,
     ));
     assert!(!super::note_at(
         super::Place::MemoryOnly,
         "converge",
-        "bogus"
+        "bogus",
+        true,
     ));
 }
 
@@ -486,7 +489,8 @@ fn a_trailing_slash_on_a_symlink_is_not_a_state_directory() {
     assert!(!super::note_at(
         super::Place::Dir(PathBuf::from(slashed)),
         "converge",
-        "preserve"
+        "preserve",
+        true,
     ));
     assert_eq!(fs::read_dir(&dir).expect("dir").flatten().count(), 0);
     let mut real = dir.clone().into_os_string();
@@ -494,7 +498,8 @@ fn a_trailing_slash_on_a_symlink_is_not_a_state_directory() {
     assert!(super::note_at(
         super::Place::Dir(PathBuf::from(real)),
         "converge",
-        "preserve"
+        "preserve",
+        true,
     ));
     assert_eq!(
         fs::read(dir.join("converge-preserve")).expect("marker"),
