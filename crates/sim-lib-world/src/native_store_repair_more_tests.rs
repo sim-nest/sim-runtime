@@ -229,6 +229,13 @@ fn a_failed_release_is_not_fresh_zero_work() {
             super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
             return;
         }
+        Some("scoped") => {
+            let change = std::env::var("SIM_WORLD_NATIVE_CHANGE").expect("change");
+            super::print_record(
+                &crate::deliver::command(&["native".to_owned(), change]).expect("scoped"),
+            );
+            return;
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => {}
     }
@@ -236,6 +243,11 @@ fn a_failed_release_is_not_fresh_zero_work() {
         "converge::native_store::tests::repair_more::a_failed_release_is_not_fresh_zero_work";
     hold_release_keeps_done(name);
     hold_relink_reopens(name);
+    hold_path_reopen_keeps_open(name);
+    hold_kept_open_leaves_the_hold(name);
+    empty_law_records_open(name);
+    done_identity_rewrites_open(name);
+    done_sync_rewrites_open(name);
     open_fallback_keeps_the_record(name);
     sealed_law_writes_open(name);
     empty_done_marker_stays(name);
@@ -428,6 +440,141 @@ fn withdrawn_done_primary(name: &str) {
     assert!(!dir.join("head").exists(), "the head remained");
     assert!(!dir.join("seal").exists(), "the seal remained");
     assert_eq!(read_repair(&dir), record, "the withdrawal rewrote the done");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn hold_path_reopen_keeps_open(name: &str) {
+    let dir = super::scratch("hold-path");
+    repaired(&dir, name);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a failed pathname reopen left done visible"
+    );
+    assert!(!hold_exists(&dir), "a failed relink left a hold");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn hold_kept_open_leaves_the_hold(name: &str) {
+    let dir = super::scratch("hold-kept");
+    repaired(&dir, name);
+    let record = read_repair(&dir);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_OPEN", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(read_repair(&dir), record, "a failed open rewrote done");
+    assert!(hold_exists(&dir), "a failed open removed the hold");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn empty_law_records_open(name: &str) {
+    let dir = super::scratch("empty-law");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("seal")).expect("seal");
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let change = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let scoped = super::fact(&super::spawn_env(
+        &dir,
+        "scoped",
+        name,
+        &[("SIM_WORLD_NATIVE_CHANGE", change)],
+    ));
+    assert_eq!(super::value(&scoped, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&scoped, "noop"), "false");
+    let parent = dir.join("caller/deliver/native");
+    assert!(
+        parent.is_dir(),
+        "scoped delivery recreated the law directory"
+    );
+    assert!(
+        parent.join(change).is_dir(),
+        "scoped delivery left no change journal"
+    );
+    assert!(
+        !dir.join("seal").exists(),
+        "scoped delivery restored the seal"
+    );
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "an empty law journal published without an open record"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn done_identity_rewrites_open(name: &str) {
+    let dir = super::scratch("done-identity");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_SAME_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_RESTORE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a failed done identity check left done visible"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn done_sync_rewrites_open(name: &str) {
+    let dir = super::scratch("done-sync-open");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_RESTORE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a failed done directory sync left done visible"
+    );
     let later = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&later, "reason"), "native-uncommitted");
     let _ = fs::remove_dir_all(dir);

@@ -220,34 +220,27 @@ fn unpublished() -> Vec<ReleaseObligation> {
 
 /// Scoped unit fixture. `world-final` and the lantern catalog are not live NV12.
 #[test]
-fn a_scoped_fixture_returns_a_stable_portable_seal() {
+fn a_scoped_fixture_is_not_a_native_seal() {
     let inputs = proved();
-    let first = derive(&inputs).expect("scoped fixture");
-    let second = derive(&inputs).expect("scoped fixture");
+    let first = derive(&inputs).expect_err("portable close");
+    let second = derive(&inputs).expect_err("portable close");
     assert_eq!(first, second);
-    assert_eq!(first.final_world.value, "world-final");
-    assert_eq!(first.domain, super::SealDomain::PortableClosed);
-    assert_eq!(first.claims.len(), 25);
-    assert_eq!(first.claims[22].number, 23);
-    let mut keys: Vec<_> = first.claims.iter().map(|claim| claim.key.clone()).collect();
-    let width = keys.len();
-    keys.sort();
-    keys.dedup();
-    assert_eq!(keys.len(), width);
-    assert!(keys.iter().all(|key| !key.is_empty()));
-    assert!(!first.digest.value.is_empty());
-    assert_eq!(first.checker_receipts.len(), 25);
+    assert_eq!(reasons(&first), ["linux-absent"]);
 }
 
 #[test]
-fn a_changed_fact_changes_the_digest() {
+fn a_changed_portable_fact_stays_absent() {
     let inputs = proved();
-    let sealed = derive(&inputs).expect("proved subject");
     let mut changed = proved();
     changed.2.id.value = "evidence-set-2".to_owned();
-    let next = derive(&changed).expect("changed evidence identity");
-    assert_ne!(sealed.digest, next.digest);
-    assert_eq!(next.evidence.value, "evidence-set-2");
+    assert_eq!(
+        reasons(&derive(&inputs).expect_err("portable close")),
+        ["linux-absent"]
+    );
+    assert_eq!(
+        reasons(&derive(&changed).expect_err("changed evidence")),
+        ["linux-absent"]
+    );
 }
 
 #[test]
@@ -323,8 +316,8 @@ fn admitted_for(
 #[test]
 fn exact_git_source_releases_discharge_unpublished_tooling() {
     let inputs = admitted_for(&exact_unpublished());
-    let sealed = derive(&inputs).expect("exact source releases");
-    assert_eq!(sealed.claims[20].number, 21);
+    let gaps = derive(&inputs).expect_err("portable close");
+    assert_eq!(reasons(&gaps), ["linux-absent"]);
 }
 
 #[test]
@@ -356,8 +349,8 @@ fn a_path_or_mismatched_source_stays_unpublished() {
 #[test]
 fn a_published_release_adds_no_git_source_gap() {
     let inputs = proved();
-    let sealed = derive(&inputs).expect("published obligation");
-    assert_eq!(sealed.claims[20].number, 21);
+    let gaps = derive(&inputs).expect_err("portable close");
+    assert_eq!(reasons(&gaps), ["linux-absent"]);
 }
 
 #[test]
@@ -553,9 +546,8 @@ fn another_owner_scope_is_not_forced_into_the_catalog_label() {
     let mut inputs = proved();
     inputs.3.scope =
         sim_conformance_evidence::CheckScopeId::from_text("scope/other-owner").expect("scope");
-    let seal = derive(&inputs).expect("receipt scopes");
-    assert_eq!(seal.domain, super::SealDomain::PortableClosed);
-    assert_eq!(seal.claims.len(), 25);
+    let gaps = derive(&inputs).expect_err("portable close");
+    assert_eq!(reasons(&gaps), ["linux-absent"]);
 }
 
 #[test]
@@ -575,8 +567,8 @@ fn support_from_another_owner_checker_is_release_evidence() {
         .collect();
     inputs.3.catalog = supported.catalog;
     inputs.3.revocations = supported.revocations;
-    let seal = derive(&inputs).expect("current support");
-    assert_eq!(seal.domain, super::SealDomain::PortableClosed);
+    let gaps = derive(&inputs).expect_err("portable close");
+    assert_eq!(reasons(&gaps), ["linux-absent"]);
 
     inputs
         .3

@@ -82,6 +82,12 @@ fn link_hold(dir: &File, name: &str) -> bool {
 }
 
 fn release(dir: &File, name: &str) -> bool {
+    // Keep the done descriptor before the hold name disappears. A later
+    // pathname open can fail after the unlink, and that failure must not
+    // leave done visible with the hold gone.
+    let Some(mut kept) = open_kept(dir, name) else {
+        return false;
+    };
     let hold = hold_name(name);
     match unlinkat(dir, hold.as_str(), AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => {}
@@ -90,12 +96,12 @@ fn release(dir: &File, name: &str) -> bool {
     if release_confirmed(dir, &hold) {
         return true;
     }
-    // The done name is fresh zero work once the hold is gone. Put the
-    // hold back, or reopen the record, before this call returns.
     if relink_hold(dir, name, &hold) {
         return false;
     }
-    let _ = reopen_done(dir, name);
+    if !rewrite_kept(&mut kept) {
+        let _ = path_reopen(dir, name);
+    }
     false
 }
 
@@ -117,17 +123,23 @@ fn relink_hold(dir: &File, name: &str, hold: &str) -> bool {
         && matches!(relation(dir, name), Hold::Same)
 }
 
-fn reopen_done(dir: &File, name: &str) -> bool {
-    let Ok(fd) = openat(
+fn open_kept(dir: &File, name: &str) -> Option<File> {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_OPEN").is_some() {
+        return None;
+    }
+    let fd = openat(
         dir,
         name,
         OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    ) else {
-        return false;
-    };
-    let mut file = File::from(fd);
-    let Ok(stat) = fstat(&file) else {
+    )
+    .ok()?;
+    Some(File::from(fd))
+}
+
+fn rewrite_kept(file: &mut File) -> bool {
+    let Ok(stat) = fstat(&*file) else {
         return false;
     };
     if stat.st_size <= 0 || stat.st_size > 32 {
@@ -147,7 +159,18 @@ fn reopen_done(dir: &File, name: &str) -> bool {
     file.seek(SeekFrom::Start(0)).is_ok()
         && file.write_all(next.as_bytes()).is_ok()
         && file.set_len(next.len() as u64).is_ok()
-        && super::super::sync_file(&file)
+        && super::super::sync_file(file)
+}
+
+fn path_reopen(dir: &File, name: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN").is_some() {
+        return false;
+    }
+    let Some(mut file) = open_kept(dir, name) else {
+        return false;
+    };
+    rewrite_kept(&mut file)
 }
 
 #[cfg(test)]

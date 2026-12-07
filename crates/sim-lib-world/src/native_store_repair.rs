@@ -159,6 +159,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
     let record = read_record(dir, kind, case);
     match journal_state(kind, case) {
         JournalState::Unreadable => Begin::Refuse,
+        JournalState::Empty => open_empty(dir, kind, case, record),
         JournalState::Absent => match record {
             Record::Open(id) => Begin::Open(id),
             Record::Done(id) => match probe_marker(dir, &format!("{kind}-{case}")) {
@@ -190,6 +191,22 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
             Record::Absent => admit(dir, lock, kind, case, 0),
             Record::Done(id) => admit(dir, lock, kind, case, id),
         },
+    }
+}
+
+fn open_empty(dir: &File, kind: &str, case: &str, record: Record) -> Begin {
+    match record {
+        Record::Unreadable => Begin::Refuse,
+        Record::Open(id) => Begin::Open(id),
+        Record::Absent => open_after_probe(dir, kind, case, 0),
+        Record::Done(id) => open_after_probe(dir, kind, case, id),
+    }
+}
+
+fn open_after_probe(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
+    match probe_marker(dir, &format!("{kind}-{case}")) {
+        Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
+        Probe::Other => open_record(dir, kind, case, previous),
     }
 }
 
@@ -467,6 +484,7 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     if !same_name(dir, name, &file) {
         if bytes.starts_with("done ") {
             let _ = hold::after_done(dir, name, false);
+            let _ = put_open(&mut file, bytes);
         } else {
             let _ = put_open(&mut file, bytes);
         }
@@ -475,7 +493,11 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     let published =
         !done_sync_blocked(bytes) && !open_sync_blocked(bytes) && super::sync_directory(dir);
     if bytes.starts_with("done ") {
-        return hold::after_done(dir, name, published);
+        let released = hold::after_done(dir, name, published);
+        if !published {
+            let _ = put_open(&mut file, bytes);
+        }
+        return released;
     }
     // A visible open record is not fresh zero work. Removing the name
     // would make this failed publication look finished.

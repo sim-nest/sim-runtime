@@ -14,6 +14,7 @@ use sim_lib_journal::JournalObject;
 pub(crate) enum JournalState {
     Owned,
     Absent,
+    Empty,
     Unreadable,
 }
 
@@ -46,11 +47,12 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
         return JournalState::Unreadable;
     };
     let entries = snapshot.entries();
-    // An empty snapshot has no head. The parent of a change-scoped journal
-    // has this shape, and the law publish still installs into it. A rival
+    // An empty snapshot is a directory that exists and has no head. The
+    // parent of a change-scoped journal has this shape. It is not a missing
+    // directory: a later repair records open before it publishes. A rival
     // head has entries that do not match and refuses below.
     if entries.is_empty() {
-        return JournalState::Absent;
+        return JournalState::Empty;
     }
     if entries.len() != 1 {
         return JournalState::Unreadable;
