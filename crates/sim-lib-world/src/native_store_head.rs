@@ -280,7 +280,7 @@ fn rewrite_lock(file: &File, dir: &File) -> bool {
     };
     opened.st_dev == named.st_dev
         && opened.st_ino == named.st_ino
-        && matches!(read_generation(file), GenerationRead::Ready(_))
+        && super::stage::note_minted(file)
 }
 
 fn install_lock(dir: &File) -> Option<()> {

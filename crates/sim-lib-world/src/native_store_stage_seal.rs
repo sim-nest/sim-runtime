@@ -9,9 +9,31 @@
 //! published before its seal leaves that prior seal in place, and the
 //! backup stays readable. An unreadable primary seal is not a backup.
 
+use std::cell::RefCell;
 use std::fs::File;
 
 use super::Seal;
+
+thread_local! {
+    static MINTED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(in super::super) fn note_minted(lock: &File) -> bool {
+    let super::super::head::GenerationRead::Ready(id) = super::super::head::read_generation(lock)
+    else {
+        return false;
+    };
+    MINTED.with(|cell| *cell.borrow_mut() = Some(id));
+    true
+}
+
+fn minted_here(lock: &File) -> bool {
+    let super::super::head::GenerationRead::Ready(id) = super::super::head::read_generation(lock)
+    else {
+        return false;
+    };
+    MINTED.with(|cell| cell.borrow().as_deref() == Some(id.as_str()))
+}
 
 pub(super) fn witnessed(dir: &File, lock: &File) -> Option<Vec<u8>> {
     if matches!(
@@ -115,11 +137,13 @@ pub(super) fn read_prior(dir: &File, lock: &File) -> Option<super::Prior> {
         });
     }
     let parsed = super::super::head::parse(&entry)?;
-    matches!(
-        super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation),
-        super::super::head::LockMatch::Yes
-    )
-    .then(|| super::Prior {
+    let matched = super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation);
+    let fresh_lock =
+        matches!(matched, super::super::head::LockMatch::Different) && minted_here(lock);
+    if !matches!(matched, super::super::head::LockMatch::Yes) && !fresh_lock {
+        return None;
+    }
+    Some(super::Prior {
         bytes: entry,
         laws: Vec::new(),
         sealed: false,

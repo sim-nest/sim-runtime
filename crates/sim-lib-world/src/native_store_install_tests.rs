@@ -390,8 +390,11 @@ fn a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail() {
     let seal = dir.join("seal");
     let mut bytes = fs::read(&seal).expect("seal");
     bytes[7] ^= 1;
-    fs::write(&seal, bytes).expect("plant");
+    fs::write(&seal, &bytes).expect("plant");
     fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).expect("mode");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let head = fs::read(dir.join("head")).expect("head");
+    let backup = fs::read(dir.join("seal.bak")).expect("backup");
     let failed = super::fact(&super::spawn_env(
         &dir,
         "honest",
@@ -403,7 +406,14 @@ fn a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail() {
         ],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(dir.join("converge-honest").is_file(), "marker removed");
+    assert!(
+        !dir.join("converge-honest").exists(),
+        "a backup witness kept the refused marker"
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert_eq!(fs::read(dir.join("head")).expect("head"), head);
+    assert_eq!(fs::read(&seal).expect("seal"), bytes);
+    assert_eq!(fs::read(dir.join("seal.bak")).expect("backup"), backup);
     let _ = fs::remove_dir_all(dir);
 }
 
