@@ -12,7 +12,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-use rustix::fs::{AtFlags, fstat, statat};
+use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
 use rustix::io::Errno;
 
 pub(super) fn sync_marker_read(file: &File) -> bool {
@@ -151,4 +151,31 @@ fn marker_unlink_blocked() -> bool {
     }
     #[cfg(not(test))]
     false
+}
+
+pub(super) fn hide_new_marker(dir: &File, lock: &File, name: &str) {
+    if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
+        return;
+    }
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return;
+    };
+    let file = File::from(fd);
+    if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
+        return;
+    }
+    drop_marker(dir, name, &file);
+}
+
+fn marker_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    if super::hooks::marker_lock_unreadable() {
+        return super::LockHold::Unreadable;
+    }
+    super::lock_hold(dir, lock)
 }

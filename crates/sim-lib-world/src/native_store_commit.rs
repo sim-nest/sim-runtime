@@ -51,7 +51,7 @@ pub(super) fn commit_case(
         super::LockHold::Replaced => return false,
         super::LockHold::Unreadable => {
             if published_marker {
-                hide_new_marker(dir, lock, &name);
+                super::spoil::hide_new_marker(dir, lock, &name);
             }
             return false;
         }
@@ -65,7 +65,7 @@ pub(super) fn commit_case(
         WriterView::Replaced => return false,
         WriterView::Unreadable => {
             if published_marker {
-                hide_new_marker(dir, lock, &name);
+                super::spoil::hide_new_marker(dir, lock, &name);
             }
             return false;
         }
@@ -80,7 +80,7 @@ pub(super) fn commit_case(
         || !matches!(super::classify(dir, &name), super::MarkerKind::Committed)
     {
         if published_marker && !replaced {
-            hide_new_marker(dir, lock, &name);
+            super::spoil::hide_new_marker(dir, lock, &name);
         }
         return false;
     }
@@ -88,7 +88,7 @@ pub(super) fn commit_case(
         LinePublish::Replaced => false,
         LinePublish::Failed => {
             if published_marker {
-                hide_new_marker(dir, lock, &name);
+                super::spoil::hide_new_marker(dir, lock, &name);
             }
             false
         }
@@ -101,39 +101,12 @@ pub(super) fn commit_case(
             }
             let held = matches!(view, WriterView::Held);
             if published_marker && !held {
-                hide_new_marker(dir, lock, &name);
+                super::spoil::hide_new_marker(dir, lock, &name);
             }
             held
         }
         LinePublish::Standing => true,
     }
-}
-
-fn hide_new_marker(dir: &File, lock: &File, name: &str) {
-    if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
-        return;
-    }
-    let Ok(fd) = openat(
-        dir,
-        name,
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return;
-    };
-    let file = File::from(fd);
-    if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
-        return;
-    }
-    super::spoil::drop_marker(dir, name, &file);
-}
-
-fn marker_hold(dir: &File, lock: &File) -> super::LockHold {
-    #[cfg(test)]
-    if super::hooks::marker_lock_unreadable() {
-        return super::LockHold::Unreadable;
-    }
-    super::lock_hold(dir, lock)
 }
 
 fn detach_prior_guard(dir: &File) -> bool {
@@ -186,8 +159,15 @@ fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
         super::stage::Observed::Sealed(entries, generation) => (entries, generation),
     };
     let name = format!("{kind}-{case}");
+    let marker = super::classify(dir, &name);
+    if matches!(marker, super::MarkerKind::Unreadable) {
+        return match super::dir::view_hold(dir, lock) {
+            super::LockHold::Replaced => WriterView::Replaced,
+            super::LockHold::Same | super::LockHold::Unreadable => WriterView::Unreadable,
+        };
+    }
     let matched = entries.iter().any(|entry| entry == &name)
-        && matches!(super::classify(dir, &name), super::MarkerKind::Committed);
+        && matches!(marker, super::MarkerKind::Committed);
     if !matched || !super::same_generation(lock, &generation) {
         return WriterView::Missing;
     }

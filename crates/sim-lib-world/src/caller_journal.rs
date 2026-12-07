@@ -205,6 +205,10 @@ fn named(kind: &str, case: &str) -> bool {
     })
 }
 
+#[path = "caller_journal_claim.rs"]
+mod journal_claim;
+pub(crate) use journal_claim::{JournalState, journal_state};
+
 #[cfg(test)]
 mod tests {
     use std::fs;

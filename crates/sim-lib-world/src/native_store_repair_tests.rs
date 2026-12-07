@@ -156,6 +156,163 @@ fn seal_gap(name: &str, label: &str, env: &[(&str, &str)], keep_seal: bool) {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_failed_repair_identity_is_not_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::repair::a_failed_repair_identity_is_not_zero_work";
+    done_sync_gap(name);
+    ledger_gap(name);
+    head_gap(name);
+    journal_gap(name);
+    marker_read_gap(name);
+}
+
+fn done_sync_gap(name: &str) {
+    let dir = super::scratch("repair-done-sync");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let record = fs::read(repair_file(&dir)).expect("record");
+    assert!(
+        record.starts_with(b"open "),
+        "a failed done sync stayed done: {record:?}"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn ledger_gap(name: &str) {
+    let dir = super::scratch("repair-ledger");
+    deliver(&dir, name);
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let journal = tree(&dir.join("caller"));
+    let flipped = flip_publication(&ledger);
+    fs::write(dir.join("ledger"), &flipped).expect("flip");
+    fs::set_permissions(dir.join("ledger"), fs::Permissions::from_mode(0o600)).expect("mode");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("done")
+            .starts_with(b"done "),
+        "a ledger repair skipped its record"
+    );
+    assert_ne!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert_eq!(tree(&dir.join("caller")), journal);
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn head_gap(name: &str) {
+    let dir = super::scratch("repair-head");
+    deliver(&dir, name);
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_REPAIR_HEAD", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!repair_file(&dir).exists(), "a head read opened a repair");
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn journal_gap(name: &str) {
+    let dir = super::scratch("repair-journal");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_JOURNAL_SNAPSHOT", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !repair_file(&dir).exists(),
+        "a snapshot error repaired without a record"
+    );
+    assert!(
+        !dir.join("deliver-native").exists(),
+        "the marker was repaired"
+    );
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("done")
+            .starts_with(b"done ")
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn marker_read_gap(name: &str) {
+    let dir = super::scratch("repair-marker-read");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_SECOND_MARKER_READ", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("open")
+            .starts_with(b"open "),
+        "a failed marker read closed the repair"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn deliver(dir: &Path, name: &str) {
+    let first = super::fact(&super::spawn(dir, "native", name));
+    assert_eq!(super::value(&first, "noop"), "false");
+    assert!(!repair_file(dir).exists(), "the original wrote a repair");
+}
+
+fn flip_publication(bytes: &[u8]) -> Vec<u8> {
+    let mut owned = bytes.to_vec();
+    let pos = owned
+        .windows(4)
+        .position(|window| window == b"pub ")
+        .expect("publication");
+    let index = pos + 4;
+    owned[index] = if owned[index] == b'a' { b'b' } else { b'a' };
+    owned
+}
+
 fn repair_file(dir: &Path) -> std::path::PathBuf {
     dir.join("repair-deliver-native")
 }

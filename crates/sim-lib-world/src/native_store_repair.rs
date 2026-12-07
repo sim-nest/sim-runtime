@@ -31,6 +31,12 @@ enum Begin {
     Refuse,
 }
 
+enum Ready {
+    Intact,
+    Repair,
+    Unreadable,
+}
+
 pub(super) fn retain(root: &std::path::Path, kind: &str, case: &str) -> bool {
     let Some(dir) = super::open_state(root, true) else {
         return false;
@@ -48,7 +54,7 @@ pub(super) fn retain(root: &std::path::Path, kind: &str, case: &str) -> bool {
     };
     let name = format!("{kind}-{case}");
     let committed = match super::classify(&dir, &name) {
-        super::MarkerKind::Foreign => false,
+        super::MarkerKind::Foreign | super::MarkerKind::Unreadable => false,
         seen => super::commit::commit_case(&dir, &lock, kind, case, seen),
     };
     if !committed {
@@ -68,8 +74,11 @@ pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
 }
 
 fn begin(dir: &File, kind: &str, case: &str) -> Begin {
-    if !crate::converge::caller_journal::owns(kind, case, None) {
-        return Begin::Ready;
+    use crate::converge::caller_journal::{JournalState, journal_state};
+    match journal_state(kind, case) {
+        JournalState::Unreadable => return Begin::Refuse,
+        JournalState::Absent => return Begin::Ready,
+        JournalState::Owned => {}
     }
     match read_record(dir, kind, case) {
         Record::Unreadable => Begin::Refuse,
@@ -80,8 +89,10 @@ fn begin(dir: &File, kind: &str, case: &str) -> Begin {
 }
 
 fn open_next(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
-    if receipts_ready(dir, kind, case) {
-        return Begin::Ready;
+    match ready(dir, kind, case) {
+        Ready::Intact => return Begin::Ready,
+        Ready::Unreadable => return Begin::Refuse,
+        Ready::Repair => {}
     }
     let Some(id) = previous.checked_add(1) else {
         return Begin::Refuse;
@@ -95,21 +106,52 @@ fn open_next(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
 
 fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
     let name = record_name(kind, case);
+    let open = format!("open {id}\n");
     if store(dir, &name, &format!("done {id}\n")) {
         return true;
     }
-    let _ = store(dir, &name, &format!("open {id}\n"));
+    if !store(dir, &name, &open) {
+        let _ = rewrite_existing(dir, &name, &open);
+    }
     false
 }
 
-fn receipts_ready(dir: &File, kind: &str, case: &str) -> bool {
+fn ready(dir: &File, kind: &str, case: &str) -> Ready {
     let name = format!("{kind}-{case}");
-    if !matches!(super::classify(dir, &name), super::MarkerKind::Committed) {
-        return false;
+    match super::classify(dir, &name) {
+        super::MarkerKind::Committed => {}
+        super::MarkerKind::Unreadable => return Ready::Unreadable,
+        super::MarkerKind::Absent | super::MarkerKind::Pending | super::MarkerKind::Foreign => {
+            return Ready::Repair;
+        }
     }
-    match (body(dir, "head"), body(dir, "seal")) {
-        (Some(head), Some(seal)) => head == seal && receipt(&head),
-        _ => false,
+    let head = match named(dir, "head") {
+        Named::Bytes(bytes) => bytes,
+        Named::Absent => return Ready::Repair,
+        Named::Unreadable => return Ready::Unreadable,
+    };
+    let seal = match named(dir, "seal") {
+        Named::Bytes(bytes) => bytes,
+        Named::Absent => return Ready::Repair,
+        Named::Unreadable => return Ready::Unreadable,
+    };
+    if head != seal || !receipt(&head) {
+        return Ready::Repair;
+    }
+    let ledger = match super::read_ledger(dir) {
+        None => return Ready::Unreadable,
+        Some(super::LedgerRead::Absent) => return Ready::Repair,
+        Some(super::LedgerRead::Present(bytes)) => bytes,
+    };
+    let Some(id) = seal_id(&seal) else {
+        return Ready::Repair;
+    };
+    if super::head::digest_of(&ledger) != id {
+        return Ready::Repair;
+    }
+    match super::head::parse(&ledger) {
+        Some(parsed) if parsed.laws.iter().any(|law| law == &name) => Ready::Intact,
+        _ => Ready::Repair,
     }
 }
 
@@ -174,15 +216,59 @@ fn parse_record(bytes: &[u8]) -> Record {
     }
 }
 
-fn body(dir: &File, name: &str) -> Option<Vec<u8>> {
-    let fd = openat(
+enum Named {
+    Bytes(Vec<u8>),
+    Absent,
+    Unreadable,
+}
+
+fn named(dir: &File, name: &str) -> Named {
+    #[cfg(test)]
+    if name == "head" && std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_HEAD").is_some() {
+        return Named::Unreadable;
+    }
+    let fd = match openat(
         dir,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )
-    .ok()?;
-    read_limited(&File::from(fd), 128)
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Named::Absent,
+        Err(_) => return Named::Unreadable,
+    };
+    match read_limited(&File::from(fd), 128) {
+        Some(bytes) => Named::Bytes(bytes),
+        None => Named::Unreadable,
+    }
+}
+
+fn seal_id(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let id = text
+        .strip_prefix("sha256 ")
+        .and_then(|rest| rest.strip_suffix('\n'))?;
+    (id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| id.to_owned())
+}
+
+fn rewrite_existing(dir: &File, name: &str, bytes: &str) -> bool {
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let mut file = File::from(fd);
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.write_all(bytes.as_bytes()).is_ok()
+        && file.set_len(bytes.len() as u64).is_ok()
+        && super::sync_file(&file)
 }
 
 fn read_limited(file: &File, limit: u64) -> Option<Vec<u8>> {
@@ -201,7 +287,7 @@ fn read_limited(file: &File, limit: u64) -> Option<Vec<u8>> {
 
 fn store(dir: &File, name: &str, bytes: &str) -> bool {
     let temp = super::temp_name();
-    let Some(mut file) = super::exclusive_create(dir, &temp) else {
+    let Some(mut file) = create_temp(dir, &temp, bytes) else {
         return false;
     };
     let wrote = file.write_all(bytes.as_bytes()).is_ok() && super::sync_file(&file);
@@ -216,8 +302,55 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     if !same_name(dir, name, &file) {
         return false;
     }
+    if done_sync_blocked(bytes) {
+        return false;
+    }
     super::sync_directory(dir)
 }
+
+fn create_temp(dir: &File, temp: &str, bytes: &str) -> Option<File> {
+    if revert_create_blocked(bytes) {
+        None
+    } else {
+        super::exclusive_create(dir, temp)
+    }
+}
+
+fn revert_create_blocked(bytes: &str) -> bool {
+    #[cfg(test)]
+    {
+        bytes.starts_with("open ")
+            && REVERT_BLOCKED.load(std::sync::atomic::Ordering::Relaxed)
+            && std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE").is_some()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = bytes;
+        false
+    }
+}
+
+fn done_sync_blocked(bytes: &str) -> bool {
+    #[cfg(test)]
+    {
+        if bytes.starts_with("done ")
+            && std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC").is_some()
+        {
+            REVERT_BLOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+    #[cfg(not(test))]
+    {
+        let _ = bytes;
+        false
+    }
+}
+
+#[cfg(test)]
+static REVERT_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn same_name(dir: &File, name: &str, file: &File) -> bool {
     let Ok(opened) = fstat(file) else {

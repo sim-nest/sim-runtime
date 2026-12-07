@@ -49,6 +49,7 @@ enum MarkerKind {
     Pending,
     Committed,
     Foreign,
+    Unreadable,
 }
 
 /// Records one committed case.
@@ -184,7 +185,7 @@ fn classify(dir: &File, name: &str) -> MarkerKind {
     let stat = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => stat,
         Err(Errno::NOENT) => return MarkerKind::Absent,
-        Err(_) => return MarkerKind::Foreign,
+        Err(_) => return MarkerKind::Unreadable,
     };
     if !private_file(&stat) || stat.st_size != MARKER.len() as i64 {
         return MarkerKind::Foreign;
@@ -195,25 +196,28 @@ fn classify(dir: &File, name: &str) -> MarkerKind {
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     ) else {
-        return MarkerKind::Foreign;
+        return MarkerKind::Unreadable;
     };
     let mut file = File::from(fd);
     let Ok(opened) = fstat(&file) else {
-        return MarkerKind::Foreign;
+        return MarkerKind::Unreadable;
     };
     if opened.st_dev != stat.st_dev
         || opened.st_ino != stat.st_ino
         || !private_file(&opened)
         || opened.st_size != MARKER.len() as i64
-        || !spoil::sync_marker_read(&file)
     {
         return MarkerKind::Foreign;
+    }
+    if !spoil::sync_marker_read(&file) {
+        return MarkerKind::Unreadable;
     }
     let mut buf = [0_u8; 10];
     match file.read(&mut buf) {
         Ok(10) if buf.as_slice() == MARKER => MarkerKind::Committed,
         Ok(10) if buf.as_slice() == PENDING => MarkerKind::Pending,
-        _ => MarkerKind::Foreign,
+        Ok(_) => MarkerKind::Foreign,
+        Err(_) => MarkerKind::Unreadable,
     }
 }
 
