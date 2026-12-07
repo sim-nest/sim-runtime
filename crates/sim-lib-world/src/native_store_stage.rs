@@ -226,10 +226,8 @@ pub(super) fn held_decision(
 fn standing_decision(dir: &File, lock: &File, generation: &str, matched: bool) -> HeldDecision {
     match standing_generation(lock) {
         super::head::GenerationRead::Ready(id) if id != generation => HeldDecision::Changed,
-        // A replaced lock stays. A stat error must withdraw through the
-        // descriptors this call still holds.
         super::head::GenerationRead::Ready(_) => match standing_lock(dir, lock) {
-            super::LockHold::Replaced => HeldDecision::Changed,
+            super::LockHold::Replaced => HeldDecision::Replaced,
             super::LockHold::Same if matched => HeldDecision::Ready,
             _ => HeldDecision::Rejected,
         },
@@ -239,9 +237,10 @@ fn standing_decision(dir: &File, lock: &File, generation: &str, matched: bool) -
 
 fn standing_lock(dir: &File, lock: &File) -> super::LockHold {
     #[cfg(test)]
-    if super::hooks::standing_lock_unreadable() {
-        return super::LockHold::Unreadable;
+    {
+        super::dir::standing_lock_hold(dir, lock)
     }
+    #[cfg(not(test))]
     super::lock_hold(dir, lock)
 }
 

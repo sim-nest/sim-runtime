@@ -18,6 +18,7 @@ use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, fstat, mkdirat, openat, renameat_with,
     statat, unlinkat,
 };
+use rustix::io::Errno;
 
 pub(super) fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
     let temp = super::temp_name();
@@ -391,14 +392,24 @@ pub(super) fn open_exclusive(dir: &File, name: &str) -> FreshCreate {
         return FreshCreate::Absent;
     }
     #[cfg(test)]
+    if super::hooks::consume_linked_absent() {
+        return open_error(dir, name, Errno::NOSPC);
+    }
+    #[cfg(test)]
+    if super::hooks::consume_prelink_absent() {
+        return open_error(dir, name, Errno::NOENT);
+    }
+    #[cfg(test)]
     if super::hooks::consume_linked_open_fail() {
-        let _ = openat(
+        return match openat(
             dir,
             name,
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
-        );
-        return open_error(dir, name);
+        ) {
+            Ok(_) => open_error(dir, name, Errno::IO),
+            Err(err) => open_error(dir, name, err),
+        };
     }
     let fd = match openat(
         dir,
@@ -407,17 +418,55 @@ pub(super) fn open_exclusive(dir: &File, name: &str) -> FreshCreate {
         Mode::from_raw_mode(0o600),
     ) {
         Ok(fd) => fd,
-        Err(_) => return open_error(dir, name),
+        Err(err) => return open_error(dir, name, err),
     };
     finish_create(dir, name, File::from(fd))
 }
 
-fn open_error(dir: &File, name: &str) -> FreshCreate {
-    if super::name_absent(dir, name) {
-        FreshCreate::Absent
-    } else {
+fn open_error(dir: &File, name: &str, err: Errno) -> FreshCreate {
+    if follows_link(err) || !super::name_absent(dir, name) {
         FreshCreate::Retained
+    } else {
+        FreshCreate::Absent
     }
+}
+
+pub(super) fn hold_temp(
+    dir: &File,
+    lock: &File,
+    name: &str,
+    file: &File,
+) -> Option<super::head::HeadPut> {
+    match super::lock_hold(dir, lock) {
+        super::LockHold::Same => None,
+        super::LockHold::Replaced => Some(super::head::removed_temp(dir, name, file, true)),
+        super::LockHold::Unreadable => Some(super::head::removed_temp(dir, name, file, false)),
+    }
+}
+
+fn follows_link(err: Errno) -> bool {
+    !matches!(
+        err,
+        Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::NAMETOOLONG | Errno::EXIST
+    )
+}
+
+#[cfg(test)]
+pub(super) fn standing_lock_hold(dir: &File, lock: &File) -> super::LockHold {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_BEFORE_STANDING").is_some() {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            super::hooks::replace_lock_now(dir);
+        }
+    }
+    if super::hooks::standing_lock_unreadable() {
+        return super::LockHold::Unreadable;
+    }
+    let hold = super::lock_hold(dir, lock);
+    if matches!(hold, super::LockHold::Replaced) {
+        super::hooks::arm_lock_stat_off();
+    }
+    hold
 }
 
 fn finish_create(dir: &File, name: &str, file: File) -> FreshCreate {

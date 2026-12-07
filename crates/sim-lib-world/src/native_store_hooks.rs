@@ -570,14 +570,31 @@ pub(super) fn consume_create_open() -> bool {
 
 static LINKED_OPEN_FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static LINKED_ABSENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PRELINK_ABSENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(super) fn arm_linked_open_fail() {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_OPEN_AFTER_LINK").is_some() {
         LINKED_OPEN_FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_OPEN_LINKED_ABSENT").is_some() {
+        LINKED_ABSENT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_OPEN_PRELINK_ABSENT").is_some() {
+        PRELINK_ABSENT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 pub(super) fn consume_linked_open_fail() -> bool {
     LINKED_OPEN_FAIL.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn consume_linked_absent() -> bool {
+    LINKED_ABSENT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn consume_prelink_absent() -> bool {
+    PRELINK_ABSENT.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(super) fn replace_before_post_marker(dir: &File) {

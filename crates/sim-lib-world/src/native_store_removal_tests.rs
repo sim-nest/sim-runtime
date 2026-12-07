@@ -384,3 +384,124 @@ fn a_linked_open_error_keeps_the_head() {
     temp_kept(&dir);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_replaced_standing_keeps_the_marker() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_standing_keeps_the_marker";
+    let dir = super::scratch("replaced-standing");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_STANDING", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "the replaced lock removed the marker"
+    );
+    assert!(
+        dir.join("head").is_file(),
+        "the replaced lock removed the head"
+    );
+    assert!(
+        dir.join("seal").is_file(),
+        "the replaced lock removed the seal"
+    );
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_before_rename_keeps_the_ledger() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_before_rename_keeps_the_ledger";
+    let dir = super::scratch("replaced-before-rename");
+    prior_honest(&dir, name);
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_first_install_replacement_keeps_the_ledger() {
+    if child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::removal::a_first_install_replacement_keeps_the_ledger";
+    let dir = super::scratch("first-install-replaced");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    law_kept(&dir);
+    assert!(!dir.join("head").exists(), "the head was published");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_linked_absent_error_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_linked_absent_error_keeps_the_head";
+    let dir = super::scratch("linked-absent");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_OPEN_LINKED_ABSENT", "1")],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("head").is_file(),
+        "a post-link open error removed the head"
+    );
+    assert!(!dir.join("seal").exists(), "the seal was published");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_prelink_absent_error_drops_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_prelink_absent_error_drops_the_head";
+    let dir = super::scratch("prelink-absent");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_OPEN_PRELINK_ABSENT", "1")],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("head").exists(),
+        "a pre-link absence kept the head"
+    );
+    assert!(
+        !dir.join("ledger").exists(),
+        "a pre-link absence kept the first ledger"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

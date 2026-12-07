@@ -29,7 +29,6 @@ pub(super) enum HeadPut {
     Unconfirmed,
     Rejected,
     Changed,
-    /// A removal is partial or not durable. The prior ledger stays.
     Unsynced,
 }
 
@@ -340,18 +339,18 @@ pub(super) fn publish_head(
         || !super::sync_file(&file)
         || !super::sync_directory(dir)
     {
-        return removed_temp(dir, &temp, &file);
+        return removed_temp(dir, &temp, &file, false);
     }
-    if !super::lock_bound(dir, lock) {
-        return removed_temp(dir, &temp, &file);
+    if let Some(put) = super::dir::hold_temp(dir, lock, &temp, &file) {
+        return put;
     }
     #[cfg(test)]
     super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_HEAD", false);
-    if !super::lock_bound(dir, lock) {
-        return removed_temp(dir, &temp, &file);
+    if let Some(put) = super::dir::hold_temp(dir, lock, &temp, &file) {
+        return put;
     }
     if renameat_with(dir, temp.as_str(), dir, HEAD, RenameFlags::empty()).is_err() {
-        return removed_temp(dir, &temp, &file);
+        return removed_temp(dir, &temp, &file, false);
     }
     #[cfg(test)]
     super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", true);
@@ -417,7 +416,7 @@ fn publish_seal(
         super::LockHold::Unreadable => {
             #[cfg(test)]
             super::hooks::arm_replace_during_sync();
-            if !matches!(removed_temp(dir, &temp, &file), HeadPut::Absent) {
+            if !matches!(removed_temp(dir, &temp, &file, false), HeadPut::Absent) {
                 return HeadPut::Unsynced;
             }
             if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
@@ -499,14 +498,12 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
     }
     #[cfg(test)]
     super::hooks::drop_seal_before_release(dir);
-    // An already-absent seal still allows the head removal below.
     let seal_kept = !super::name_absent(dir, SEAL);
     if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
         return HeadPut::Unconfirmed;
     }
     #[cfg(test)]
     super::hooks::replace_lock_during_release(dir);
-    // The head stays once the lock inode has changed. A stat error does not.
     match super::stage::release_hold(dir, lock) {
         super::LockHold::Replaced => return HeadPut::Unconfirmed,
         super::LockHold::Same | super::LockHold::Unreadable => {}
@@ -571,17 +568,21 @@ fn seal_write_blocked() -> bool {
 }
 
 fn drop_after_temp(dir: &File, lock: &File, head: &File, name: &str, file: &File) -> HeadPut {
-    if !matches!(removed_temp(dir, name, file), HeadPut::Absent) {
+    if !matches!(removed_temp(dir, name, file, false), HeadPut::Absent) {
         return HeadPut::Unsynced;
     }
     drop_head(dir, lock, head)
 }
 
-fn removed_temp(dir: &File, name: &str, file: &File) -> HeadPut {
-    if super::dir::temp_durably_removed(dir, name, file) {
-        HeadPut::Absent
-    } else {
+pub(super) fn removed_temp(dir: &File, name: &str, file: &File, replaced: bool) -> HeadPut {
+    if !super::dir::temp_durably_removed(dir, name, file) {
         HeadPut::Unsynced
+    } else if replaced {
+        #[cfg(test)]
+        super::hooks::arm_lock_stat_off();
+        HeadPut::Rejected
+    } else {
+        HeadPut::Absent
     }
 }
 fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
@@ -618,7 +619,6 @@ fn receipt_hold(dir: &File, lock: &File) -> super::LockHold {
 }
 
 fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Clear {
-    // A replaced lock stops. A stat error still withdraws through the held fds.
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
         return Clear::Stopped;
     }
