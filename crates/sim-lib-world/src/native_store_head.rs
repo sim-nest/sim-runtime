@@ -504,7 +504,7 @@ fn released(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
         super::LockHold::Replaced => return HeadPut::Rejected,
         super::LockHold::Same | super::LockHold::Unreadable => {}
     }
-    if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
+    if !super::dir::cleared_head(dir, head) {
         return HeadPut::Unsynced;
     }
     if withdraw_synced(dir) {
@@ -644,8 +644,6 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     }
     #[cfg(test)]
     super::hooks::replace_after_receipt_unlink(dir);
-    #[cfg(test)]
-    super::hooks::mark_withdraw_sync(dir);
     if !withdraw_synced(dir) {
         return Clear::Unsynced;
     }
@@ -664,6 +662,8 @@ fn withdraw_synced(dir: &File) -> bool {
     if super::hooks::fail_withdraw_directory_sync() {
         return false;
     }
+    #[cfg(test)]
+    super::hooks::mark_withdraw_sync(dir);
     super::sync_directory(dir)
 }
 

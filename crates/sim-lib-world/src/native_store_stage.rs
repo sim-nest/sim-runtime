@@ -640,7 +640,22 @@ pub(super) fn release_hold(dir: &File, lock: &File) -> super::LockHold {
     if super::hooks::fail_withdraw_lock_stat() {
         return super::LockHold::Unreadable;
     }
+    #[cfg(test)]
+    drop_head_on_later_release(dir);
     super::lock_hold(dir, lock)
+}
+
+#[cfg(test)]
+fn drop_head_on_later_release(dir: &File) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_HEAD_BEFORE_RELEASE").is_none() {
+        return;
+    }
+    static CALLS: AtomicU8 = AtomicU8::new(0);
+    if CALLS.fetch_add(1, Ordering::Relaxed) == 0 {
+        return;
+    }
+    let _ = rustix::fs::unlinkat(dir, "head", AtFlags::empty());
 }
 
 pub(super) fn stat_hold(dir: &File, lock: &File, env: &str) -> super::LockHold {

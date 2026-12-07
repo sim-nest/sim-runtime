@@ -529,3 +529,78 @@ fn an_unreadable_head_does_not_sync_or_roll_back() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_released_absent_head_syncs_before_rollback() {
+    if role_child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::install::a_released_absent_head_syncs_before_rollback";
+    let dir = super::scratch("released-absent-head");
+    let first = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    super::write_private(&dir.join("converge-honest"));
+    let prior = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_DROP_HEAD_BEFORE_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("withdraw-synced").is_file(),
+        "release skipped the directory sync"
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior);
+    assert!(
+        dir.join("converge-honest").is_file(),
+        "marker cleanup removed the committed marker"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unreadable_released_head_does_not_roll_back() {
+    if role_child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::install::an_unreadable_released_head_does_not_roll_back";
+    let dir = super::scratch("released-unreadable-head");
+    let first = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    super::write_private(&dir.join("converge-honest"));
+    let prior = fs::read(dir.join("ledger")).expect("ledger");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_POST_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_DROP_HEAD_BEFORE_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_UNREADABLE_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("withdraw-synced").exists(),
+        "an unreadable head stat synced the removal"
+    );
+    assert_ne!(
+        fs::read(dir.join("ledger")).expect("ledger"),
+        prior,
+        "an unreadable head stat rolled the ledger back"
+    );
+    assert!(
+        dir.join("converge-honest").is_file(),
+        "marker cleanup removed the committed marker"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

@@ -69,9 +69,17 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     if !super::native_store::ensure_private_root(root) {
         return false;
     }
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_WIDEN_AFTER_ENSURE").is_some() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
+    }
     let dir = operation_dir(root, kind, case, change);
     if owns_in(root, kind, case, change) {
         return true;
+    }
+    if super::native_store::open_state(root, false).is_none() {
+        return false;
     }
     let Some(journal) = open(&dir) else {
         return false;
@@ -537,7 +545,32 @@ mod tests {
         assert_eq!(value(&retry, "reason"), "native-unretained");
         assert_eq!(unix_mode(&root), 0o755);
         assert!(!root.join(".lock").exists(), "a widened root gained a lock");
+        let between = absent_root("widen-between");
+        let refused = fact(&spawn_env(
+            &between,
+            "commit",
+            name,
+            &[("SIM_WORLD_NATIVE_WIDEN_AFTER_ENSURE", "1")],
+        ));
+        assert_eq!(value(&refused, "reason"), "native-unretained");
+        assert_eq!(unix_mode(&between), 0o755);
+        assert!(
+            !operation_dir(&between, "deliver", "native", Some(CHANGE_A)).exists(),
+            "a rejected root published a journal"
+        );
+        assert!(
+            !between.join(".lock").exists(),
+            "a rejected root gained a lock"
+        );
+        let missed = fact(&spawn(&between, "read", name));
+        assert_eq!(value(&missed, "reason"), "native-uncommitted");
+        assert_eq!(unix_mode(&between), 0o755);
+        assert!(
+            !operation_dir(&between, "deliver", "native", Some(CHANGE_A)).exists(),
+            "the reader published a journal"
+        );
         let _ = fs::remove_dir_all(root.parent().expect("parent"));
+        let _ = fs::remove_dir_all(between.parent().expect("parent"));
     }
 
     fn absent_root(name: &str) -> PathBuf {
