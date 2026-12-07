@@ -568,6 +568,40 @@ pub(super) fn consume_create_open() -> bool {
     CREATE_OPEN.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+static LINKED_OPEN_FAIL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_linked_open_fail() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_OPEN_AFTER_LINK").is_some() {
+        LINKED_OPEN_FAIL.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_linked_open_fail() -> bool {
+    LINKED_OPEN_FAIL.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn replace_before_post_marker(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_BEFORE_POST_MARKER").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    replace_lock_now(dir);
+}
+
+pub(super) fn replace_after_receipt_unlink(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_AFTER_RECEIPT_UNLINK").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    replace_lock_now(dir);
+}
+
 pub(super) fn fail_seal_write() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_WRITE").is_some()
 }

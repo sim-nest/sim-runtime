@@ -394,6 +394,8 @@ fn publish_seal(
     let temp = super::temp_name();
     #[cfg(test)]
     super::hooks::arm_create_stat("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE_STAT");
+    #[cfg(test)]
+    super::hooks::arm_linked_open_fail();
     let mut file = match super::dir::open_exclusive(dir, &temp) {
         super::dir::FreshCreate::Created(file) => file,
         super::dir::FreshCreate::Retained => return HeadPut::Unsynced,
@@ -471,6 +473,7 @@ fn publish_seal(
     match super::commit::finish_install(dir, lock, head, &file, kind, case, installed) {
         super::commit::Install::Ready => HeadPut::Durable,
         super::commit::Install::Changed => HeadPut::Changed,
+        super::commit::Install::Replaced => HeadPut::Rejected,
         super::commit::Install::Rejected => {
             put_cleared(dir, lock, head, &file, HeadPut::Unconfirmed)
         }
@@ -639,13 +642,15 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     if !(super::unlink_if_same(dir, HEAD, head) && super::name_absent(dir, HEAD)) {
         return Clear::Unsynced;
     }
-    if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
-        return Clear::Stopped;
-    }
+    #[cfg(test)]
+    super::hooks::replace_after_receipt_unlink(dir);
     #[cfg(test)]
     super::hooks::mark_withdraw_sync(dir);
     if !withdraw_synced(dir) {
         return Clear::Unsynced;
+    }
+    if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
+        return Clear::Stopped;
     }
     if super::name_absent(dir, SEAL) && super::name_absent(dir, HEAD) {
         Clear::Synced

@@ -12,6 +12,10 @@ fn child() -> bool {
             super::print_record(&crate::converge::run("preserve").expect("preserve"));
             true
         }
+        Some("honest") => {
+            super::print_record(&crate::converge::run("honest").expect("honest"));
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
@@ -223,5 +227,160 @@ fn a_replaced_during_temp_sync_keeps_the_head() {
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert!(dir.join("head").exists(), "the head was removed");
     law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn prior_honest(dir: &Path, name: &str) {
+    let first = super::fact(&super::spawn(dir, "honest", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&first, "invokes"), "0");
+}
+
+fn prior_head_restored(dir: &Path) {
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-honest".len())
+            .any(|window| window == b"converge-honest"),
+        "the prior ledger was not restored"
+    );
+    assert!(
+        !ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "the failed law replaced the prior ledger"
+    );
+    assert_eq!(
+        fs::read(dir.join("head")).expect("prior head"),
+        fs::read(dir.join("head.bak")).expect("backup head"),
+        "the prior head was not restored"
+    );
+    assert!(
+        dir.join("seal").is_file(),
+        "the prior seal was not restored"
+    );
+}
+
+#[test]
+fn a_unreadable_stat_restores_the_prior_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_unreadable_stat_restores_the_prior_head";
+    let dir = super::scratch("prior-head-seal-create");
+    prior_honest(&dir, name);
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    prior_head_restored(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_unreadable_stat_after_head_sync_restores_the_prior_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_unreadable_stat_after_head_sync_restores_the_prior_head";
+    let dir = super::scratch("prior-head-sync");
+    prior_honest(&dir, name);
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    prior_head_restored(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_lock_keeps_the_receipts() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_lock_keeps_the_receipts";
+    let dir = super::scratch("replaced-post-marker");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_POST_MARKER", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("head").is_file(),
+        "the replacement removed the head"
+    );
+    assert!(
+        dir.join("seal").is_file(),
+        "the replacement removed the seal"
+    );
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "the replacement removed the marker"
+    );
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_receipt_sync_precedes_the_replacement() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_receipt_sync_precedes_the_replacement";
+    let dir = super::scratch("receipt-sync-before-replace");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_AFTER_RECEIPT_UNLINK", "1"),
+            ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the withdrawn head remained");
+    assert!(!dir.join("seal").exists(), "the withdrawn seal remained");
+    assert!(
+        dir.join("withdraw-synced").is_file(),
+        "the directory sync did not run"
+    );
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_linked_open_error_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_linked_open_error_keeps_the_head";
+    let dir = super::scratch("linked-open-error");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_OPEN_AFTER_LINK", "1")],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("head").is_file(),
+        "the open error removed the head"
+    );
+    assert!(!dir.join("seal").exists(), "the seal was published");
+    law_kept(&dir);
+    temp_kept(&dir);
     let _ = fs::remove_dir_all(dir);
 }

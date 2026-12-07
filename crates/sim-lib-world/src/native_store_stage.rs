@@ -4,11 +4,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Sealed payload and the previous sealed copy.
-//!
-//! A publication keeps the ledger, head, and seal that name the current
-//! install until the next seal is durable. The copy stays readable when a
-//! later write replaces the primary names and then fails. A read or sync
-//! failure is not the absence of that copy.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -167,6 +162,7 @@ pub(super) enum HeldDecision {
     Ready,
     Changed,
     Rejected,
+    Replaced,
 }
 
 pub(super) fn held_decision(
@@ -197,8 +193,10 @@ pub(super) fn held_decision(
         && entries
             .iter()
             .all(|entry| matches!(super::classify(dir, entry), super::MarkerKind::Committed));
-    if !markers || !super::lock_bound(dir, lock) {
-        return HeldDecision::Rejected;
+    match (markers, post_marker_hold(dir, lock)) {
+        (true, super::LockHold::Same) => {}
+        (_, super::LockHold::Replaced) => return HeldDecision::Replaced,
+        _ => return HeldDecision::Rejected,
     }
     #[cfg(test)]
     super::hooks::rewrite_generation(lock);
@@ -249,7 +247,7 @@ fn standing_lock(dir: &File, lock: &File) -> super::LockHold {
 
 fn standing_generation(lock: &File) -> super::head::GenerationRead {
     #[cfg(test)]
-    if fail_standing_generation() {
+    if super::hooks::fail_standing_generation() {
         return super::head::GenerationRead::Unreadable;
     }
     #[cfg(test)]
@@ -257,9 +255,15 @@ fn standing_generation(lock: &File) -> super::head::GenerationRead {
     super::head::read_generation(lock)
 }
 
-#[cfg(test)]
-fn fail_standing_generation() -> bool {
-    super::hooks::fail_standing_generation()
+fn post_marker_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    super::hooks::replace_before_post_marker(dir);
+    let hold = super::lock_hold(dir, lock);
+    #[cfg(test)]
+    if matches!(hold, super::LockHold::Replaced) {
+        super::hooks::arm_lock_stat_off();
+    }
+    hold
 }
 
 pub(super) fn held_view(
@@ -353,12 +357,8 @@ pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
     matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
 
-/// Puts `head.bak` and `seal.bak` back when they name the primary ledger.
-///
-/// The primary ledger bytes stay where they are. A backup ledger is not
-/// copied over an entry publication id that rollback already restored.
 pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> bool {
-    if !super::lock_bound(dir, lock) {
+    if !super::lock_kept(dir, lock) {
         return false;
     }
     match seal_of(dir, lock, PRIMARY) {
@@ -373,16 +373,16 @@ pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> bool {
     if !receipt_is(dir, BAK.1, receipt.as_bytes()) || !receipt_is(dir, BAK.2, receipt.as_bytes()) {
         return false;
     }
-    if !copy_name(dir, BAK.1, PRIMARY.1) || !super::lock_bound(dir, lock) {
+    if !copy_name(dir, BAK.1, PRIMARY.1) || !super::lock_kept(dir, lock) {
         return false;
     }
     // A lock change after the head is restored must not replace seal.
-    if detach_before_seal_restore(dir) || !super::lock_bound(dir, lock) {
+    if detach_before_seal_restore(dir) || !super::lock_kept(dir, lock) {
         return false;
     }
     copy_name(dir, BAK.2, PRIMARY.2)
         && super::sync_directory(dir)
-        && super::lock_bound(dir, lock)
+        && super::lock_kept(dir, lock)
         && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
 

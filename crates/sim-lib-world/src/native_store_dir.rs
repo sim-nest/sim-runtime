@@ -390,6 +390,16 @@ pub(super) fn open_exclusive(dir: &File, name: &str) -> FreshCreate {
     if super::hooks::consume_create_open() {
         return FreshCreate::Absent;
     }
+    #[cfg(test)]
+    if super::hooks::consume_linked_open_fail() {
+        let _ = openat(
+            dir,
+            name,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        );
+        return open_error(dir, name);
+    }
     let fd = match openat(
         dir,
         name,
@@ -397,9 +407,17 @@ pub(super) fn open_exclusive(dir: &File, name: &str) -> FreshCreate {
         Mode::from_raw_mode(0o600),
     ) {
         Ok(fd) => fd,
-        Err(_) => return FreshCreate::Absent,
+        Err(_) => return open_error(dir, name),
     };
     finish_create(dir, name, File::from(fd))
+}
+
+fn open_error(dir: &File, name: &str) -> FreshCreate {
+    if super::name_absent(dir, name) {
+        FreshCreate::Absent
+    } else {
+        FreshCreate::Retained
+    }
 }
 
 fn finish_create(dir: &File, name: &str, file: File) -> FreshCreate {

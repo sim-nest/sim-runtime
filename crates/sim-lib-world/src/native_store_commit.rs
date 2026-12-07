@@ -21,22 +21,17 @@ pub(super) fn commit_case(
     seen: super::MarkerKind,
 ) -> bool {
     let name = format!("{kind}-{case}");
-    // An absent ledger with a receipt or backup still on disk is not a
-    // first write. A present ledger that does not parse is not one either.
+    // An absent or unreadable ledger is not a first write.
     if ledger_contains(dir, &name).is_none() {
         return false;
     }
-    // A backup seal can satisfy a later reader. This writer reports
-    // retention only when the primary head and seal match.
+    // Retain only a matching primary head and seal.
     match writer_view(dir, lock, kind, case) {
         WriterView::Held => return true,
         WriterView::Unreadable => return false,
         WriterView::Missing => {}
     }
-    // A line already stored under the current seal stays there. An
-    // unsealed ledger is not rewritten before the marker, so one pending
-    // marker cannot drop another sealed law. A marker this call creates
-    // is removed again when the seal does not land.
+    // Remove only a marker this call created when its seal does not land.
     let published_marker = if seen != super::MarkerKind::Committed {
         let expected = super::classify(dir, &name);
         if !matches!(
@@ -64,8 +59,6 @@ pub(super) fn commit_case(
             return false;
         }
     }
-    // This view runs after the marker this call published. A failed
-    // directory sync must not leave that marker for a later reader.
     #[cfg(test)]
     super::hooks::arm_second_view_sync();
     #[cfg(test)]
@@ -95,6 +88,7 @@ pub(super) fn commit_case(
         return false;
     }
     match add_line(dir, lock, kind, case) {
+        LinePublish::Replaced => false,
         LinePublish::Failed => {
             if published_marker {
                 hide_new_marker(dir, lock, &name);
@@ -160,6 +154,7 @@ pub(super) enum Install {
     Ready,
     Changed,
     Rejected,
+    Replaced,
 }
 
 pub(super) fn finish_install(
@@ -175,6 +170,7 @@ pub(super) fn finish_install(
         super::stage::HeldDecision::Ready => Install::Ready,
         super::stage::HeldDecision::Changed => Install::Changed,
         super::stage::HeldDecision::Rejected => Install::Rejected,
+        super::stage::HeldDecision::Replaced => Install::Replaced,
     }
 }
 
@@ -204,6 +200,7 @@ enum LinePublish {
     Failed,
     Already,
     Standing,
+    Replaced,
 }
 
 #[cfg(test)]
@@ -414,8 +411,8 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
             restore_prior(dir, lock, &prior.bytes);
             LinePublish::Failed
         }
+        super::head::HeadPut::Rejected => LinePublish::Replaced,
         super::head::HeadPut::Unconfirmed
-        | super::head::HeadPut::Rejected
         | super::head::HeadPut::Changed
         | super::head::HeadPut::Unsynced => LinePublish::Failed,
     }
@@ -470,6 +467,8 @@ fn replace_ledger(dir: &File, lock: &File, bytes: &[u8], prior: &[u8], commit_sy
 }
 
 fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
+    #[cfg(test)]
+    super::hooks::arm_lock_stat_off();
     if !super::lock_kept(dir, lock) {
         return;
     }
