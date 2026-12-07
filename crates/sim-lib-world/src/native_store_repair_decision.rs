@@ -7,11 +7,12 @@
 //!
 //! That decision is the synced head matching the synced ledger and the
 //! current lock. Finish compares the head and seal inodes noted at that
-//! commit. It does not read their bytes again. A failed attempt removes
-//! an open record only when those receipt names are unchanged, one look
-//! confirms the primary seal is absent, and the law is in the backup.
-//! An unreadable primary seal keeps the open record. A failed read of
-//! the primary ledger does not hide that backup.
+//! commit. It does not read their bytes again. Cleanup reads the primary
+//! ledger once and classifies that seal from the same bytes. A match or
+//! an unreadable seal keeps the open record. A verified absence can
+//! remove it when the backup names the law. A missed ledger read does
+//! not read again. It removes the open record only when the primary head
+//! still names that backup.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -79,6 +80,34 @@ pub(super) fn drop_unsynced_open(dir: &File, kind: &str, case: &str, id: u64, be
     unlink_open(dir, kind, case, id);
 }
 
+enum Look {
+    Committed,
+    Absent,
+    Unreadable,
+    Miss,
+}
+
+fn primary_look(dir: &File, lock: &File) -> Look {
+    let Some(bytes) = super::super::stage::entry_bytes(dir) else {
+        return Look::Miss;
+    };
+    match super::super::stage::seal_known(dir, lock, super::super::stage::PRIMARY, &bytes) {
+        super::super::stage::Seal::Match(_) => Look::Committed,
+        super::super::stage::Seal::Absent => Look::Absent,
+        super::super::stage::Seal::Unreadable => Look::Unreadable,
+    }
+}
+
+fn primary_head_names_backup(dir: &File) -> bool {
+    matches!(
+        (
+            super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+            super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+        ),
+        (Ok(primary), Ok(backup)) if primary == backup
+    )
+}
+
 pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64, before: &Snap) {
     let line = format!("{kind}-{case}");
     let Some(after) = snap(dir, &line) else {
@@ -87,10 +116,14 @@ pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64
     if !same_snap(before, &after) {
         return;
     }
-    // One observation. A match or an unreadable seal keeps this open.
-    let primary = super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY);
-    if !matches!(primary, super::super::stage::Seal::Absent) {
-        return;
+    match primary_look(dir, lock) {
+        Look::Committed | Look::Unreadable => return,
+        Look::Absent => {}
+        Look::Miss => {
+            if !primary_head_names_backup(dir) {
+                return;
+            }
+        }
     }
     let super::super::stage::Seal::Match(bytes) =
         super::super::stage::seal_of(dir, lock, super::super::stage::BAK)

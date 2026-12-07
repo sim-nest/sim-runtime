@@ -23,6 +23,10 @@ fn a_fresh_reader_uses_the_synced_head() {
             super::print_record(&crate::converge::run("preserve").expect("preserve"));
             return;
         }
+        Some("admit") => {
+            super::print_record(&crate::recover::run("admit").expect("admit"));
+            return;
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => {}
     }
@@ -36,6 +40,8 @@ fn a_fresh_reader_uses_the_synced_head() {
     failed_open_sync_keeps_the_readable_commit(name);
     reused_open_is_not_removed(name);
     leftover_hold_is_not_zero_work(name);
+    backup_head_is_not_zero_work(name);
+    leftover_hold_blocks_the_next_writer(name);
     cleanup_ledger_miss_keeps_the_readable_commit(name);
     missed_first_read_does_not_finish(name);
     unreadable_primary_keeps_open(name);
@@ -277,6 +283,70 @@ fn leftover_hold_is_not_zero_work(name: &str) {
         "cleanup left the new open record"
     );
     assert!(hold_exists(&dir), "cleanup removed the original hold");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn backup_head_is_not_zero_work(name: &str) {
+    let dir = super::scratch("decision-backup-head");
+    deliver(&dir, name);
+    let preserved = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "preserve")
+        .env("SIM_WORLD_NATIVE_DIR", &dir)
+        .output()
+        .expect("preserve");
+    assert!(
+        preserved.status.success(),
+        "preserve failed\n{}{}",
+        String::from_utf8_lossy(&preserved.stdout),
+        String::from_utf8_lossy(&preserved.stderr)
+    );
+    assert!(dir.join("head.bak").is_file(), "the backup head is missing");
+    fs::remove_file(dir.join("head")).expect("head");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn leftover_hold_blocks_the_next_writer(name: &str) {
+    let dir = super::scratch("decision-hold-writer");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(hold_exists(&dir), "the hold was not put back");
+    interrupt(&dir, name);
+    let retried = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&retried, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "cleanup left the new open record"
+    );
+    assert!(hold_exists(&dir), "cleanup removed the original hold");
+    let admitted = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "admit")
+        .env("SIM_WORLD_NATIVE_DIR", &dir)
+        .output()
+        .expect("admit");
+    assert!(
+        admitted.status.success(),
+        "admit failed\n{}{}",
+        String::from_utf8_lossy(&admitted.stdout),
+        String::from_utf8_lossy(&admitted.stderr)
+    );
+    let written = super::fact(&super::spawn(&dir, "native", name));
+    assert_ne!(super::value(&written, "tag"), "world/deliver-v1");
+    assert!(hold_exists(&dir), "the writer removed the hold");
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");

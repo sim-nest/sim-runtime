@@ -91,14 +91,16 @@ pub(super) fn laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
     let bytes = match seal_of(dir, lock, PRIMARY) {
         Seal::Match(bytes) => bytes,
         Seal::Unreadable => return None,
-        Seal::Absent => match seal_of(dir, lock, BAK) {
-            Seal::Match(bytes) => bytes,
-            Seal::Absent | Seal::Unreadable => return None,
-        },
+        Seal::Absent => seal::witnessed(dir, lock)?,
     };
     let parsed = super::head::parse(&bytes)?;
     super::lock_bound(dir, lock).then_some((parsed.laws, parsed.generation))
 }
+
+#[path = "native_store_stage_seal.rs"]
+mod seal;
+
+pub(super) use seal::seal_known;
 
 pub(super) enum Observed {
     Sealed(Vec<String>, String),
@@ -465,13 +467,13 @@ pub(super) fn receipts_absent(dir: &File) -> bool {
         .into_iter()
         .all(|name| {
             matches!(
-                statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW),
+                statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
                 Err(Errno::NOENT)
             )
         })
 }
 
-fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
+pub(super) fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
     #[cfg(test)]
     if super::repair::cleanup_ledger_miss() {
         return None;
@@ -483,33 +485,14 @@ fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
 }
 
 pub(super) fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
-    let bytes = match read_body(dir, names.0) {
-        Body::Bytes(bytes) => bytes,
-        Body::Absent => return Seal::Absent,
-        Body::Unreadable => return Seal::Unreadable,
-    };
-    let head = match receipt_hex(dir, names.1) {
-        Ok(text) => text,
-        Err(state) => return state,
-    };
-    let seal = match receipt_hex(dir, names.2) {
-        Ok(text) => text,
-        Err(state) => return state,
-    };
-    if head != seal || head != super::head::digest_of(&bytes) {
-        return Seal::Absent;
-    }
-    let Some(parsed) = super::head::parse(&bytes) else {
-        return Seal::Absent;
-    };
-    match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
-        super::head::LockMatch::Yes => Seal::Match(bytes),
-        super::head::LockMatch::No | super::head::LockMatch::Different => Seal::Absent,
-        super::head::LockMatch::Unreadable => Seal::Unreadable,
+    match read_body(dir, names.0) {
+        Body::Bytes(bytes) => seal_known(dir, lock, names, &bytes),
+        Body::Absent => Seal::Absent,
+        Body::Unreadable => Seal::Unreadable,
     }
 }
 
-fn receipt_hex(dir: &File, name: &str) -> Result<String, Seal> {
+pub(super) fn receipt_hex(dir: &File, name: &str) -> Result<String, Seal> {
     let bytes = match read_body(dir, name) {
         Body::Bytes(bytes) => bytes,
         Body::Absent => return Err(Seal::Absent),

@@ -162,7 +162,9 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
         (Prepared::Open(id), Record::Open(found)) if id == found => {
             primaries_sealed(&dir, &lock) && close_repair(&dir, kind, case, id)
         }
-        (Prepared::Ready, Record::Absent) => primaries_sealed(&dir, &lock),
+        (Prepared::Ready, Record::Absent) => {
+            primaries_sealed(&dir, &lock) && hold::hold_absent(&dir, kind, case)
+        }
         (Prepared::Ready, Record::Done(_)) => {
             primaries_sealed(&dir, &lock) && hold::finish_done(&dir, kind, case)
         }
