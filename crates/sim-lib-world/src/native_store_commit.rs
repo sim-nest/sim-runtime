@@ -116,7 +116,7 @@ fn hide_new_marker(dir: &File, lock: &File, name: &str) {
     let Ok(fd) = openat(
         dir,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     ) else {
         return;
@@ -125,9 +125,7 @@ fn hide_new_marker(dir: &File, lock: &File, name: &str) {
     if matches!(marker_hold(dir, lock), super::LockHold::Replaced) {
         return;
     }
-    if super::unlink_if_same(dir, name, &file) {
-        let _ = super::sync_directory(dir);
-    }
+    super::spoil::drop_marker(dir, name, &file);
 }
 
 fn marker_hold(dir: &File, lock: &File) -> super::LockHold {

@@ -131,20 +131,7 @@ fn laws(kind: &str) -> &'static [&'static str] {
 }
 
 fn retain(dir: &Path, kind: &str, case: &str) -> bool {
-    let Some(dir) = open_state(dir, true) else {
-        return false;
-    };
-    let Some(lock) = lock_file(&dir, true) else {
-        return false;
-    };
-    let name = format!("{kind}-{case}");
-    if !sync_file(&dir) {
-        return false;
-    }
-    match classify(&dir, &name) {
-        MarkerKind::Foreign => false,
-        seen => commit::commit_case(&dir, &lock, kind, case, seen),
-    }
+    repair::retain(dir, kind, case)
 }
 
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
@@ -158,7 +145,7 @@ fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
         hooks::rewrite_generation(lock);
         matched && same_generation(lock, &generation)
     });
-    held && lock_bound(dir, lock)
+    held && lock_bound(dir, lock) && repair::settled(dir, kind, case)
 }
 
 fn committed_laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
@@ -681,6 +668,9 @@ mod head;
 
 #[path = "native_store_spoil.rs"]
 mod spoil;
+
+#[path = "native_store_repair.rs"]
+mod repair;
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

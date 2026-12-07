@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{AtFlags, fstat, statat};
+use rustix::io::Errno;
 
 pub(super) fn sync_marker_read(file: &File) -> bool {
     #[cfg(test)]
@@ -32,8 +33,10 @@ pub(super) enum Spoil {
 }
 
 pub(super) fn spoil_same(dir: &File, name: &str, file: &File) -> Spoil {
-    if !ours(dir, name, file) {
-        return Spoil::Foreign;
+    match identity(dir, name, file) {
+        Identity::Other => return Spoil::Foreign,
+        Identity::Unreadable => return Spoil::Kept,
+        Identity::Same => {}
     }
     if !truncate_blocked() {
         let _ = file.set_len(0);
@@ -41,10 +44,9 @@ pub(super) fn spoil_same(dir: &File, name: &str, file: &File) -> Spoil {
     if !harmless(file) {
         overwrite(file);
     }
-    if !harmless(file) {
+    if !harmless(file) || !sync_spoiled(file) {
         return Spoil::Kept;
     }
-    let _ = super::sync_file(file);
     Spoil::Spoiled
 }
 
@@ -57,14 +59,54 @@ pub(super) fn drop_marker(dir: &File, name: &str, file: &File) {
     }
 }
 
-fn ours(dir: &File, name: &str, file: &File) -> bool {
+enum Identity {
+    Same,
+    Other,
+    Unreadable,
+}
+
+fn identity(dir: &File, name: &str, file: &File) -> Identity {
+    if seal_stat_blocked(name) {
+        return Identity::Unreadable;
+    }
     let Ok(opened) = fstat(file) else {
-        return false;
+        return Identity::Unreadable;
     };
-    let Ok(named) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) if opened.st_dev == named.st_dev && opened.st_ino == named.st_ino => {
+            Identity::Same
+        }
+        Ok(_) | Err(Errno::NOENT) => Identity::Other,
+        Err(_) => Identity::Unreadable,
+    }
+}
+
+fn sync_spoiled(file: &File) -> bool {
+    if spoil_sync_blocked() {
         return false;
-    };
-    opened.st_dev == named.st_dev && opened.st_ino == named.st_ino
+    }
+    super::sync_file(file)
+}
+
+fn seal_stat_blocked(name: &str) -> bool {
+    #[cfg(test)]
+    {
+        name == "seal" && std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_STAT").is_some()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+fn spoil_sync_blocked() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var_os("SIM_WORLD_NATIVE_FAIL_SPOIL_SYNC").is_some()
+    }
+    #[cfg(not(test))]
+    false
 }
 
 fn overwrite(file: &File) {

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+#[test]
+fn a_repair_commit_decides_fresh_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::repair::a_repair_commit_decides_fresh_zero_work";
+    marker_repair(name);
+    seal_gap(
+        name,
+        "unreadable-seal",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_STAT", "1"),
+        ],
+        true,
+    );
+    seal_gap(
+        name,
+        "unsynced-seal",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SPOIL_SYNC", "1"),
+        ],
+        false,
+    );
+}
+
+fn marker_repair(name: &str) {
+    let dir = super::scratch("repair-marker");
+    let first = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&first, "noop"), "false");
+    assert!(!repair_file(&dir).exists(), "the original wrote a repair");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let again = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&again, "noop"), "false");
+    assert!(!repair_file(&dir).exists(), "a lost ack opened a repair");
+    let journal = tree(&dir.join("caller"));
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let head = fs::read(dir.join("head")).expect("head");
+    let seal = fs::read(dir.join("seal")).expect("seal");
+    let marker = fs::read(dir.join("deliver-native")).expect("marker");
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let missed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&missed, "reason"), "native-uncommitted");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SECOND_VIEW_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("open")
+            .starts_with(b"open "),
+        "a failed repair wrote done"
+    );
+    assert_ne!(
+        fs::read(dir.join("deliver-native")).expect("marker"),
+        b"committed\n"
+    );
+    assert_eq!(fs::read(dir.join("seal")).expect("seal"), seal);
+    assert_eq!(tree(&dir.join("caller")), journal);
+    fs::write(dir.join("deliver-native"), &marker).expect("restore");
+    fs::set_permissions(
+        dir.join("deliver-native"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .expect("mode");
+    let restored = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(
+        super::value(&restored, "reason"),
+        "native-uncommitted",
+        "surviving bytes became zero work"
+    );
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("done")
+            .starts_with(b"done "),
+        "a successful repair left the attempt open"
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert_eq!(fs::read(dir.join("head")).expect("head"), head);
+    assert_eq!(fs::read(dir.join("seal")).expect("seal"), seal);
+    assert_eq!(
+        fs::read(dir.join("deliver-native")).expect("marker"),
+        marker
+    );
+    assert_eq!(tree(&dir.join("caller")), journal);
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn seal_gap(name: &str, label: &str, env: &[(&str, &str)], keep_seal: bool) {
+    let dir = super::scratch(label);
+    let first = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&first, "noop"), "false", "{label}");
+    let journal = tree(&dir.join("caller"));
+    fs::remove_file(dir.join("seal")).expect(label);
+    let failed = super::fact(&super::spawn_env(&dir, "native", name, env));
+    assert_eq!(
+        super::value(&failed, "reason"),
+        "native-unretained",
+        "{label}"
+    );
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect(label)
+            .starts_with(b"open "),
+        "{label}"
+    );
+    assert_eq!(
+        fs::metadata(dir.join("head")).expect(label).len(),
+        0,
+        "{label}"
+    );
+    let seal = fs::read(dir.join("seal")).expect(label);
+    if keep_seal {
+        assert_eq!(seal.len(), 72, "{label}");
+        assert!(seal.starts_with(b"sha256 "), "{label}");
+    }
+    assert_eq!(tree(&dir.join("caller")), journal, "{label}");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(
+        super::value(&later, "reason"),
+        "native-uncommitted",
+        "{label}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn repair_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("repair-deliver-native")
+}
+
+fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut paths: Vec<_> = fs::read_dir(dir)
+        .expect("dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            walk(root, &path, out);
+        } else {
+            let name = path
+                .strip_prefix(root)
+                .expect("prefix")
+                .to_string_lossy()
+                .into_owned();
+            out.push((name, fs::read(&path).expect("file")));
+        }
+    }
+}
