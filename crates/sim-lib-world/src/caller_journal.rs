@@ -63,6 +63,9 @@ fn owns_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
 }
 
 fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
+    if !super::native_store::ensure_private_root(root) {
+        return false;
+    }
     let dir = operation_dir(root, kind, case, change);
     if owns_in(root, kind, case, change) {
         return true;
@@ -422,6 +425,91 @@ mod tests {
         assert_eq!(value(&fixed, "noop"), "true");
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(bare);
+    }
+
+    #[test]
+    fn a_named_command_creates_a_private_root_under_umask_022() {
+        if let Ok(role) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+            let _ = rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
+            let record = match role.as_str() {
+                "commit-b" => crate::deliver::command(&["native".to_owned(), CHANGE_B.to_owned()]),
+                "commit-a" => crate::deliver::command(&["native".to_owned(), CHANGE_A.to_owned()]),
+                "read-a" => {
+                    crate::deliver::command(&["native-fixed".to_owned(), CHANGE_A.to_owned()])
+                }
+                "unscoped" | "foreign" => crate::deliver::command(&["native".to_owned()]),
+                "unscoped-read" => crate::deliver::command(&["native-fixed".to_owned()]),
+                other => panic!("unexpected child {other}"),
+            };
+            show_deliver(&record.expect("deliver"));
+            return;
+        }
+        let name = "converge::caller_journal::tests::a_named_command_creates_a_private_root_under_umask_022";
+        let root = absent_root("umask-022");
+        let commit_b = fact(&spawn(&root, "commit-b", name));
+        assert_eq!(value(&commit_b, "tag"), "world/deliver-v1");
+        assert_eq!(value(&commit_b, "noop"), "false");
+        assert_eq!(unix_mode(&root), 0o700);
+        assert!(
+            !root.join(".lock").exists(),
+            "named publication created a lock"
+        );
+        assert!(!operation_dir(&root, "deliver", "native", Some(CHANGE_A)).exists());
+        let read_a = fact(&spawn(&root, "read-a", name));
+        assert_eq!(value(&read_a, "reason"), "native-uncommitted");
+        assert!(!root.join(".lock").exists(), "a read miss created a lock");
+        assert!(!operation_dir(&root, "deliver", "native", Some(CHANGE_A)).exists());
+        assert_eq!(unix_mode(&root), 0o700);
+        let commit_a = fact(&spawn(&root, "commit-a", name));
+        assert_eq!(value(&commit_a, "tag"), "world/deliver-v1");
+        assert_eq!(value(&commit_a, "noop"), "false");
+        let wrote = fact(&spawn(&root, "unscoped", name));
+        assert_eq!(value(&wrote, "tag"), "world/deliver-v1");
+        assert_eq!(value(&wrote, "noop"), "false");
+        assert!(
+            root.join(".lock").is_file(),
+            "the unscoped writer left no lock"
+        );
+        assert!(
+            root.join("deliver-native").is_file(),
+            "the marker is missing"
+        );
+        let again = fact(&spawn(&root, "unscoped-read", name));
+        assert_eq!(value(&again, "tag"), "world/deliver-v1");
+        assert_eq!(value(&again, "noop"), "true");
+        let replay = fact(&spawn(&root, "read-a", name));
+        assert_eq!(value(&replay, "tag"), "world/deliver-v1");
+        assert_eq!(value(&replay, "noop"), "true");
+        let _ = fs::remove_dir_all(root.parent().expect("parent"));
+
+        let foreign = scratch("foreign-root").join("world-native");
+        fs::create_dir(&foreign).expect("foreign");
+        fs::set_permissions(&foreign, fs::Permissions::from_mode(0o755)).expect("mode");
+        let refused = fact(&spawn(&foreign, "foreign", name));
+        assert_eq!(value(&refused, "reason"), "native-unretained");
+        assert_eq!(unix_mode(&foreign), 0o755);
+        let named = fact(&spawn(&foreign, "commit-b", name));
+        assert_eq!(value(&named, "reason"), "native-unretained");
+        assert_eq!(unix_mode(&foreign), 0o755);
+        assert!(
+            !foreign.join(".lock").exists(),
+            "a foreign root gained a lock"
+        );
+        let _ = fs::remove_dir_all(foreign.parent().expect("parent"));
+
+        let missing = scratch("read-miss").join("world-native");
+        let miss = fact(&spawn(&missing, "read-a", name));
+        assert_eq!(value(&miss, "reason"), "native-uncommitted");
+        assert!(!missing.exists(), "a read miss created the root");
+        let _ = fs::remove_dir_all(missing.parent().expect("parent"));
+    }
+
+    fn absent_root(name: &str) -> PathBuf {
+        scratch(name).join("world-native")
+    }
+
+    fn unix_mode(path: &Path) -> u32 {
+        fs::metadata(path).expect("metadata").permissions().mode() & 0o777
     }
 
     fn spawn_change(dir: &Path, role: &str, change: &str, test: &str) -> String {

@@ -247,7 +247,7 @@ fn pending_fd(file: &File) -> bool {
         && buf.as_slice() == PENDING
 }
 
-fn open_state(path: &Path, create: bool) -> Option<File> {
+pub(super) fn open_state(path: &Path, create: bool) -> Option<File> {
     let path = plain_path(path)?;
     match open(
         &path,
@@ -268,7 +268,7 @@ fn sync_parent(path: &Path) -> Option<()> {
     sync_file(&parent).then_some(())
 }
 
-fn create_state(path: &Path) -> Option<File> {
+pub(super) fn create_state(path: &Path) -> Option<File> {
     let name = path.file_name()?;
     let parent_fd = ensure_dir(parent_path(path))?;
     dir::mkdir_private(&parent_fd, name)
@@ -675,6 +675,8 @@ pub(super) fn hex_bytes(bytes: &[u8]) -> String {
 
 #[path = "native_store_dir.rs"]
 mod dir;
+
+pub(crate) use dir::ensure_private_root;
 
 #[path = "native_store_stage.rs"]
 mod stage;

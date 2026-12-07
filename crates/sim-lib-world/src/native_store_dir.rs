@@ -20,6 +20,18 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+pub(crate) fn ensure_private_root(path: &std::path::Path) -> bool {
+    if super::open_state(path, false).is_some() {
+        return true;
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            super::create_state(path).is_some()
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
     let temp = super::temp_name();
     mkdirat(parent, temp.as_str(), Mode::from_raw_mode(0o700)).ok()?;
