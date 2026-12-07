@@ -114,6 +114,73 @@ fn a_later_seal_miss_does_not_replace_primary() {
 }
 
 #[test]
+fn a_refused_object_append_is_not_success() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_refused_object_append_is_not_success");
+    let dir = super::scratch("append-refusal");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    fs::rename(dir.join("seal"), dir.join("seal.aside")).expect("seal");
+    let admitted = super::fact(&super::spawn(&dir, "admit", &name));
+    assert_eq!(super::value(&admitted, "tag"), "world/recover-v1");
+    let objects = dir.join("caller/deliver/native/objects-v2");
+    let before = directory_names(&objects);
+    assert_eq!(before.len(), 1);
+    let previous = fs::metadata(&objects).expect("objects").permissions();
+    let mut frozen = previous.clone();
+    frozen.set_mode(0o555);
+    fs::set_permissions(&objects, frozen).expect("freeze");
+    let refused = super::fact(&super::spawn(&dir, "native", &name));
+    let after = directory_names(&objects);
+    fs::set_permissions(&objects, previous).expect("restore");
+    assert_eq!(super::value(&refused, "tag"), "world/deliver-gap-v1");
+    assert_eq!(super::value(&refused, "reason"), "native-unretained");
+    assert_eq!(after, before);
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_lost_acknowledgement_keeps_the_committed_generation() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_lost_acknowledgement_keeps_the_committed_generation");
+    let dir = super::scratch("lost-ack");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    fs::rename(dir.join("seal"), dir.join("seal.aside")).expect("seal");
+    let admitted = super::fact(&super::spawn(&dir, "admit", &name));
+    assert_eq!(super::value(&admitted, "tag"), "world/recover-v1");
+    let objects = dir.join("caller/deliver/native/objects-v2");
+    let before = directory_names(&objects);
+    let committed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_LOSE_JOURNAL_ACK", "1")],
+    ));
+    assert_eq!(super::value(&committed, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&committed, "noop"), "false");
+    let staged = staged_names(&dir);
+    assert_eq!(staged.len(), 1);
+    assert_eq!(directory_names(&objects).len(), before.len() + 1);
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let repeated = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&repeated, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&repeated, "noop"), "false");
+    assert_eq!(staged_names(&dir), staged);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_unreadable_seal_keeps_open_when_the_head_is_absent() {
     if child_handled() {
         return;
@@ -193,6 +260,16 @@ fn rewrite_lock_generation(dir: &Path) {
     file.sync_all().expect("sync");
     let after = fs::metadata(&path).expect("after");
     assert_eq!(before.ino(), after.ino());
+}
+
+fn directory_names(dir: &Path) -> Vec<String> {
+    let mut names = fs::read_dir(dir)
+        .expect("directory")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 fn staged_names(dir: &Path) -> Vec<String> {

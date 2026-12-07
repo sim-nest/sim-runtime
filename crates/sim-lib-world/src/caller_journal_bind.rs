@@ -74,9 +74,22 @@ pub(super) fn commit_payload(
         Symbol::qualified("world", "caller"),
         vec![object.id.clone()],
     );
-    journal
+    let committed = journal
         .publish(&lease, head.as_ref(), vec![object], vec![entry])
-        .is_ok()
+        .is_ok();
+    committed && !lost_acknowledgement()
+}
+
+pub(super) fn intended_payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
+    let mut bytes = super::identity(kind, case, change);
+    if let Some((name, digest)) = peek(kind, case) {
+        extend_generation(&mut bytes, &name, &digest);
+    }
+    bytes
+}
+
+pub(super) fn head_matches(journal: &Journal<HostDirJournalBackend>, expected: &[u8]) -> bool {
+    payload_bytes(journal).is_some_and(|actual| actual.as_slice() == expected)
 }
 
 pub(super) fn payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -84,11 +97,28 @@ pub(super) fn payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
     let Some(staged) = take_match(kind, case) else {
         return bytes;
     };
-    bytes.push(b'\n');
-    bytes.extend(staged.name.into_bytes());
-    bytes.push(b'\n');
-    bytes.extend(staged.digest.into_bytes());
+    extend_generation(&mut bytes, &staged.name, &staged.digest);
     bytes
+}
+
+fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
+    bytes.push(b'\n');
+    bytes.extend(name.as_bytes());
+    bytes.push(b'\n');
+    bytes.extend(digest.as_bytes());
+}
+
+fn lost_acknowledgement() -> bool {
+    #[cfg(test)]
+    {
+        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        std::env::var_os("SIM_WORLD_NATIVE_LOSE_JOURNAL_ACK").is_some()
+            && !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 pub(super) fn names(

@@ -37,9 +37,12 @@ pub(crate) fn owns(kind: &str, case: &str, change: Option<&str>) -> bool {
 ///
 /// A missing native directory in a test is process memory and publishes
 /// nothing. A production process with no home directory does not report a
-/// commit. When publication returns an error, the original head is read
-/// before the failure is accepted. A change id selects a different commit
-/// from the same law with another change, and from the law with no change.
+/// commit. When publication returns an error, success requires the head to
+/// name the exact intended generation and digest. A previous identity is
+/// not that commit. A lost acknowledgement after the head switches still
+/// counts. A refusal before the switch does not. A change id selects a
+/// different commit from the same law with another change, and from the
+/// law with no change.
 pub(crate) fn publish(kind: &str, case: &str, change: Option<&str>) -> bool {
     if !operation_name(kind, case, change) {
         return false;
@@ -81,8 +84,9 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     let Some(journal) = open(&dir) else {
         return false;
     };
+    let intended = bind::intended_payload(kind, case, change);
     bind::commit_payload(&journal, kind, case, change)
-        || open(&dir).is_some_and(|reopened| one_match(&reopened, kind, case, change))
+        || open(&dir).is_some_and(|reopened| bind::head_matches(&reopened, &intended))
 }
 
 fn one_match(
