@@ -470,7 +470,7 @@ fn replace_ledger(dir: &File, lock: &File, bytes: &[u8], prior: &[u8], commit_sy
 }
 
 fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
-    if !super::lock_bound(dir, lock) {
+    if !super::lock_kept(dir, lock) {
         return;
     }
     #[cfg(test)]
@@ -480,7 +480,7 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
         PriorSeen::Unreadable => return,
         // The ledger already matches. Losing the lock must not replace it.
         PriorSeen::Yes => {
-            if !detach_prior_guard(dir) && super::lock_bound(dir, lock) {
+            if !detach_prior_guard(dir) && super::lock_kept(dir, lock) {
                 let _ = super::stage::restore_primary_receipts(dir, lock);
             }
             return;
@@ -490,7 +490,7 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) {
     if !restore_blocked() && put_prior(dir, prior) {
         let _ = plant_empty_ledger(dir);
     }
-    if !super::lock_bound(dir, lock) {
+    if !super::lock_kept(dir, lock) {
         return;
     }
     match prior_seen(dir, prior) {

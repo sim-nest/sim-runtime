@@ -170,24 +170,14 @@ fn same_generation(lock: &File, generation_id: &str) -> bool {
 }
 
 fn exclusive_create(dir: &File, name: &str) -> Option<File> {
-    let fd = openat(
-        dir,
-        name,
-        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o600),
-    )
-    .ok()?;
-    let file = File::from(fd);
-    if fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
-        let _ = unlink_if_same(dir, name, &file);
-        return None;
+    match dir::open_exclusive(dir, name) {
+        dir::FreshCreate::Created(file) => Some(file),
+        dir::FreshCreate::Absent | dir::FreshCreate::Retained => None,
     }
-    let stat = fstat(&file).ok()?;
-    if mode_bits(stat.st_mode) != 0o600 {
-        let _ = unlink_if_same(dir, name, &file);
-        return None;
-    }
-    Some(file)
+}
+
+pub(super) fn lock_kept(dir: &File, lock: &File) -> bool {
+    !matches!(lock_hold(dir, lock), LockHold::Replaced)
 }
 
 fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
@@ -454,7 +444,7 @@ pub(super) enum LockHold {
 }
 pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
     #[cfg(test)]
-    if hooks::consume_drop_after_lock() {
+    if hooks::lock_stat_off() || hooks::consume_drop_after_lock() {
         return LockHold::Unreadable;
     }
     #[cfg(test)]
@@ -518,6 +508,10 @@ fn sync_marker_read(file: &File) -> bool {
 }
 
 fn sync_directory(file: &File) -> bool {
+    #[cfg(test)]
+    if hooks::consume_replace_during_sync() {
+        hooks::replace_lock_now(file);
+    }
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_POST_SYNC").is_some() {
         return false;

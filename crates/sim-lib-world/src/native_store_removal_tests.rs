@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::path::Path;
+
+fn child() -> bool {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            true
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => false,
+    }
+}
+
+fn law_kept(dir: &Path) {
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    assert!(
+        ledger
+            .windows(b"converge-preserve".len())
+            .any(|window| window == b"converge-preserve"),
+        "rollback removed the ledger"
+    );
+}
+
+fn temp_kept(dir: &Path) {
+    let temps = fs::read_dir(dir)
+        .expect("dir")
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|item| item.starts_with(".n."))
+        });
+    assert!(temps, "the temporary was removed");
+}
+
+fn failed_preserve(dir: &Path, name: &str, extra: &[(&str, &str)]) -> String {
+    super::fact(&super::spawn_env(dir, "preserve", name, extra))
+}
+
+#[test]
+fn a_seal_write_temp_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_seal_write_temp_keeps_the_head";
+    let dir = super::scratch("seal-write-temp");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "the head was removed");
+    law_kept(&dir);
+    temp_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_seal_rename_temp_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_seal_rename_temp_keeps_the_head";
+    let dir = super::scratch("seal-rename-temp");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_RENAME", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "the head was removed");
+    law_kept(&dir);
+    temp_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_create_stat_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_create_stat_keeps_the_head";
+    let dir = super::scratch("create-stat");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_CREATE_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the head was renamed");
+    law_kept(&dir);
+    temp_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_seal_create_stat_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_seal_create_stat_keeps_the_head";
+    let dir = super::scratch("seal-create-stat");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "the head was removed");
+    law_kept(&dir);
+    temp_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_prior_create_does_not_keep_the_ledger() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("check") => {
+            let path = std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir");
+            let dir = fs::File::open(&path).expect("open");
+            super::super::hooks::arm_create_stat("SIM_WORLD_NATIVE_FAIL_CREATE_STAT");
+            let kept = super::super::dir::open_exclusive(&dir, ".n.prior");
+            assert!(
+                matches!(kept, super::super::dir::FreshCreate::Retained),
+                "the older create did not keep its name"
+            );
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::removal::a_prior_create_does_not_keep_the_ledger";
+    let dir = super::scratch("prior-create");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "check",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_CREATE_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_CREATE_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("head").exists(),
+        "an absent create published the head"
+    );
+    assert!(
+        !dir.join("ledger").exists(),
+        "an older create kept the new ledger"
+    );
+    assert!(
+        dir.join(".n.prior").exists(),
+        "an unrelated temporary was removed"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_lock_stat_after_drop_still_restores() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_lock_stat_after_drop_still_restores";
+    let dir = super::scratch("lock-stat-after-drop");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the flushed head remained");
+    assert!(
+        !dir.join("ledger").exists(),
+        "an unreadable stat after the drop skipped restoration"
+    );
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&again, "invokes"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_during_temp_sync_keeps_the_head() {
+    if child() {
+        return;
+    }
+    let name = "converge::native_store::tests::removal::a_replaced_during_temp_sync_keeps_the_head";
+    let dir = super::scratch("replaced-during-sync");
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PRE_SEAL_LOCK_STAT", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_DURING_TEMP_SYNC", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("head").exists(), "the head was removed");
+    law_kept(&dir);
+    let _ = fs::remove_dir_all(dir);
+}

@@ -544,6 +544,77 @@ pub(super) fn fail_temp_unlink() -> bool {
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_TEMP_UNLINK").is_some()
 }
 
+static CREATE_STAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_create_stat(env: &str) {
+    if std::env::var_os(env).is_some() {
+        CREATE_STAT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_create_stat() -> bool {
+    CREATE_STAT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+static CREATE_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_create_open() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_CREATE_OPEN").is_some() {
+        CREATE_OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_create_open() -> bool {
+    CREATE_OPEN.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn fail_seal_write() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_WRITE").is_some()
+}
+
+pub(super) fn fail_seal_rename() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_RENAME").is_some()
+}
+
+static REPLACE_DURING_SYNC: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_replace_during_sync() {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_DURING_TEMP_SYNC").is_some() {
+        REPLACE_DURING_SYNC.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn consume_replace_during_sync() -> bool {
+    REPLACE_DURING_SYNC.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn replace_lock_now(dir: &File) {
+    let replacement = super::temp_name();
+    if super::exclusive_create(dir, &replacement).is_none() {
+        return;
+    }
+    let _ = renameat_with(
+        dir,
+        replacement.as_str(),
+        dir,
+        ".lock",
+        RenameFlags::empty(),
+    );
+}
+
+static LOCK_STAT_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn arm_lock_stat_off() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP").is_some() {
+        LOCK_STAT_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub(super) fn lock_stat_off() -> bool {
+    LOCK_STAT_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(super) fn mark_withdraw_sync(dir: &File) {
     use std::io::Write;
     if std::env::var_os("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC").is_none() {

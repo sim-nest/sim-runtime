@@ -32,6 +32,9 @@ mod epoch;
 #[path = "native_store_install_tests.rs"]
 mod install;
 
+#[path = "native_store_removal_tests.rs"]
+mod removal;
+
 #[test]
 fn an_empty_home_does_not_report_retention() {
     assert!(matches!(

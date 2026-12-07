@@ -12,10 +12,11 @@
 //! not observed.
 
 use std::fs::File;
+use std::io::Read;
 
 use rustix::fs::{
-    AtFlags, Mode, OFlags, RenameFlags, fchmod, fstat, mkdirat, openat, renameat_with, statat,
-    unlinkat,
+    AtFlags, FileType, Mode, OFlags, RenameFlags, fchmod, fstat, mkdirat, openat, renameat_with,
+    statat, unlinkat,
 };
 
 pub(super) fn mkdir_private(parent: &File, name: &std::ffi::OsStr) -> Option<File> {
@@ -375,4 +376,90 @@ pub(super) fn temp_durably_removed(dir: &File, name: &str, file: &File) -> bool 
     super::unlink_if_same(dir, name, file)
         && super::name_absent(dir, name)
         && super::sync_directory(dir)
+}
+
+/// Result of this create only. A later create has its own result.
+pub(super) enum FreshCreate {
+    Created(File),
+    Absent,
+    Retained,
+}
+
+pub(super) fn open_exclusive(dir: &File, name: &str) -> FreshCreate {
+    #[cfg(test)]
+    if super::hooks::consume_create_open() {
+        return FreshCreate::Absent;
+    }
+    let fd = match openat(
+        dir,
+        name,
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    ) {
+        Ok(fd) => fd,
+        Err(_) => return FreshCreate::Absent,
+    };
+    finish_create(dir, name, File::from(fd))
+}
+
+fn finish_create(dir: &File, name: &str, file: File) -> FreshCreate {
+    #[cfg(test)]
+    if super::hooks::consume_create_stat() {
+        return discard_create(dir, name, &file);
+    }
+    if fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
+        return discard_create(dir, name, &file);
+    }
+    let Ok(stat) = fstat(&file) else {
+        return discard_create(dir, name, &file);
+    };
+    if super::mode_bits(stat.st_mode) != 0o600 {
+        return discard_create(dir, name, &file);
+    }
+    FreshCreate::Created(file)
+}
+
+fn discard_create(dir: &File, name: &str, file: &File) -> FreshCreate {
+    if temp_durably_removed(dir, name, file) {
+        FreshCreate::Absent
+    } else {
+        FreshCreate::Retained
+    }
+}
+
+pub(super) fn sync_reread(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_REREAD").is_some() {
+        return false;
+    }
+    super::sync_file(file)
+}
+
+pub(super) fn read_named(dir: &File, name: &str) -> Option<String> {
+    let file = match openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(_) => return None,
+    };
+    let stat = fstat(&file).ok()?;
+    if !FileType::from_raw_mode(stat.st_mode).is_file()
+        || super::mode_bits(stat.st_mode) != 0o600
+        || stat.st_nlink != 1
+        || stat.st_size != 72
+    {
+        return None;
+    }
+    if !sync_reread(&file) {
+        return None;
+    }
+    let mut bytes = vec![0_u8; 72];
+    let mut owned = file.try_clone().ok()?;
+    owned.read_exact(&mut bytes).ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let id = text.strip_prefix("sha256 ")?.strip_suffix('\n')?;
+    super::stage::lower_hex(id).then(|| id.to_owned())
 }

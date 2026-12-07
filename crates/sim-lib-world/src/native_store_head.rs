@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, RenameFlags, fchmod, flock, fstat, openat,
-    renameat_with, statat,
+    AtFlags, FileType, FlockOperation, Mode, RenameFlags, fchmod, flock, fstat, renameat_with,
+    statat,
 };
 use sha2::{Digest, Sha256};
 
@@ -327,8 +327,14 @@ pub(super) fn publish_head(
     }
     let text = format!("sha256 {}\n", digest(ledger));
     let temp = super::temp_name();
-    let Some(mut file) = super::exclusive_create(dir, &temp) else {
-        return HeadPut::Absent;
+    #[cfg(test)]
+    super::hooks::arm_create_stat("SIM_WORLD_NATIVE_FAIL_CREATE_STAT");
+    #[cfg(test)]
+    super::hooks::arm_create_open();
+    let mut file = match super::dir::open_exclusive(dir, &temp) {
+        super::dir::FreshCreate::Created(file) => file,
+        super::dir::FreshCreate::Retained => return HeadPut::Unsynced,
+        super::dir::FreshCreate::Absent => return HeadPut::Absent,
     };
     if file.write_all(text.as_bytes()).is_err()
         || !super::sync_file(&file)
@@ -381,25 +387,24 @@ fn publish_seal(
     case: &str,
     installed: Option<&str>,
 ) -> HeadPut {
+    #[cfg(test)]
+    if super::hooks::fail_seal_create() {
+        return drop_head(dir, lock, head);
+    }
     let temp = super::temp_name();
     #[cfg(test)]
-    let blocked = super::hooks::fail_seal_create();
-    #[cfg(not(test))]
-    let blocked = false;
-    let created = if blocked {
-        None
-    } else {
-        super::exclusive_create(dir, &temp)
+    super::hooks::arm_create_stat("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE_STAT");
+    let mut file = match super::dir::open_exclusive(dir, &temp) {
+        super::dir::FreshCreate::Created(file) => file,
+        super::dir::FreshCreate::Retained => return HeadPut::Unsynced,
+        super::dir::FreshCreate::Absent => return drop_head(dir, lock, head),
     };
-    let Some(mut file) = created else {
-        return drop_head(dir, lock, head);
-    };
-    if file.write_all(text.as_bytes()).is_err()
+    let failed = file.write_all(text.as_bytes()).is_err()
         || !super::sync_file(&file)
         || !super::sync_directory(dir)
-    {
-        let _ = super::unlink_if_same(dir, &temp, &file);
-        return drop_head(dir, lock, head);
+        || seal_write_blocked();
+    if failed {
+        return drop_after_temp(dir, lock, head, &temp, &file);
     }
     match super::stage::pre_seal_hold(dir, lock) {
         super::LockHold::Same => {}
@@ -408,15 +413,23 @@ fn publish_seal(
             return HeadPut::Unconfirmed;
         }
         super::LockHold::Unreadable => {
+            #[cfg(test)]
+            super::hooks::arm_replace_during_sync();
             if !matches!(removed_temp(dir, &temp, &file), HeadPut::Absent) {
                 return HeadPut::Unsynced;
+            }
+            if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
+                return HeadPut::Unconfirmed;
             }
             return released_head(dir, head);
         }
     }
-    if renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
-        let _ = super::unlink_if_same(dir, &temp, &file);
-        return drop_head(dir, lock, head);
+    #[cfg(test)]
+    let skip_rename = super::hooks::fail_seal_rename();
+    #[cfg(not(test))]
+    let skip_rename = false;
+    if skip_rename || renameat_with(dir, temp.as_str(), dir, SEAL, RenameFlags::empty()).is_err() {
+        return drop_after_temp(dir, lock, head, &temp, &file);
     }
     if let Some(put) = post_seal_hold(dir, lock, head, &file) {
         return put;
@@ -434,7 +447,7 @@ fn publish_seal(
     else {
         return HeadPut::Unconfirmed;
     };
-    let sealed = read_named(dir, SEAL);
+    let sealed = super::dir::read_named(dir, SEAL);
     if let Some(put) = post_seal_hold(dir, lock, head, &file) {
         return put;
     }
@@ -537,11 +550,30 @@ fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
     if !super::sync_directory(dir) {
         return HeadPut::Unsynced;
     }
+    #[cfg(test)]
+    super::hooks::arm_lock_stat_off();
     match super::lock_hold(dir, lock) {
         super::LockHold::Replaced => HeadPut::Unsynced,
         super::LockHold::Same | super::LockHold::Unreadable => HeadPut::Absent,
     }
 }
+
+fn seal_write_blocked() -> bool {
+    #[cfg(test)]
+    {
+        super::hooks::fail_seal_write()
+    }
+    #[cfg(not(test))]
+    false
+}
+
+fn drop_after_temp(dir: &File, lock: &File, head: &File, name: &str, file: &File) -> HeadPut {
+    if !matches!(removed_temp(dir, name, file), HeadPut::Absent) {
+        return HeadPut::Unsynced;
+    }
+    drop_head(dir, lock, head)
+}
+
 fn removed_temp(dir: &File, name: &str, file: &File) -> HeadPut {
     if super::dir::temp_durably_removed(dir, name, file) {
         HeadPut::Absent
@@ -660,41 +692,4 @@ fn head_directory_synced(dir: &File) -> bool {
 
 fn digest(bytes: &[u8]) -> String {
     super::hex_bytes(Sha256::digest(bytes).as_slice())
-}
-
-fn sync_reread(file: &File) -> bool {
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SEAL_REREAD").is_some() {
-        return false;
-    }
-    super::sync_file(file)
-}
-
-fn read_named(dir: &File, name: &str) -> Option<String> {
-    let file = match openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => File::from(fd),
-        Err(_) => return None,
-    };
-    let stat = fstat(&file).ok()?;
-    if !FileType::from_raw_mode(stat.st_mode).is_file()
-        || super::mode_bits(stat.st_mode) != 0o600
-        || stat.st_nlink != 1
-        || stat.st_size != 72
-    {
-        return None;
-    }
-    if !sync_reread(&file) {
-        return None;
-    }
-    let mut bytes = vec![0_u8; 72];
-    let mut owned = file.try_clone().ok()?;
-    owned.read_exact(&mut bytes).ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    let id = text.strip_prefix("sha256 ")?.strip_suffix('\n')?;
-    super::stage::lower_hex(id).then(|| id.to_owned())
 }
