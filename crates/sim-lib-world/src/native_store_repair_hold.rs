@@ -30,6 +30,14 @@ pub(super) fn pending(dir: &File, kind: &str, case: &str) -> bool {
     !matches!(relation(dir, &super::record_name(kind, case)), Hold::Absent)
 }
 
+pub(super) fn hold_absent(dir: &File, kind: &str, case: &str) -> bool {
+    let hold = hold_name(&super::record_name(kind, case));
+    matches!(
+        statat(dir, hold.as_str(), AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
 pub(super) fn pin_same(dir: &File, kind: &str, case: &str) -> bool {
     let name = super::record_name(kind, case);
     match relation(dir, &name) {

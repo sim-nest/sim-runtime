@@ -11,8 +11,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
 use rustix::io::Errno;
 
-const PRIMARY: (&str, &str, &str) = ("ledger", "head", "seal");
-const BAK: (&str, &str, &str) = ("ledger.bak", "head.bak", "seal.bak");
+pub(super) const PRIMARY: (&str, &str, &str) = ("ledger", "head", "seal");
+pub(super) const BAK: (&str, &str, &str) = ("ledger.bak", "head.bak", "seal.bak");
 
 pub(super) struct Prior {
     pub(super) bytes: Vec<u8>,
@@ -26,7 +26,7 @@ pub(super) enum Recover {
     Replaced,
 }
 
-enum Seal {
+pub(super) enum Seal {
     Match(Vec<u8>),
     Absent,
     Unreadable,
@@ -42,7 +42,10 @@ pub(super) fn prior(dir: &File, lock: &File) -> Option<Prior> {
     let entry = entry_bytes(dir)?;
     match seal_of(dir, lock, PRIMARY) {
         Seal::Unreadable => return None,
-        Seal::Match(bytes) => return prior_from(bytes),
+        Seal::Match(bytes) => {
+            let laws = super::head::parse(&bytes)?.laws;
+            return Some(Prior { bytes, laws });
+        }
         Seal::Absent => {}
     }
     match seal_of(dir, lock, BAK) {
@@ -468,19 +471,18 @@ pub(super) fn receipts_absent(dir: &File) -> bool {
         })
 }
 
-fn prior_from(bytes: Vec<u8>) -> Option<Prior> {
-    let laws = super::head::parse(&bytes)?.laws;
-    Some(Prior { bytes, laws })
-}
-
 fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if super::repair::cleanup_ledger_miss() {
+        return None;
+    }
     match super::read_ledger(dir)? {
         super::LedgerRead::Absent => Some(Vec::new()),
         super::LedgerRead::Present(bytes) => Some(bytes),
     }
 }
 
-fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
+pub(super) fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
     let bytes = match read_body(dir, names.0) {
         Body::Bytes(bytes) => bytes,
         Body::Absent => return Seal::Absent,

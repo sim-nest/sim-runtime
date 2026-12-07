@@ -35,6 +35,10 @@ fn a_fresh_reader_uses_the_synced_head() {
     missing_head_is_not_a_first_install(name);
     failed_open_sync_keeps_the_readable_commit(name);
     reused_open_is_not_removed(name);
+    leftover_hold_is_not_zero_work(name);
+    cleanup_ledger_miss_keeps_the_readable_commit(name);
+    missed_first_read_does_not_finish(name);
+    unreadable_primary_keeps_open(name);
 }
 
 fn missing_head_is_not_a_first_install(name: &str) {
@@ -247,6 +251,118 @@ fn reused_open_is_not_removed(name: &str) {
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");
     let _ = fs::remove_dir_all(dir);
+}
+
+fn leftover_hold_is_not_zero_work(name: &str) {
+    let dir = super::scratch("decision-hold");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the failed release rewrote the record"
+    );
+    assert!(hold_exists(&dir), "the hold was not put back");
+    interrupt(&dir, name);
+    let retried = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&retried, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "cleanup left the new open record"
+    );
+    assert!(hold_exists(&dir), "cleanup removed the original hold");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn cleanup_ledger_miss_keeps_the_readable_commit(name: &str) {
+    let dir = super::scratch("decision-cleanup-ledger");
+    deliver(&dir, name);
+    interrupt(&dir, name);
+    let readable = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&readable, "noop"), "true");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_CLEANUP_LEDGER", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "a primary ledger miss left open over the backup"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn missed_first_read_does_not_finish(name: &str) {
+    let dir = super::scratch("decision-missed-read");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "finish sync removed the open record"
+    );
+    let missed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_REPAIR_READ", "1")],
+    ));
+    assert_eq!(super::value(&missed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a missed first read wrote done"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn unreadable_primary_keeps_open(name: &str) {
+    let dir = super::scratch("decision-sealed-cleanup");
+    deliver(&dir, name);
+    let marker = dir.join("deliver-native");
+    fs::write(&marker, b"foreign-marker\n").expect("marker");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_RECEIPT_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "cleanup removed open while the primary seal was unreadable"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn hold_exists(dir: &Path) -> bool {
+    dir.join("repair-deliver-native.hold").is_file()
 }
 
 fn interrupt(dir: &Path, name: &str) {

@@ -8,8 +8,10 @@
 //! That decision is the synced head matching the synced ledger and the
 //! current lock. Finish compares the head and seal inodes noted at that
 //! commit. It does not read their bytes again. A failed attempt removes
-//! an open record only when those receipt names are unchanged and the
-//! earlier law is still readable.
+//! an open record only when those receipt names are unchanged, one look
+//! confirms the primary seal is absent, and the law is in the backup.
+//! An unreadable primary seal keeps the open record. A failed read of
+//! the primary ledger does not hide that backup.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -85,16 +87,31 @@ pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64
     if !same_snap(before, &after) {
         return;
     }
-    if super::super::stage::primary_sealed(dir, lock) {
+    // One observation. A match or an unreadable seal keeps this open.
+    let primary = super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY);
+    if !matches!(primary, super::super::stage::Seal::Absent) {
         return;
     }
-    let Some(prior) = super::super::stage::prior(dir, lock) else {
+    let super::super::stage::Seal::Match(bytes) =
+        super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
+    else {
         return;
     };
-    if !prior.laws.iter().any(|law| law == &line) {
+    let Some(parsed) = super::super::head::parse(&bytes) else {
+        return;
+    };
+    if !parsed.laws.iter().any(|law| law == &line) {
         return;
     }
     unlink_open(dir, kind, case, id);
+}
+
+#[cfg(test)]
+pub(super) fn cleanup_ledger_miss() -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_CLEANUP_LEDGER").is_some()
+        && SEEN.fetch_add(1, Ordering::Relaxed) == 1
 }
 
 fn unlink_open(dir: &File, kind: &str, case: &str, id: u64) {

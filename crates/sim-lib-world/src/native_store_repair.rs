@@ -8,10 +8,12 @@
 //! Zero work is the synced head that matches the synced ledger and the
 //! current lock. A missing repair file is not that decision. A later
 //! repair writes `repair-<kind>-<case>` before it changes receipts.
-//! `done <id>` counts only while its hold is absent. `open <id>` is not
-//! zero work. A failed attempt that changed receipts keeps its open
-//! record. A failed attempt that left the earlier law readable removes
-//! only the open record it just wrote.
+//! `done <id>` counts only while its hold is absent. An absent repair
+//! file counts only when that hold name is absent too. `open <id>` is
+//! not zero work. A missed first read does not commit or finish. A
+//! failed attempt that changed receipts keeps its open record. A failed
+//! attempt removes only the open record it just wrote, and only when one
+//! look shows the primary seal is absent and the law is in the backup.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -58,6 +60,11 @@ thread_local! {
     static PREPARED: Cell<Prepared> = const { Cell::new(Prepared::Idle) };
 }
 
+#[cfg(test)]
+pub(super) fn cleanup_ledger_miss() -> bool {
+    decision::cleanup_ledger_miss()
+}
+
 fn set_prepared(value: Prepared) {
     PREPARED.with(|cell| cell.set(value));
 }
@@ -78,7 +85,11 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     if !super::sync_file(&dir) {
         return false;
     }
-    let prior_open = matches!(read_record(&dir, kind, case), Record::Open(_));
+    let first = read_record(&dir, kind, case);
+    if matches!(first, Record::Unreadable) {
+        return false;
+    }
+    let prior_open = matches!(first, Record::Open(_));
     let repair = match begin(&dir, &lock, kind, case) {
         Begin::Ready => None,
         Begin::Refuse => return false,
@@ -161,7 +172,7 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
 
 pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
     match read_record(dir, kind, case) {
-        Record::Absent => true,
+        Record::Absent => hold::hold_absent(dir, kind, case),
         Record::Done(_) => !hold::pending(dir, kind, case),
         Record::Open(_) | Record::Unreadable => false,
     }
