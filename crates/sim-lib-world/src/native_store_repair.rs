@@ -36,7 +36,7 @@ enum Record {
 
 enum Begin {
     Ready,
-    Open(u64),
+    Open { id: u64, created: bool },
     Refuse,
 }
 
@@ -82,7 +82,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     let repair = match begin(&dir, &lock, kind, case) {
         Begin::Ready => None,
         Begin::Refuse => return false,
-        Begin::Open(id) => Some(id),
+        Begin::Open { id, created } => Some((id, created)),
     };
     let name = format!("{kind}-{case}");
     let seen = super::classify(&dir, &name);
@@ -105,7 +105,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         seen => super::commit::commit_case(&dir, &lock, kind, case, seen),
     };
     if !committed {
-        if let Some(id) = repair.filter(|_| !prior_open)
+        if let Some((id, true)) = repair
             && let Some(before) = before.as_ref()
         {
             decision::undo_open(&dir, &lock, kind, case, id, before);
@@ -113,7 +113,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         return false;
     }
     let closed = match (repair, close) {
-        (Some(id), true) => close_repair(&dir, kind, case, id),
+        (Some((id, _)), true) => close_repair(&dir, kind, case, id),
         _ => true,
     };
     if closed && !close && !decision::remember(&dir, &lock) {
@@ -121,7 +121,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     }
     if closed && !close {
         set_prepared(match repair {
-            Some(id) => Prepared::Open(id),
+            Some((id, _)) => Prepared::Open(id),
             None => Prepared::Ready,
         });
     }
@@ -174,7 +174,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
         JournalState::Unreadable => Begin::Refuse,
         JournalState::Empty => open_empty(dir, kind, case, record),
         JournalState::Absent => match record {
-            Record::Open(id) => Begin::Open(id),
+            Record::Open(id) => Begin::Open { id, created: false },
             Record::Done(id) => match probe_marker(dir, &format!("{kind}-{case}")) {
                 Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
                 Probe::Other => match open_next(dir, lock, kind, case, id) {
@@ -201,7 +201,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
         },
         JournalState::Owned => match record {
             Record::Unreadable => Begin::Refuse,
-            Record::Open(id) => Begin::Open(id),
+            Record::Open(id) => Begin::Open { id, created: false },
             Record::Absent => admit(dir, lock, kind, case, 0),
             Record::Done(id) => admit(dir, lock, kind, case, id),
         },
@@ -211,7 +211,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
 fn open_empty(dir: &File, kind: &str, case: &str, record: Record) -> Begin {
     match record {
         Record::Unreadable => Begin::Refuse,
-        Record::Open(id) => Begin::Open(id),
+        Record::Open(id) => Begin::Open { id, created: false },
         Record::Absent => open_after_probe(dir, kind, case, 0),
         Record::Done(id) => open_after_probe(dir, kind, case, id),
     }
@@ -270,6 +270,14 @@ fn probe_marker(dir: &File, name: &str) -> Probe {
     } else {
         Probe::Other
     }
+}
+
+#[cfg(test)]
+fn repair_read_missed() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_READ").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -369,11 +377,14 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
     let Some(id) = previous.checked_add(1) else {
         return Begin::Refuse;
     };
+    let before = decision::snap(dir, &format!("{kind}-{case}"));
     if store(dir, &record_name(kind, case), &format!("open {id}\n")) {
-        Begin::Open(id)
-    } else {
-        Begin::Refuse
+        return Begin::Open { id, created: true };
     }
+    if let Some(before) = before.as_ref() {
+        decision::drop_unsynced_open(dir, kind, case, id, before);
+    }
+    Begin::Refuse
 }
 
 fn primaries_sealed(dir: &File, lock: &File) -> bool {
@@ -396,6 +407,10 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
 }
 
 fn read_record(dir: &File, kind: &str, case: &str) -> Record {
+    #[cfg(test)]
+    if repair_read_missed() {
+        return Record::Unreadable;
+    }
     let name = record_name(kind, case);
     let fd = match openat(
         dir,
@@ -572,9 +587,13 @@ fn revert_create_blocked(bytes: &str) -> bool {
 fn open_sync_blocked(bytes: &str) -> bool {
     #[cfg(test)]
     {
-        if !bytes.starts_with("open ")
-            || std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_OPEN_SYNC").is_none()
-        {
+        if !bytes.starts_with("open ") {
+            return false;
+        }
+        if std::env::var_os("SIM_WORLD_NATIVE_FAIL_OPEN_DIR_SYNC").is_some() {
+            return true;
+        }
+        if std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_OPEN_SYNC").is_none() {
             return false;
         }
         use std::sync::atomic::{AtomicUsize, Ordering};

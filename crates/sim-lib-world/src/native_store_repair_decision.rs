@@ -66,6 +66,17 @@ pub(super) fn snap(dir: &File, marker: &str) -> Option<Snap> {
     })
 }
 
+pub(super) fn drop_unsynced_open(dir: &File, kind: &str, case: &str, id: u64, before: &Snap) {
+    let line = format!("{kind}-{case}");
+    let Some(after) = snap(dir, &line) else {
+        return;
+    };
+    if !same_snap(before, &after) {
+        return;
+    }
+    unlink_open(dir, kind, case, id);
+}
+
 pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64, before: &Snap) {
     let line = format!("{kind}-{case}");
     let Some(after) = snap(dir, &line) else {
@@ -83,6 +94,10 @@ pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64
     if !prior.laws.iter().any(|law| law == &line) {
         return;
     }
+    unlink_open(dir, kind, case, id);
+}
+
+fn unlink_open(dir: &File, kind: &str, case: &str, id: u64) {
     let name = super::record_name(kind, case);
     let expected = format!("open {id}\n");
     let Ok(fd) = openat(

@@ -33,6 +33,8 @@ fn a_fresh_reader_uses_the_synced_head() {
     lost_ack_reads_the_original_decision(name);
     missing_seal_is_not_a_first_install(name);
     missing_head_is_not_a_first_install(name);
+    failed_open_sync_keeps_the_readable_commit(name);
+    reused_open_is_not_removed(name);
 }
 
 fn missing_head_is_not_a_first_install(name: &str) {
@@ -197,6 +199,65 @@ fn lost_ack_reads_the_original_decision(name: &str) {
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");
     let _ = fs::remove_dir_all(dir);
+}
+
+fn failed_open_sync_keeps_the_readable_commit(name: &str) {
+    let dir = super::scratch("decision-open-sync");
+    deliver(&dir, name);
+    interrupt(&dir, name);
+    let readable = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&readable, "noop"), "true");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_OPEN_DIR_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "a failed open sync left its record over the readable commit"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn reused_open_is_not_removed(name: &str) {
+    let dir = super::scratch("decision-reused-open");
+    deliver(&dir, name);
+    interrupt(&dir, name);
+    let repair = dir.join("repair-deliver-native");
+    fs::write(&repair, b"open 4\n").expect("open");
+    fs::set_permissions(&repair, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_REPAIR_READ", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(
+        fs::read(&repair).expect("kept"),
+        b"open 4\n",
+        "a reused open was removed"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn interrupt(dir: &Path, name: &str) {
+    let stopped = Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "preserve")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD", "1")
+        .output()
+        .expect("interrupted preserve");
+    assert_eq!(stopped.status.code(), Some(91));
 }
 
 fn deliver(dir: &Path, name: &str) {
