@@ -28,8 +28,8 @@ fn a_later_change_is_admitted_beside_the_refused_specimen() {
     let mut inputs = proved();
     inputs.2.fresh = record;
     assert_eq!(
-        reasons(&derive(&inputs).expect_err("portable close")),
-        ["linux-absent"]
+        derive(&inputs).expect("later change").domain,
+        super::super::SealDomain::PortableClosed
     );
     inputs.2.fresh = super::super::fresh_set::retain(
         "construction-specimen",

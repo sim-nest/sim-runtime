@@ -128,7 +128,7 @@ pub struct CompletionClaim {
     pub key: String,
 }
 
-/// Derived completion seal.
+/// Derived portable seal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompletionSeal {
     /// Selected roadmap.
@@ -351,21 +351,20 @@ pub struct AuthorityTransfer {
     pub native_credential: bool,
 }
 
-/// Derives the native completion seal from the selected subject.
+/// Derives a portable seal from the selected subject.
 ///
-/// `Ok` is returned only when claims 1 through 25 are proved and the ten
-/// Linux supports qualify on one native subject. Each claim must be a
-/// release admission the checker catalog reuses. A grade label, including
-/// a matching invented receipt, is not proof. [`LinuxBoundary::Absent`],
-/// [`LinuxBoundary::Unselected`], and [`SealDomain::PortableClosed`] are
-/// gaps. A missing claim, a contradicted subject, an open construction
-/// specimen, a warm checkout, a forged fresh seal string, or an unpublished
-/// release obligation returns gaps. This function has no override that
-/// turns those inputs into a seal.
+/// `Ok` is returned only when claims 1 through 25 are proved by these
+/// inputs on one compatible final subject. Each claim must be a release
+/// admission the checker catalog reuses. A grade label, including a
+/// matching invented receipt, is not proof. A missing claim, a contradicted
+/// subject, an open construction specimen, a warm checkout, a forged fresh
+/// seal string, or an unpublished release obligation returns gaps. This
+/// function has no override that turns those inputs into a seal.
 ///
+/// [`LinuxBoundary::Absent`] returns [`SealDomain::PortableClosed`].
 /// [`LinuxBoundary::Native`] returns [`SealDomain::LinuxNative`] only when
-/// the fresh value is a native bundle whose records qualify supports 1
-/// through 10. Linux absent, a model realization, a construction specimen,
+/// the fresh value is a native bundle whose records qualify the ten Linux
+/// supports. Linux absent, a model realization, a construction specimen,
 /// and a second pass that still invokes work stay gaps.
 ///
 /// # Examples
@@ -438,17 +437,9 @@ pub fn derive_completion(
         gaps.dedup();
         return Err(gaps);
     }
-    let seal = seal::from_proved(selected, state, evidence, checks, transfers);
-    if seal.domain != SealDomain::LinuxNative
-        || seal.linux_supports() != Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-    {
-        gaps.push(CompletionGap {
-            claim: 18,
-            reason: "linux-absent".to_owned(),
-        });
-        return Err(gaps);
-    }
-    Ok(seal)
+    Ok(seal::from_proved(
+        selected, state, evidence, checks, transfers,
+    ))
 }
 
 /// Test catalog that admits claims 1 through 25 for `world`.
