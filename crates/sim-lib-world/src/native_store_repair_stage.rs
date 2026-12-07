@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Read a generation staged beside the shared ledger.
+
+use std::fs::File;
+use std::io::Read;
+
+use rustix::fs::{Mode, OFlags, fstat, openat};
+
+pub(crate) fn staged_law(dir: &File, kind: &str, case: &str) -> bool {
+    let Some((name, digest)) = crate::converge::caller_journal::binding(kind, case) else {
+        return false;
+    };
+    let Some(bytes) = read_staged(dir, &name) else {
+        return false;
+    };
+    super::super::head::digest_of(&bytes) == digest
+        && super::super::head::parse(&bytes).is_some_and(|parsed| {
+            parsed
+                .laws
+                .iter()
+                .any(|entry| entry == &format!("{kind}-{case}"))
+        })
+}
+
+fn read_staged(dir: &File, name: &str) -> Option<Vec<u8>> {
+    if name.contains('/') || !name.starts_with(".n.") {
+        return None;
+    }
+    let mut file = File::from(
+        openat(
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
+    let stat = fstat(&file).ok()?;
+    if !super::super::private_file(&stat)
+        || stat.st_size <= 0
+        || stat.st_size as u64 > super::super::LEDGER_LIMIT
+    {
+        return None;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}

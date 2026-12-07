@@ -362,6 +362,22 @@ fn held_name(dir: &File, name: &str, file: &File) -> bool {
         && super::private_file(&named)
 }
 
+pub(super) fn stage_beside(dir: &File, bytes: &[u8]) -> Option<String> {
+    let name = super::temp_name();
+    let mut file = super::exclusive_create(dir, &name)?;
+    let wrote = file.write_all(bytes).is_ok()
+        && super::sync_file(&file)
+        && super::sync_directory(dir)
+        && file.seek(SeekFrom::Start(0)).is_ok();
+    let mut saved = vec![0_u8; bytes.len()];
+    let kept = wrote && file.read_exact(&mut saved).is_ok() && saved == bytes;
+    if !kept {
+        let _ = super::unlink_if_same(dir, &name, &file);
+        return None;
+    }
+    Some(name)
+}
+
 pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
     matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }

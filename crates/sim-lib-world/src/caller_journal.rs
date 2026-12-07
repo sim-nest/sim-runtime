@@ -93,7 +93,7 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     let Ok(lease) = journal.acquire_lease() else {
         return false;
     };
-    let object = JournalObject::from_bytes(identity(kind, case, change));
+    let object = JournalObject::from_bytes(bind::payload(kind, case, change));
     let entry = JournalEntry::new(
         0,
         None,
@@ -113,19 +113,7 @@ fn one_match(
     case: &str,
     change: Option<&str>,
 ) -> bool {
-    let Ok(snapshot) = journal.verified_snapshot() else {
-        return false;
-    };
-    let entries = snapshot.entries();
-    if entries.len() != 1 {
-        return false;
-    }
-    let entry = &entries[0];
-    if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
-        return false;
-    }
-    let expected = JournalObject::from_bytes(identity(kind, case, change));
-    snapshot.datum(&entry.payloads[0]) == Some(expected.datum())
+    bind::names(journal, kind, case, change)
 }
 
 fn identity(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -204,6 +192,10 @@ fn named(kind: &str, case: &str) -> bool {
             && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     })
 }
+
+#[path = "caller_journal_bind.rs"]
+mod bind;
+pub(crate) use bind::{binding, clear_staged, remember};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;

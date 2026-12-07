@@ -149,7 +149,8 @@ fn laws(kind: &str) -> &'static [&'static str] {
 fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let name = format!("{kind}-{case}");
     let held = committed_laws(dir, lock).is_some_and(|(entries, generation)| {
-        let matched = entries.iter().any(|entry| entry == &name)
+        let matched = (entries.iter().any(|entry| entry == &name)
+            || repair::staged_law(dir, kind, case))
             && matches!(classify(dir, &name), MarkerKind::Committed);
         #[cfg(test)]
         detach_after_laws(dir);

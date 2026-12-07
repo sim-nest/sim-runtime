@@ -23,6 +23,9 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_wit
 
 #[path = "native_store_repair_decision.rs"]
 mod decision;
+#[path = "native_store_repair_stage.rs"]
+mod staged;
+pub(super) use staged::staged_law;
 #[path = "native_store_repair_hold.rs"]
 mod hold;
 #[path = "native_store_repair_law.rs"]
@@ -74,6 +77,7 @@ fn take_prepared() -> Prepared {
 }
 
 pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
+    crate::converge::caller_journal::clear_staged();
     decision::clear();
     set_prepared(Prepared::Idle);
     let Some(dir) = super::open_state(root, true) else {

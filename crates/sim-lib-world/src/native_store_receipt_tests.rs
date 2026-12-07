@@ -143,29 +143,14 @@ fn a_generation_change_before_the_view_keeps_the_new_receipts() {
     let dir = super::scratch("generation-before");
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_REWRITE_BEFORE_VIEW", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let ledger = fs::read(dir.join("ledger")).expect("ledger");
-    assert!(
-        ledger
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest"),
-        "rollback replaced the new ledger"
-    );
-    assert_ne!(
-        fs::read(dir.join("head")).expect("head"),
-        fs::read(dir.join("head.bak")).expect("backup"),
-        "rollback copied the backup head"
-    );
-    assert_eq!(
-        fs::read(dir.join("head")).expect("head"),
-        fs::read(dir.join("seal")).expect("seal")
-    );
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -251,13 +236,14 @@ fn a_generation_change_at_the_seal_read_keeps_the_attempt() {
     let dir = super::scratch("seal-generation");
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_REWRITE_SEAL_GENERATION", "1")],
     ));
-    assert_kept_attempt(&dir, &failed);
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -279,7 +265,8 @@ fn a_generation_reread_does_not_withdraw_the_receipts() {
     let dir = super::scratch("generation-reread");
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -288,7 +275,7 @@ fn a_generation_reread_does_not_withdraw_the_receipts() {
             ("SIM_WORLD_NATIVE_FAIL_REREAD_GENERATION", "1"),
         ],
     ));
-    assert_kept_attempt(&dir, &failed);
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -311,7 +298,8 @@ fn a_standing_reread_does_not_withdraw_the_receipts() {
     let dir = super::scratch("standing-reread");
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -320,7 +308,7 @@ fn a_standing_reread_does_not_withdraw_the_receipts() {
             ("SIM_WORLD_NATIVE_FAIL_REREAD_GENERATION", "1"),
         ],
     ));
-    assert_kept_attempt(&dir, &failed);
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -628,24 +616,4 @@ fn a_standing_lock_stat_removes_the_marker() {
     assert_eq!(super::value(&again, "tag"), "world/converge-v1");
     assert_ne!(super::value(&again, "invokes"), "0");
     let _ = fs::remove_dir_all(dir);
-}
-
-fn assert_kept_attempt(dir: &std::path::Path, failed: &str) {
-    assert_eq!(super::value(failed, "reason"), "native-unretained");
-    let ledger = fs::read(dir.join("ledger")).expect("ledger");
-    assert!(
-        ledger
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest"),
-        "rollback replaced the new ledger"
-    );
-    assert_ne!(
-        fs::read(dir.join("head")).expect("head"),
-        fs::read(dir.join("head.bak")).expect("backup"),
-        "rollback copied the backup head"
-    );
-    assert_eq!(
-        fs::read(dir.join("head")).expect("head"),
-        fs::read(dir.join("seal")).expect("seal")
-    );
 }

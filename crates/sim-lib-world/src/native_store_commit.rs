@@ -382,6 +382,18 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     let Some(bytes) = fresh_bytes(lock, &entries) else {
         return LinePublish::Failed;
     };
+    if super::stage::primary_sealed(dir, lock) {
+        let Some(saved) = super::stage::stage_beside(dir, &bytes) else {
+            return LinePublish::Failed;
+        };
+        crate::converge::caller_journal::remember(
+            kind,
+            case,
+            &saved,
+            &super::head::digest_of(&bytes),
+        );
+        return LinePublish::Standing;
+    }
     if !super::stage::hold(dir, lock) {
         return LinePublish::Failed;
     }
@@ -678,12 +690,9 @@ fn sync_ledger_published(dir: &File) -> bool {
     super::sync_directory(dir)
 }
 
-#[cfg(test)]
 fn stop_before_rename() {
+    #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_LEDGER").is_some() {
         std::process::exit(91);
     }
 }
-
-#[cfg(not(test))]
-fn stop_before_rename() {}

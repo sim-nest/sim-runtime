@@ -28,24 +28,14 @@ fn second_law_failure_keeps_the_sealed_law() {
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
     assert_ne!(super::value(&preserved, "invokes"), "0");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let sealed = fs::read(dir.join("ledger")).expect("restored ledger");
-    assert!(contains(&sealed, b"converge-preserve"));
-    assert!(!contains(&sealed, b"converge-honest"));
-    assert_eq!(
-        fs::read(dir.join("head")).expect("head"),
-        fs::read(dir.join("head.bak")).expect("copy")
-    );
-    assert_eq!(
-        fs::read(dir.join("seal")).expect("seal"),
-        fs::read(dir.join("seal.bak")).expect("copy")
-    );
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let again = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&again, "tag"), "world/converge-v1");
     assert_eq!(super::value(&again, "case"), "preserve");
@@ -76,20 +66,17 @@ fn detached_cleanup_keeps_the_sealed_copy() {
     let dir = super::scratch("detach-cleanup");
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
-    let saved = fs::read(dir.join("ledger")).expect("sealed ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_DETACH_AFTER_LINE", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
-    assert!(contains(&saved, b"converge-preserve"));
-    assert!(!contains(&saved, b"converge-honest"));
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let native = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&native, "reason"), "native-uncommitted");
-    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior.0);
     let _ = fs::remove_dir_all(dir);
 }
 

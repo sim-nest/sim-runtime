@@ -293,32 +293,6 @@ fn prior_honest(dir: &Path, name: &str) {
     assert_ne!(super::value(&first, "invokes"), "0");
 }
 
-fn prior_head_restored(dir: &Path) {
-    let ledger = fs::read(dir.join("ledger")).expect("ledger");
-    assert!(
-        ledger
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest"),
-        "the prior ledger was not restored"
-    );
-    assert!(
-        !ledger
-            .windows(b"converge-preserve".len())
-            .any(|window| window == b"converge-preserve"),
-        "the failed law replaced the prior ledger"
-    );
-    assert_eq!(
-        fs::read(dir.join("head")).expect("prior head"),
-        fs::read(dir.join("head.bak")).expect("backup head"),
-        "the prior head was not restored"
-    );
-    assert_eq!(
-        fs::read(dir.join("seal")).expect("prior seal"),
-        fs::read(dir.join("seal.bak")).expect("backup seal"),
-        "the prior seal was not restored"
-    );
-}
-
 #[test]
 fn a_unreadable_stat_restores_the_prior_head() {
     if child() {
@@ -327,7 +301,8 @@ fn a_unreadable_stat_restores_the_prior_head() {
     let name = "converge::native_store::tests::removal::a_unreadable_stat_restores_the_prior_head";
     let dir = super::scratch("prior-head-seal-create");
     prior_honest(&dir, name);
-    let failed = failed_preserve(
+    let prior = super::primary_bytes(&dir);
+    let wrote = failed_preserve(
         &dir,
         name,
         &[
@@ -335,8 +310,7 @@ fn a_unreadable_stat_restores_the_prior_head() {
             ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
         ],
     );
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    prior_head_restored(&dir);
+    super::assert_staged_generation(&dir, &prior, &wrote, "preserve", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -348,7 +322,8 @@ fn a_unreadable_stat_after_head_sync_restores_the_prior_head() {
     let name = "converge::native_store::tests::removal::a_unreadable_stat_after_head_sync_restores_the_prior_head";
     let dir = super::scratch("prior-head-sync");
     prior_honest(&dir, name);
-    let failed = failed_preserve(
+    let prior = super::primary_bytes(&dir);
+    let wrote = failed_preserve(
         &dir,
         name,
         &[
@@ -356,8 +331,7 @@ fn a_unreadable_stat_after_head_sync_restores_the_prior_head() {
             ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
         ],
     );
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    prior_head_restored(&dir);
+    super::assert_staged_generation(&dir, &prior, &wrote, "preserve", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -483,7 +457,8 @@ fn a_replaced_before_rename_keeps_the_ledger() {
     let name = "converge::native_store::tests::removal::a_replaced_before_rename_keeps_the_ledger";
     let dir = super::scratch("replaced-before-rename");
     prior_honest(&dir, name);
-    let failed = failed_preserve(
+    let prior = super::primary_bytes(&dir);
+    let wrote = failed_preserve(
         &dir,
         name,
         &[
@@ -491,8 +466,7 @@ fn a_replaced_before_rename_keeps_the_ledger() {
             ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
         ],
     );
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    law_kept(&dir);
+    super::assert_staged_generation(&dir, &prior, &wrote, "preserve", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -652,7 +626,8 @@ fn a_failed_prior_create_restores_both_receipts() {
         "converge::native_store::tests::removal::a_failed_prior_create_restores_both_receipts";
     let dir = super::scratch("prior-create-recover");
     prior_honest(&dir, name);
-    let failed = failed_preserve(
+    let prior = super::primary_bytes(&dir);
+    let wrote = failed_preserve(
         &dir,
         name,
         &[
@@ -661,8 +636,7 @@ fn a_failed_prior_create_restores_both_receipts() {
             ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
         ],
     );
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    prior_head_restored(&dir);
+    super::assert_staged_generation(&dir, &prior, &wrote, "preserve", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -674,7 +648,8 @@ fn a_replaced_recover_keeps_the_ledger() {
     let name = "converge::native_store::tests::removal::a_replaced_recover_keeps_the_ledger";
     let dir = super::scratch("replaced-recover");
     prior_honest(&dir, name);
-    let failed = failed_preserve(
+    let prior = super::primary_bytes(&dir);
+    let wrote = failed_preserve(
         &dir,
         name,
         &[
@@ -684,14 +659,7 @@ fn a_replaced_recover_keeps_the_ledger() {
             ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
         ],
     );
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "preserve", name);
     assert!(dir.join("converge-preserve").is_file(), "marker removed");
-    assert_ne!(
-        fs::read(dir.join("ledger")).expect("ledger"),
-        fs::read(dir.join("ledger.bak")).expect("backup"),
-        "recovery overwrote the ledger"
-    );
-    law_kept(&dir);
-    assert!(!dir.join("head").exists(), "the withdrawn head remained");
     let _ = fs::remove_dir_all(dir);
 }

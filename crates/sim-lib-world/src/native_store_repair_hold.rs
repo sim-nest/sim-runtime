@@ -15,7 +15,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{
-    AtFlags, Mode, OFlags, RenameFlags, fstat, linkat, openat, renameat_with, statat, unlinkat,
+    AtFlags, Mode, OFlags, RenameFlags, fchmod, fstat, linkat, openat, renameat_with, statat,
+    unlinkat,
 };
 use rustix::io::Errno;
 
@@ -110,8 +111,9 @@ fn release(dir: &File, name: &str) -> bool {
     if relink_hold(dir, name, &hold) {
         return false;
     }
-    if !write_open(&mut kept, &next) {
-        let _ = path_reopen(dir, name);
+    let rewritten = write_open(&mut kept, &next) || path_reopen(dir, name);
+    if !rewritten {
+        let _ = fchmod(&kept, Mode::from_raw_mode(0));
     }
     false
 }
@@ -135,6 +137,10 @@ fn captured_open(file: &mut File) -> Option<String> {
 }
 
 fn write_open(file: &mut File, next: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE").is_some() {
+        return false;
+    }
     file.seek(SeekFrom::Start(0)).is_ok()
         && file.write_all(next.as_bytes()).is_ok()
         && file.set_len(next.len() as u64).is_ok()

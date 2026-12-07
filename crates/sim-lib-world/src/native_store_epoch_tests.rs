@@ -475,7 +475,8 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     let committed = super::fact(&super::spawn(&dir, "commit-a", name));
     assert_eq!(super::value(&committed, "tag"), "world/converge-v1");
     assert_ne!(super::value(&committed, "invokes"), "0");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "fail-b",
         name,
@@ -485,29 +486,7 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
             ("SIM_WORLD_NATIVE_FAIL_HIDE", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let restored = fs::read(dir.join("ledger")).expect("restored ledger");
-    assert!(
-        restored
-            .windows(b"converge-preserve".len())
-            .any(|window| window == b"converge-preserve")
-    );
-    assert!(
-        !restored
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest")
-    );
-    let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
-    assert!(
-        saved
-            .windows(b"converge-preserve".len())
-            .any(|window| window == b"converge-preserve")
-    );
-    assert!(
-        !saved
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest")
-    );
+    super::assert_staged_generation(&dir, &prior, &wrote, "fail-b", name);
     let replayed = super::fact(&super::spawn(&dir, "replay", name));
     assert_eq!(super::value(&replayed, "tag"), "world/converge-v1");
     assert_eq!(super::value(&replayed, "case"), "preserve");
@@ -516,15 +495,18 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     let native = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
     assert_eq!(super::value(&native, "reason"), "native-uncommitted");
-    let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
-    let mut mutated = saved;
+    let mut mutated = prior.0.clone();
     assert_eq!(&mutated[..4], b"pub ");
     mutated[4] = if mutated[4] == b'a' { b'b' } else { b'a' };
     let ledger = dir.join("ledger");
     fs::write(&ledger, &mutated).expect("plant");
     fs::set_permissions(&ledger, fs::Permissions::from_mode(0o600)).expect("mode");
-    for part in ["seal", "ledger.bak", "head.bak", "seal.bak"] {
-        fs::remove_file(dir.join(part)).expect("drop seal");
+    fs::remove_file(dir.join("seal")).expect("drop seal");
+    for part in ["ledger.bak", "head.bak", "seal.bak"] {
+        let path = dir.join(part);
+        if path.exists() {
+            fs::remove_file(&path).expect("drop backup");
+        }
     }
     assert!(dir.join("head").is_file());
     let stale = super::fact(&super::spawn(&dir, "native", name));

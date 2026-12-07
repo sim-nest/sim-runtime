@@ -100,12 +100,38 @@ fn durable_commit(case: &str, change: Option<&str>, rendered: &Datum) -> bool {
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/recover-v1" => {
-            crate::converge::native_store::note_committed("recover", canonical_case(case))
-                && crate::converge::caller_journal::publish("recover", canonical_case(case), change)
+            let case = canonical_case(case);
+            if !crate::converge::native_store::note_committed("recover", case) {
+                return false;
+            }
+            stop_before_switch();
+            let published = crate::converge::caller_journal::publish("recover", case, change);
+            stop_after_switch(published);
+            published
         }
         _ => true,
     }
 }
+
+#[cfg(test)]
+fn stop_before_switch() {
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_before_switch() {}
+
+#[cfg(test)]
+fn stop_after_switch(published: bool) {
+    if published && std::env::var_os("SIM_WORLD_NATIVE_EXIT_AFTER_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_after_switch(_: bool) {}
 
 fn known(case: &str) -> bool {
     matches!(

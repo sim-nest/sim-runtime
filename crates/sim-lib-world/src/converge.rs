@@ -98,12 +98,38 @@ fn durable_commit(case: &str, change: Option<&str>, rendered: &Datum) -> bool {
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/converge-v1" => {
-            native_store::note_committed("converge", canonical_case(case))
-                && caller_journal::publish("converge", canonical_case(case), change)
+            let case = canonical_case(case);
+            if !native_store::note_committed("converge", case) {
+                return false;
+            }
+            stop_before_switch();
+            let published = caller_journal::publish("converge", case, change);
+            stop_after_switch(published);
+            published
         }
         _ => true,
     }
 }
+
+#[cfg(test)]
+fn stop_before_switch() {
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_before_switch() {}
+
+#[cfg(test)]
+fn stop_after_switch(published: bool) {
+    if published && std::env::var_os("SIM_WORLD_NATIVE_EXIT_AFTER_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_after_switch(_: bool) {}
 
 fn known(case: &str) -> bool {
     matches!(

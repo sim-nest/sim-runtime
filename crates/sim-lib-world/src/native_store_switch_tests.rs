@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+#[test]
+fn a_journal_head_switches_after_the_generation_is_durable() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("admit") => {
+            super::print_record(&crate::recover::run("admit").expect("admit"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::switch_tests::a_journal_head_switches_after_the_generation_is_durable";
+    switch_before_journal_keeps_the_delivery(name);
+    switched_operation_is_recognized(name);
+    missed_cleanup_keeps_open_when_the_seal_is_unreadable(name);
+    both_done_rewrites_leave_the_record_unreadable(name);
+}
+
+fn switch_before_journal_keeps_the_delivery(name: &str) {
+    let dir = super::scratch("switch-before");
+    deliver(&dir, name);
+    let committed = snapshot(&dir);
+    let stopped = child(
+        &dir,
+        name,
+        "preserve",
+        Some("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH"),
+    );
+    assert_eq!(stopped, 91);
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let admitted = child(
+        &dir,
+        name,
+        "admit",
+        Some("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH"),
+    );
+    assert_eq!(admitted, 91);
+    assert_eq!(snapshot(&dir), committed, "admit replaced the generation");
+    let still = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&still, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn switched_operation_is_recognized(name: &str) {
+    let dir = super::scratch("switch-recognized");
+    deliver(&dir, name);
+    let committed = snapshot(&dir);
+    assert_eq!(child(&dir, name, "preserve", None), 0);
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
+    );
+    let again = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&again, "invokes"), "0");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let lost = super::scratch("switch-lost-ack");
+    deliver(&lost, name);
+    let lost_committed = snapshot(&lost);
+    assert_eq!(
+        child(
+            &lost,
+            name,
+            "preserve",
+            Some("SIM_WORLD_NATIVE_EXIT_AFTER_SWITCH")
+        ),
+        91
+    );
+    assert_eq!(snapshot(&lost), lost_committed, "the switch replaced A");
+    let seen = super::fact(&super::spawn(&lost, "preserve", name));
+    assert_eq!(super::value(&seen, "invokes"), "0");
+    let still = super::fact(&super::spawn(&lost, "fixed", name));
+    assert_eq!(super::value(&still, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+    let _ = fs::remove_dir_all(lost);
+}
+
+fn missed_cleanup_keeps_open_when_the_seal_is_unreadable(name: &str) {
+    let dir = super::scratch("switch-miss-seal");
+    deliver(&dir, name);
+    for part in ["ledger", "head", "seal"] {
+        fs::copy(dir.join(part), dir.join(format!("{part}.bak"))).expect(part);
+    }
+    let journal = dir.join("caller/deliver/native");
+    fs::remove_dir_all(&journal).expect("journal");
+    fs::create_dir_all(&journal).expect("empty journal");
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).expect("mode");
+    fs::set_permissions(dir.join("seal"), fs::Permissions::from_mode(0o000)).expect("seal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_CLEANUP_LEDGER", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let _ = fs::set_permissions(dir.join("seal"), fs::Permissions::from_mode(0o600));
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a missed cleanup read removed open while the primary seal was unreadable"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn both_done_rewrites_leave_the_record_unreadable(name: &str) {
+    let dir = super::scratch("switch-both-rewrites");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    let prior = read_repair(&dir);
+    assert!(prior.starts_with(b"done "), "repair did not finish");
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let repair = dir.join("repair-deliver-native");
+    let mode = fs::metadata(&repair).expect("repair").permissions().mode() & 0o777;
+    assert_eq!(mode, 0, "both failed rewrites left done readable");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true");
+    fs::set_permissions(&repair, fs::Permissions::from_mode(0o600)).expect("mode");
+    assert_eq!(fs::read(&repair).expect("bytes"), prior);
+    assert!(!dir.join("repair-deliver-native.hold").exists());
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn child(dir: &Path, name: &str, role: &str, stop: Option<&str>) -> i32 {
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", role)
+        .env("SIM_WORLD_NATIVE_DIR", dir);
+    if let Some(stop) = stop {
+        command.env(stop, "1");
+    }
+    command.output().expect("child").status.code().unwrap_or(1)
+}
+
+fn deliver(dir: &Path, name: &str) {
+    let first = super::fact(&super::spawn(dir, "native", name));
+    assert_eq!(super::value(&first, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&first, "noop"), "false");
+}
+
+fn read_repair(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("repair-deliver-native")).unwrap_or_default()
+}
+
+#[test]
+fn fresh_delivery_selects_its_staged_generation() {
+    let name = "converge::native_store::tests::switch_tests::a_journal_head_switches_after_the_generation_is_durable";
+    let alone = super::scratch("order-native");
+    let native = super::fact(&super::spawn(&alone, "native", name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&alone, "fixed", name));
+    assert_eq!(super::value(&fixed, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(alone);
+
+    let shared = super::scratch("order-preserve");
+    let preserve = super::fact(&super::spawn(&shared, "preserve", name));
+    assert_eq!(super::value(&preserve, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&preserve, "invokes"), "0");
+    let committed = snapshot(&shared);
+    let native = super::fact(&super::spawn(&shared, "native", name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    assert_eq!(snapshot(&shared), committed);
+    let fixed = super::fact(&super::spawn(&shared, "fixed", name));
+    assert_eq!(super::value(&fixed, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    assert_eq!(snapshot(&shared), committed);
+    let again = super::fact(&super::spawn(&shared, "preserve", name));
+    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(snapshot(&shared), committed);
+    let _ = fs::remove_dir_all(shared);
+}
+
+fn snapshot(dir: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    (
+        fs::read(dir.join("ledger")).unwrap_or_default(),
+        fs::read(dir.join("head")).unwrap_or_default(),
+        fs::read(dir.join("seal")).unwrap_or_default(),
+    )
+}

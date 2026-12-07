@@ -12,7 +12,7 @@
 //! an unreadable seal keeps the open record. A verified absence can
 //! remove it when the backup names the law. A missed ledger read does
 //! not read again. It removes the open record only when the primary head
-//! still names that backup.
+//! still names that backup and the primary seal can be read.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -98,6 +98,13 @@ fn primary_look(dir: &File, lock: &File) -> Look {
     }
 }
 
+fn primary_seal_unreadable(dir: &File) -> bool {
+    matches!(
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        Err(super::super::stage::Seal::Unreadable)
+    )
+}
+
 fn primary_head_names_backup(dir: &File) -> bool {
     matches!(
         (
@@ -120,7 +127,7 @@ pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64
         Look::Committed | Look::Unreadable => return,
         Look::Absent => {}
         Look::Miss => {
-            if !primary_head_names_backup(dir) {
+            if !primary_head_names_backup(dir) || primary_seal_unreadable(dir) {
                 return;
             }
         }

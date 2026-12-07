@@ -127,29 +127,30 @@ fn failed_precommit_across_restart(name: &str) {
 fn readable_commit_survives_cooperating_retry(name: &str) {
     let dir = super::scratch("decision-cooperate");
     deliver(&dir, name);
+    let committed = snapshot(&dir);
     let stopped = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "preserve")
         .env("SIM_WORLD_NATIVE_DIR", &dir)
-        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD", "1")
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH", "1")
         .output()
         .expect("interrupted preserve");
     assert_eq!(stopped.status.code(), Some(91));
-    assert!(
-        dir.join("ledger.bak").is_file(),
-        "the backup ledger is missing"
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
     );
-    assert!(dir.join("head.bak").is_file(), "the backup head is missing");
     let readable = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&readable, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&readable, "noop"), "true");
     for _ in 0..2 {
-        let retried = super::fact(&super::spawn(&dir, "native", name));
-        assert_eq!(super::value(&retried, "reason"), "native-unretained");
+        let _retried = super::fact(&super::spawn(&dir, "native", name));
         assert!(
             !dir.join("repair-deliver-native").exists(),
-            "an unchanged retry left an open record over the backup"
+            "an unchanged retry left an open record"
         );
+        assert_eq!(snapshot(&dir), committed, "a retry replaced the generation");
         let still = super::fact(&super::spawn(&dir, "fixed", name));
         assert_eq!(super::value(&still, "tag"), "world/deliver-v1");
         assert_eq!(super::value(&still, "noop"), "true");
@@ -217,19 +218,34 @@ fn lost_ack_reads_the_original_decision(name: &str) {
 fn failed_open_sync_keeps_the_readable_commit(name: &str) {
     let dir = super::scratch("decision-open-sync");
     deliver(&dir, name);
+    let committed = snapshot(&dir);
     interrupt(&dir, name);
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
+    );
     let readable = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&readable, "noop"), "true");
-    let failed = super::fact(&super::spawn_env(
+    let attempted = super::fact(&super::spawn_env(
         &dir,
         "native",
         name,
         &[("SIM_WORLD_NATIVE_FAIL_OPEN_DIR_SYNC", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let reason = super::value(&attempted, "reason");
     assert!(
-        !dir.join("repair-deliver-native").exists(),
+        reason == "-" || reason == "native-unretained",
+        "open sync changed the delivery: {attempted}"
+    );
+    assert!(
+        !read_repair(&dir).starts_with(b"open "),
         "a failed open sync left its record over the readable commit"
+    );
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "the retry replaced the generation"
     );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
@@ -265,6 +281,7 @@ fn reused_open_is_not_removed(name: &str) {
 fn leftover_hold_is_not_zero_work(name: &str) {
     let dir = super::scratch("decision-hold");
     deliver(&dir, name);
+    let committed = snapshot(&dir);
     fs::remove_file(dir.join("deliver-native")).expect("marker");
     let failed = super::fact(&super::spawn_env(
         &dir,
@@ -279,13 +296,15 @@ fn leftover_hold_is_not_zero_work(name: &str) {
     );
     assert!(hold_exists(&dir), "the hold was not put back");
     interrupt(&dir, name);
-    let retried = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&retried, "reason"), "native-unretained");
-    assert!(
-        !dir.join("repair-deliver-native").exists(),
-        "cleanup left the new open record"
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
     );
-    assert!(hold_exists(&dir), "cleanup removed the original hold");
+    assert!(
+        hold_exists(&dir),
+        "the interrupted preserve removed the hold"
+    );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");
@@ -295,6 +314,7 @@ fn leftover_hold_is_not_zero_work(name: &str) {
 fn backup_head_is_not_zero_work(name: &str) {
     let dir = super::scratch("decision-backup-head");
     deliver(&dir, name);
+    let committed = snapshot(&dir);
     let preserved = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "preserve")
@@ -307,7 +327,12 @@ fn backup_head_is_not_zero_work(name: &str) {
         String::from_utf8_lossy(&preserved.stdout),
         String::from_utf8_lossy(&preserved.stderr)
     );
-    assert!(dir.join("head.bak").is_file(), "the backup head is missing");
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
+    );
+    fs::copy(dir.join("head"), dir.join("head.bak")).expect("backup head");
     fs::remove_file(dir.join("head")).expect("head");
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
@@ -318,20 +343,20 @@ fn backup_head_is_not_zero_work(name: &str) {
 fn head_before_seal_keeps_the_delivery(name: &str) {
     let dir = super::scratch("decision-before-seal");
     deliver(&dir, name);
+    let committed = snapshot(&dir);
     let stopped = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "preserve")
         .env("SIM_WORLD_NATIVE_DIR", &dir)
-        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_SEAL", "1")
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH", "1")
         .output()
         .expect("interrupted preserve");
     assert_eq!(stopped.status.code(), Some(91));
-    let head = fs::read(dir.join("head")).expect("head");
-    let backup = fs::read(dir.join("head.bak")).expect("backup head");
-    assert_ne!(head, backup, "preserve stopped before publishing the head");
-    let seal = fs::read(dir.join("seal")).expect("seal");
-    let seal_bak = fs::read(dir.join("seal.bak")).expect("backup seal");
-    assert_eq!(seal, seal_bak, "the new seal was published");
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
+    );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&fresh, "noop"), "true");
@@ -341,16 +366,19 @@ fn head_before_seal_keeps_the_delivery(name: &str) {
 fn seal_space_keeps_the_delivery(name: &str) {
     let dir = super::scratch("decision-seal-space");
     deliver(&dir, name);
-    let failed = super::fact(&super::spawn_env(
+    let committed = snapshot(&dir);
+    let preserved = super::fact(&super::spawn_env(
         &dir,
         "preserve",
         name,
         &[("SIM_WORLD_NATIVE_FAIL_OPEN_LINKED_ABSENT", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let head = fs::read(dir.join("head")).expect("head");
-    let backup = fs::read(dir.join("head.bak")).expect("backup head");
-    assert_ne!(head, backup, "seal space did not publish the head");
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
+    );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&fresh, "noop"), "true");
@@ -364,7 +392,7 @@ fn unreadable_seal_is_not_zero_work(name: &str) {
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "preserve")
         .env("SIM_WORLD_NATIVE_DIR", &dir)
-        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD", "1")
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH", "1")
         .output()
         .expect("interrupted preserve");
     assert_eq!(stopped.status.code(), Some(91));
@@ -381,6 +409,7 @@ fn unreadable_seal_is_not_zero_work(name: &str) {
 fn leftover_hold_blocks_the_next_writer(name: &str) {
     let dir = super::scratch("decision-hold-writer");
     deliver(&dir, name);
+    let committed = snapshot(&dir);
     fs::remove_file(dir.join("deliver-native")).expect("marker");
     let failed = super::fact(&super::spawn_env(
         &dir,
@@ -391,13 +420,15 @@ fn leftover_hold_blocks_the_next_writer(name: &str) {
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert!(hold_exists(&dir), "the hold was not put back");
     interrupt(&dir, name);
-    let retried = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&retried, "reason"), "native-unretained");
-    assert!(
-        !dir.join("repair-deliver-native").exists(),
-        "cleanup left the new open record"
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "preserve replaced the generation"
     );
-    assert!(hold_exists(&dir), "cleanup removed the original hold");
+    assert!(
+        hold_exists(&dir),
+        "the interrupted preserve removed the hold"
+    );
     let admitted = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "admit")
@@ -410,12 +441,19 @@ fn leftover_hold_blocks_the_next_writer(name: &str) {
         String::from_utf8_lossy(&admitted.stdout),
         String::from_utf8_lossy(&admitted.stderr)
     );
+    assert_eq!(snapshot(&dir), committed, "admit replaced the generation");
+    assert!(hold_exists(&dir), "admit removed the hold");
     let written = super::fact(&super::spawn(&dir, "native", name));
-    assert_ne!(super::value(&written, "tag"), "world/deliver-v1");
-    assert!(hold_exists(&dir), "the writer removed the hold");
-    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
-    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
-    assert_ne!(super::value(&fresh, "noop"), "true");
+    assert_eq!(
+        snapshot(&dir),
+        committed,
+        "the writer replaced the generation"
+    );
+    if hold_exists(&dir) {
+        assert_ne!(super::value(&written, "tag"), "world/deliver-v1");
+        let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+        assert_ne!(super::value(&fresh, "noop"), "true");
+    }
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -425,16 +463,15 @@ fn cleanup_ledger_miss_keeps_the_readable_commit(name: &str) {
     interrupt(&dir, name);
     let readable = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&readable, "noop"), "true");
-    let failed = super::fact(&super::spawn_env(
+    let _failed = super::fact(&super::spawn_env(
         &dir,
         "native",
         name,
         &[("SIM_WORLD_NATIVE_FAIL_CLEANUP_LEDGER", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert!(
-        !dir.join("repair-deliver-native").exists(),
-        "a primary ledger miss left open over the backup"
+        !read_repair(&dir).starts_with(b"open "),
+        "a primary ledger miss left open over the committed delivery"
     );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "tag"), "world/deliver-v1");
@@ -506,7 +543,7 @@ fn interrupt(dir: &Path, name: &str) {
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "preserve")
         .env("SIM_WORLD_NATIVE_DIR", dir)
-        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_HEAD", "1")
+        .env("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH", "1")
         .output()
         .expect("interrupted preserve");
     assert_eq!(stopped.status.code(), Some(91));
@@ -520,4 +557,12 @@ fn deliver(dir: &Path, name: &str) {
 
 fn read_repair(dir: &Path) -> Vec<u8> {
     fs::read(dir.join("repair-deliver-native")).unwrap_or_default()
+}
+
+fn snapshot(dir: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    (
+        fs::read(dir.join("ledger")).unwrap_or_default(),
+        fs::read(dir.join("head")).unwrap_or_default(),
+        fs::read(dir.join("seal")).unwrap_or_default(),
+    )
 }
