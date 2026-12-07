@@ -649,6 +649,34 @@ pub(super) fn replace_before_recover(dir: &File) {
 }
 
 #[cfg(test)]
+pub(super) fn replace_before_seal_copy(dir: &File) {
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL_COPY", false);
+}
+
+#[cfg(test)]
+static AFTER_REPLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(super) fn note_replaced_lock() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_REPLACE").is_some() {
+        AFTER_REPLACE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn replace_stat_off() -> bool {
+    AFTER_REPLACE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(super) fn bound_line(dir: &File, lock: &File) -> Option<super::commit::LinePublish> {
+    match super::lock_hold(dir, lock) {
+        super::LockHold::Same => None,
+        super::LockHold::Replaced => Some(super::commit::LinePublish::Replaced),
+        super::LockHold::Unreadable => Some(super::commit::LinePublish::Failed),
+    }
+}
+
+#[cfg(test)]
 pub(super) fn replace_between_receipts(dir: &File) {
     if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_BETWEEN_RECEIPTS").is_none() {
         return;

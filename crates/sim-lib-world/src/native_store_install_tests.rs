@@ -312,3 +312,101 @@ fn a_replaced_restore_keeps_the_marker() {
     );
     let _ = fs::remove_dir_all(dir);
 }
+
+fn role_child() -> bool {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some(role @ ("preserve" | "honest")) => {
+            super::print_record(&crate::converge::run(role).expect(role));
+            true
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => false,
+    }
+}
+
+#[test]
+fn a_replaced_install_keeps_the_marker_when_later_stats_fail() {
+    if preserve_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_install_keeps_the_marker_when_later_stats_fail";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-install-stat",
+        &[
+            ("SIM_WORLD_NATIVE_DETACH_AFTER_LINE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_REPLACE", "1"),
+        ],
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_recover_stays_when_later_stats_fail() {
+    if role_child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::install::a_replaced_recover_stays_when_later_stats_fail";
+    let dir = super::scratch("recover-later-stat");
+    let first = super::fact(&super::spawn(&dir, "honest", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_PRIOR_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_RECOVER", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_REPLACE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("converge-preserve").is_file(), "marker removed");
+    assert_ne!(
+        fs::read(dir.join("ledger")).expect("ledger"),
+        fs::read(dir.join("ledger.bak")).expect("backup")
+    );
+    assert!(!dir.join("head").exists(), "head remained");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail() {
+    if role_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail";
+    let dir = super::scratch("receipt-later-stat");
+    let first = super::fact(&super::spawn(&dir, "preserve", name));
+    assert_eq!(super::value(&first, "tag"), "world/converge-v1");
+    for pair in [
+        ("ledger", "ledger.bak"),
+        ("head", "head.bak"),
+        ("seal", "seal.bak"),
+    ] {
+        if !dir.join(pair.1).exists() {
+            fs::copy(dir.join(pair.0), dir.join(pair.1)).expect(pair.1);
+            fs::set_permissions(dir.join(pair.1), fs::Permissions::from_mode(0o600)).expect("mode");
+        }
+    }
+    let seal = dir.join("seal");
+    let mut bytes = fs::read(&seal).expect("seal");
+    bytes[7] ^= 1;
+    fs::write(&seal, bytes).expect("plant");
+    fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "honest",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_SEAL_COPY", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_REPLACE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("converge-honest").is_file(), "marker removed");
+    let _ = fs::remove_dir_all(dir);
+}

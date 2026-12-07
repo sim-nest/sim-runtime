@@ -444,7 +444,7 @@ pub(super) enum LockHold {
 }
 pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
     #[cfg(test)]
-    if hooks::lock_stat_off() || hooks::consume_drop_after_lock() {
+    if hooks::lock_stat_off() || hooks::consume_drop_after_lock() || dir::replace_stat_off() {
         return LockHold::Unreadable;
     }
     #[cfg(test)]
@@ -462,6 +462,8 @@ pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
     {
         LockHold::Same
     } else {
+        #[cfg(test)]
+        dir::note_replaced_lock();
         LockHold::Replaced
     }
 }

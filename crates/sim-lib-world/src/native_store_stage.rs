@@ -23,6 +23,7 @@ pub(super) enum Recover {
     Sealed,
     Open,
     Unreadable,
+    Replaced,
 }
 
 enum Seal {
@@ -356,93 +357,45 @@ pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
     matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
 
-pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> bool {
+pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> super::commit::LinePublish {
+    use super::commit::LinePublish::{Failed, Replaced};
     if !super::lock_kept(dir, lock) {
-        return false;
+        return Replaced;
     }
     match seal_of(dir, lock, PRIMARY) {
-        Seal::Match(_) => return true,
-        Seal::Unreadable => return false,
+        Seal::Match(_) | Seal::Unreadable => return Failed,
         Seal::Absent => {}
     }
     let Body::Bytes(bytes) = read_body(dir, PRIMARY.0) else {
-        return false;
+        return Failed;
     };
     let receipt = format!("sha256 {}\n", super::head::digest_of(&bytes));
     if !receipt_is(dir, BAK.1, receipt.as_bytes()) || !receipt_is(dir, BAK.2, receipt.as_bytes()) {
-        return false;
+        return Failed;
     }
-    if !copy_name(dir, BAK.1, PRIMARY.1) || !super::lock_kept(dir, lock) {
-        return false;
+    if !copy_name(dir, BAK.1, PRIMARY.1) {
+        return Failed;
     }
-    // A lock change after the head is restored must not replace seal.
-    if detach_before_seal_restore(dir) || !super::lock_kept(dir, lock) {
-        return false;
-    }
-    copy_name(dir, BAK.2, PRIMARY.2)
-        && super::sync_directory(dir)
-        && super::lock_kept(dir, lock)
-        && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
-}
-
-fn detach_before_recover_seal(dir: &File) -> bool {
     #[cfg(test)]
-    {
-        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_RECOVER_SEAL").is_none() {
-            return false;
-        }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            return false;
-        }
-        let replacement = super::temp_name();
-        if super::exclusive_create(dir, &replacement).is_none() {
-            return false;
-        }
-        let _ = renameat_with(
-            dir,
-            replacement.as_str(),
-            dir,
-            ".lock",
-            RenameFlags::empty(),
-        );
-        true
+    super::dir::replace_before_seal_copy(dir);
+    if !super::lock_kept(dir, lock) {
+        return Replaced;
     }
-    #[cfg(not(test))]
-    {
-        let _ = dir;
-        false
-    }
-}
-
-fn detach_before_seal_restore(dir: &File) -> bool {
     #[cfg(test)]
-    {
-        if std::env::var_os("SIM_WORLD_NATIVE_DETACH_BEFORE_SEAL_RESTORE").is_none() {
-            return false;
-        }
-        static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            return false;
-        }
-        let replacement = super::temp_name();
-        if super::exclusive_create(dir, &replacement).is_none() {
-            return false;
-        }
-        let _ = renameat_with(
-            dir,
-            replacement.as_str(),
-            dir,
-            ".lock",
-            RenameFlags::empty(),
-        );
-        true
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_DETACH_BEFORE_SEAL_RESTORE", false);
+    if !super::lock_kept(dir, lock) {
+        return Replaced;
     }
-    #[cfg(not(test))]
-    {
-        let _ = dir;
-        false
+    if !copy_name(dir, BAK.2, PRIMARY.2) || !super::sync_directory(dir) {
+        return Failed;
     }
+    if !super::lock_kept(dir, lock) {
+        return Replaced;
+    }
+    if !matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_)) {
+        return Failed;
+    }
+    Failed
 }
 
 fn receipt_is(dir: &File, name: &str, receipt: &[u8]) -> bool {
@@ -461,21 +414,37 @@ pub(super) fn recover(dir: &File, lock: &File) -> Recover {
         Seal::Match(_) => {
             #[cfg(test)]
             super::dir::replace_before_recover(dir);
-            if !super::lock_kept(dir, lock)
-                || !copy_name(dir, BAK.0, PRIMARY.0)
-                || !super::lock_kept(dir, lock)
-                || !copy_name(dir, BAK.1, PRIMARY.1)
-                || !super::lock_kept(dir, lock)
-                || detach_before_recover_seal(dir)
-                || !super::lock_kept(dir, lock)
-            {
+            if !super::lock_kept(dir, lock) {
+                return Recover::Replaced;
+            }
+            if !copy_name(dir, BAK.0, PRIMARY.0) {
                 return Recover::Unreadable;
             }
-            if copy_name(dir, BAK.2, PRIMARY.2)
-                && super::sync_directory(dir)
-                && super::lock_kept(dir, lock)
-                && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
-            {
+            if !super::lock_kept(dir, lock) {
+                return Recover::Replaced;
+            }
+            if !copy_name(dir, BAK.1, PRIMARY.1) {
+                return Recover::Unreadable;
+            }
+            if !super::lock_kept(dir, lock) {
+                return Recover::Replaced;
+            }
+            #[cfg(test)]
+            super::hooks::replace_named_lock(
+                dir,
+                "SIM_WORLD_NATIVE_DETACH_BEFORE_RECOVER_SEAL",
+                false,
+            );
+            if !super::lock_kept(dir, lock) {
+                return Recover::Replaced;
+            }
+            if !copy_name(dir, BAK.2, PRIMARY.2) || !super::sync_directory(dir) {
+                return Recover::Unreadable;
+            }
+            if !super::lock_kept(dir, lock) {
+                return Recover::Replaced;
+            }
+            if matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_)) {
                 Recover::Sealed
             } else {
                 Recover::Unreadable

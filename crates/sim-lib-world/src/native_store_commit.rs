@@ -399,8 +399,8 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
         return LinePublish::Failed;
     }
     detach_after_line(dir);
-    if !super::lock_bound(dir, lock) {
-        return LinePublish::Failed;
+    if let Some(line) = super::dir::bound_line(dir, lock) {
+        return line;
     }
     let Ok(still) = fstat(lock) else {
         return LinePublish::Failed;
@@ -479,10 +479,10 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) -> LinePublish {
     match prior_seen(dir, prior) {
         PriorSeen::Unreadable => return LinePublish::Failed,
         PriorSeen::Yes => {
-            if !detach_prior_guard(dir) && super::lock_kept(dir, lock) {
-                let _ = super::stage::restore_primary_receipts(dir, lock);
+            if detach_prior_guard(dir) || !super::lock_kept(dir, lock) {
+                return LinePublish::Replaced;
             }
-            return LinePublish::Failed;
+            return super::stage::restore_primary_receipts(dir, lock);
         }
         PriorSeen::No => {}
     }
@@ -494,17 +494,13 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) -> LinePublish {
     }
     match prior_seen(dir, prior) {
         PriorSeen::Unreadable => return LinePublish::Failed,
-        PriorSeen::Yes => {
-            let _ = super::stage::restore_primary_receipts(dir, lock);
-            return LinePublish::Failed;
-        }
+        PriorSeen::Yes => return super::stage::restore_primary_receipts(dir, lock),
         PriorSeen::No => {}
     }
-    if !matches!(
-        super::stage::recover(dir, lock),
-        super::stage::Recover::Open
-    ) {
-        return super::dir::line_if_kept(super::lock_kept(dir, lock));
+    match super::stage::recover(dir, lock) {
+        super::stage::Recover::Replaced => return LinePublish::Replaced,
+        super::stage::Recover::Open => {}
+        _ => return super::dir::line_if_kept(super::lock_kept(dir, lock)),
     }
     let _ = hide_ledger(dir);
     LinePublish::Failed
