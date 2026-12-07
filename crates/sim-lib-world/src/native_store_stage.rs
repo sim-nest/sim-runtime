@@ -631,10 +631,6 @@ fn receipt_reopen_blocked(name: &str) -> bool {
         && RECEIPT_REOPEN_FAILS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(super) fn pre_seal_hold(dir: &File, lock: &File) -> super::LockHold {
-    super::dir::pre_seal_lock_hold(dir, lock)
-}
-
 pub(super) fn release_hold(dir: &File, lock: &File) -> super::LockHold {
     #[cfg(test)]
     if super::hooks::fail_withdraw_lock_stat() {
@@ -669,10 +665,25 @@ pub(super) fn stat_hold(dir: &File, lock: &File, env: &str) -> super::LockHold {
 }
 
 pub(super) fn lower_hex(id: &str) -> bool {
-    id.len() == 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    let byte = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    id.len() == 64 && id.bytes().all(byte)
+}
+
+pub(super) fn seal_withdrawn(dir: &File, seal: &File) -> bool {
+    #[cfg(test)]
+    let blocked = super::hooks::fail_seal_unlink();
+    #[cfg(not(test))]
+    let blocked = false;
+    if !blocked && super::unlink_if_same(dir, "seal", seal) && super::name_absent(dir, "seal") {
+        return true;
+    }
+    if let (Ok(opened), Ok(named)) = (fstat(seal), statat(dir, "seal", AtFlags::SYMLINK_NOFOLLOW))
+        && opened.st_dev == named.st_dev
+        && opened.st_ino == named.st_ino
+    {
+        let _ = seal.set_len(0).map(|_| super::sync_file(seal));
+    }
+    false
 }
 
 fn moved_or_unreadable(lock: &File, installed: Option<&str>) -> HeldView {

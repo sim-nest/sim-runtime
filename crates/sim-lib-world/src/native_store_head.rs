@@ -407,7 +407,7 @@ fn publish_seal(
     if failed {
         return drop_after_temp(dir, lock, head, &temp, &file);
     }
-    match super::stage::pre_seal_hold(dir, lock) {
+    match super::dir::pre_seal_lock_hold(dir, lock) {
         super::LockHold::Same => {}
         super::LockHold::Replaced => {
             let _ = super::unlink_if_same(dir, &temp, &file);
@@ -623,11 +623,7 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     #[cfg(test)]
     super::hooks::drop_seal_before_clear(dir);
     let seal_kept = !super::name_absent(dir, SEAL);
-    #[cfg(test)]
-    if seal_kept && super::hooks::fail_seal_unlink() {
-        return Clear::Stopped;
-    }
-    if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
+    if seal_kept && !super::stage::seal_withdrawn(dir, seal) {
         return Clear::Stopped;
     }
     #[cfg(test)]

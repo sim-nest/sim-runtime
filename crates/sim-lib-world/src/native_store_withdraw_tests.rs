@@ -502,6 +502,54 @@ fn a_failed_seal_unlink_keeps_the_receipts() {
 }
 
 #[test]
+fn a_failed_unscoped_retry_is_not_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = "converge::native_store::tests::withdraw::a_failed_unscoped_retry_is_not_zero_work";
+    let dir = super::scratch("retry-seal");
+    let first = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&first, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&first, "noop"), "false");
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let missed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&missed, "reason"), "native-uncommitted");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_DIR_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(dir.join("seal").is_file(), "the failed seal was removed");
+    assert_eq!(fs::metadata(dir.join("seal")).expect("seal").len(), 0);
+    assert!(
+        dir.join("deliver-native").is_file(),
+        "the marker was removed"
+    );
+    assert!(
+        dir.join("caller/deliver/native").is_dir(),
+        "the journal was removed"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "tag"), "world/deliver-gap-v1");
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_failed_drop_sync_keeps_the_ledger() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("preserve") => {
