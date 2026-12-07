@@ -12,6 +12,7 @@
 //! `open <id>` is not zero work, even when the earlier bytes remain.
 //! A failed attempt leaves the open record and the earlier law.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -37,7 +38,27 @@ enum Ready {
     Unreadable,
 }
 
+#[derive(Clone, Copy)]
+enum Prepared {
+    Idle,
+    Ready,
+    Open(u64),
+}
+
+thread_local! {
+    static PREPARED: Cell<Prepared> = const { Cell::new(Prepared::Idle) };
+}
+
+fn set_prepared(value: Prepared) {
+    PREPARED.with(|cell| cell.set(value));
+}
+
+fn take_prepared() -> Prepared {
+    PREPARED.with(|cell| cell.replace(Prepared::Idle))
+}
+
 pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
+    set_prepared(Prepared::Idle);
     let Some(dir) = super::open_state(root, true) else {
         return false;
     };
@@ -48,7 +69,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         return false;
     }
     let prior_open = matches!(read_record(&dir, kind, case), Record::Open(_));
-    let repair = match begin(&dir, kind, case) {
+    let repair = match begin(&dir, &lock, kind, case) {
         Begin::Ready => None,
         Begin::Refuse => return false,
         Begin::Open(id) => Some(id),
@@ -59,7 +80,6 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     // private file is removed. Any other body stays where it is.
     let seen = if prior_open
         && matches!(seen, super::MarkerKind::Foreign)
-        && journal_owned(kind, case)
         && own_spoiled_marker(&dir, &name)
     {
         if !retire_own_marker(&dir, &name) {
@@ -76,10 +96,17 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     if !committed {
         return false;
     }
-    match (repair, close) {
+    let closed = match (repair, close) {
         (Some(id), true) => close_repair(&dir, kind, case, id),
         _ => true,
+    };
+    if closed && !close {
+        set_prepared(match repair {
+            Some(id) => Prepared::Open(id),
+            None => Prepared::Ready,
+        });
     }
+    closed
 }
 
 pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> bool {
@@ -92,10 +119,15 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     if !super::sync_file(&dir) {
         return false;
     }
-    match read_record(&dir, kind, case) {
-        Record::Open(id) => close_repair(&dir, kind, case, id),
-        Record::Absent | Record::Done(_) => true,
-        Record::Unreadable => false,
+    let prepared = take_prepared();
+    #[cfg(test)]
+    rival_repair(&dir, kind, case);
+    match (prepared, read_record(&dir, kind, case)) {
+        (Prepared::Open(id), Record::Open(found)) if id == found => {
+            close_repair(&dir, kind, case, id)
+        }
+        (Prepared::Ready, Record::Absent | Record::Done(_)) => true,
+        _ => false,
     }
 }
 
@@ -106,7 +138,7 @@ pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
     )
 }
 
-fn begin(dir: &File, kind: &str, case: &str) -> Begin {
+fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
     use crate::converge::caller_journal::{JournalState, journal_state};
     let record = read_record(dir, kind, case);
     match journal_state(kind, case) {
@@ -116,22 +148,85 @@ fn begin(dir: &File, kind: &str, case: &str) -> Begin {
             Record::Absent | Record::Done(_) => Begin::Ready,
             Record::Unreadable => Begin::Refuse,
         },
-        JournalState::Owned => {
-            let spoiled = own_spoiled_marker(dir, &format!("{kind}-{case}"));
-            match record {
-                Record::Unreadable => Begin::Refuse,
-                Record::Open(id) => Begin::Open(id),
-                Record::Absent | Record::Done(_) if spoiled => Begin::Refuse,
-                Record::Absent => open_next(dir, kind, case, 0),
-                Record::Done(id) => open_next(dir, kind, case, id),
-            }
-        }
+        JournalState::Owned => match record {
+            Record::Unreadable => Begin::Refuse,
+            Record::Open(id) => Begin::Open(id),
+            Record::Absent => admit(dir, lock, kind, case, 0),
+            Record::Done(id) => admit(dir, lock, kind, case, id),
+        },
     }
 }
 
-fn journal_owned(kind: &str, case: &str) -> bool {
-    use crate::converge::caller_journal::{JournalState, journal_state};
-    matches!(journal_state(kind, case), JournalState::Owned)
+fn admit(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
+    match probe_marker(dir, &format!("{kind}-{case}")) {
+        Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
+        Probe::Other => open_next(dir, lock, kind, case, previous),
+    }
+}
+
+enum Probe {
+    Spoiled,
+    Other,
+    Unreadable,
+}
+
+fn probe_marker(dir: &File, name: &str) -> Probe {
+    #[cfg(test)]
+    if probe_blocked() {
+        return Probe::Unreadable;
+    }
+    let named = match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(Errno::NOENT) => return Probe::Other,
+        Err(_) => return Probe::Unreadable,
+    };
+    if !super::private_file(&named) || named.st_size != 0 {
+        return Probe::Other;
+    }
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return Probe::Unreadable;
+    };
+    let Ok(opened) = fstat(File::from(fd)) else {
+        return Probe::Unreadable;
+    };
+    if opened.st_dev == named.st_dev
+        && opened.st_ino == named.st_ino
+        && super::private_file(&opened)
+        && opened.st_size == 0
+    {
+        Probe::Spoiled
+    } else {
+        Probe::Other
+    }
+}
+
+#[cfg(test)]
+fn probe_blocked() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_EMPTY_PROBE").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn same_stat_blocked() -> bool {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_SAME_STAT").is_some()
+        && SEEN.fetch_add(1, Ordering::Relaxed) == 1
+}
+
+#[cfg(test)]
+fn rival_repair(dir: &File, kind: &str, case: &str) {
+    if std::env::var_os("SIM_WORLD_NATIVE_RIVAL_REPAIR").is_none() {
+        return;
+    }
+    let _ = store(dir, &record_name(kind, case), "open 9\n");
 }
 
 fn own_spoiled_marker(dir: &File, name: &str) -> bool {
@@ -179,8 +274,8 @@ fn retire_own_marker(dir: &File, name: &str) -> bool {
         && super::sync_directory(dir)
 }
 
-fn open_next(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
-    match ready(dir, kind, case) {
+fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
+    match ready(dir, lock, kind, case) {
         Ready::Intact => return Begin::Ready,
         Ready::Unreadable => return Begin::Refuse,
         Ready::Repair => {}
@@ -207,7 +302,7 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
     false
 }
 
-fn ready(dir: &File, kind: &str, case: &str) -> Ready {
+fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> Ready {
     let name = format!("{kind}-{case}");
     match super::classify(dir, &name) {
         super::MarkerKind::Committed => {}
@@ -241,7 +336,13 @@ fn ready(dir: &File, kind: &str, case: &str) -> Ready {
         return Ready::Repair;
     }
     match super::head::parse(&ledger) {
-        Some(parsed) if parsed.laws.iter().any(|law| law == &name) => Ready::Intact,
+        Some(parsed) if parsed.laws.iter().any(|law| law == &name) => {
+            match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
+                super::head::LockMatch::Yes => Ready::Intact,
+                super::head::LockMatch::Unreadable => Ready::Unreadable,
+                super::head::LockMatch::No | super::head::LockMatch::Different => Ready::Repair,
+            }
+        }
         _ => Ready::Repair,
     }
 }
@@ -403,6 +504,9 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
         return false;
     }
     if !same_name(dir, name, &file) {
+        if let Some(rest) = bytes.strip_prefix("done ") {
+            let _ = rewrite_fd(&mut file, &format!("open {rest}"));
+        }
         return false;
     }
     let published = !done_sync_blocked(bytes) && super::sync_directory(dir);
@@ -481,6 +585,10 @@ fn done_sync_blocked(bytes: &str) -> bool {
 static REVERT_BLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn same_name(dir: &File, name: &str, file: &File) -> bool {
+    #[cfg(test)]
+    if same_stat_blocked() {
+        return false;
+    }
     let Ok(opened) = fstat(file) else {
         return false;
     };

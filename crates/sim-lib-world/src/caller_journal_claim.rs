@@ -46,17 +46,23 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
         return JournalState::Unreadable;
     };
     let entries = snapshot.entries();
-    if entries.len() != 1 {
+    // An empty snapshot has no head. The parent of a change-scoped journal
+    // has this shape, and the law publish still installs into it. A rival
+    // head has entries that do not match and refuses below.
+    if entries.is_empty() {
         return JournalState::Absent;
+    }
+    if entries.len() != 1 {
+        return JournalState::Unreadable;
     }
     let entry = &entries[0];
     if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
-        return JournalState::Absent;
+        return JournalState::Unreadable;
     }
     let expected = JournalObject::from_bytes(super::identity(kind, case, None));
     if snapshot.datum(&entry.payloads[0]) == Some(expected.datum()) {
         JournalState::Owned
     } else {
-        JournalState::Absent
+        JournalState::Unreadable
     }
 }

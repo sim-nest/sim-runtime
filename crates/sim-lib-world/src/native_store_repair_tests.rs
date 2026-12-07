@@ -172,6 +172,12 @@ fn a_failed_repair_identity_is_not_zero_work() {
     mode_gap(name);
     planted_empty_marker(name);
     foreign_marker(name);
+    empty_probe_gap(name);
+    lost_journal_empty_marker(name);
+    generation_gap(name);
+    rival_repair_gap(name);
+    same_stat_gap(name);
+    rival_head_gap(name);
     reopen_gap(name);
 }
 
@@ -427,6 +433,179 @@ fn reopen_gap(name: &str) {
             .expect("open")
             .starts_with(b"open "),
         "a failed reopen left done"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn empty_probe_gap(name: &str) {
+    let dir = super::scratch("repair-empty-probe");
+    deliver(&dir, name);
+    let marker = dir.join("deliver-native");
+    fs::write(&marker, b"").expect("empty");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_EMPTY_PROBE", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), b"");
+    assert!(!repair_file(&dir).exists(), "a read error opened a repair");
+    let again = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&again, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), b"");
+    assert!(
+        !repair_file(&dir).exists(),
+        "the next call removed the marker"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn lost_journal_empty_marker(name: &str) {
+    let dir = super::scratch("repair-empty-journal");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SECOND_VIEW_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(dir.join("deliver-native")).expect("empty"), b"");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("open")
+            .starts_with(b"open ")
+    );
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("done")
+            .starts_with(b"done ")
+    );
+    assert_eq!(
+        fs::read(dir.join("deliver-native")).expect("marker"),
+        b"committed\n"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn generation_gap(name: &str) {
+    let dir = super::scratch("repair-generation");
+    deliver(&dir, name);
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let lock = dir.join(".lock");
+    fs::write(&lock, b"damaged\n").expect("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        fs::read(repair_file(&dir))
+            .expect("record")
+            .starts_with(b"done "),
+        "a generation change replaced receipts with no repair"
+    );
+    assert_ne!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn rival_repair_gap(name: &str) {
+    let dir = super::scratch("repair-rival");
+    deliver(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_RIVAL_REPAIR", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(repair_file(&dir)).expect("open"), b"open 9\n");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn rival_head_gap(name: &str) {
+    let dir = super::scratch("repair-rival-head");
+    plant_rival(&dir);
+    let failed = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!repair_file(&dir).exists(), "a rival head opened a repair");
+    assert!(
+        !dir.join("deliver-native").exists(),
+        "a rival head wrote a marker"
+    );
+    assert!(!dir.join("ledger").exists(), "a rival head wrote a ledger");
+    assert!(!dir.join("head").exists(), "a rival head wrote a head");
+    assert!(!dir.join("seal").exists(), "a rival head wrote a seal");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn plant_rival(root: &Path) {
+    use std::sync::Arc;
+
+    use sim_kernel::Symbol;
+    use sim_lib_journal::{
+        BackendCapabilities, HostDirJournalBackend, Journal, JournalEntry, JournalObject,
+    };
+    use sim_table_fs::UbuntuHostDirPort;
+
+    let dir = root.join("caller/deliver/native");
+    let port = UbuntuHostDirPort::open(dir).expect("port");
+    let backend = HostDirJournalBackend::open(
+        Arc::new(port),
+        BackendCapabilities {
+            linearizable_cas: true,
+            durable_publish: true,
+        },
+        64,
+    )
+    .expect("backend");
+    let journal = Journal::new(backend);
+    let lease = journal.acquire_lease().expect("lease");
+    let object = JournalObject::from_bytes(b"rival-head");
+    let entry = JournalEntry::new(
+        0,
+        None,
+        Symbol::qualified("world", "caller"),
+        vec![object.id.clone()],
+    );
+    journal
+        .publish(&lease, None, vec![object], vec![entry])
+        .expect("rival");
+}
+
+fn same_stat_gap(name: &str) {
+    let dir = super::scratch("repair-same-stat");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_SAME_STAT", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let record = fs::read(repair_file(&dir)).expect("record");
+    assert!(
+        record.starts_with(b"open "),
+        "a failed identity check left done: {record:?}"
     );
     let later = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&later, "reason"), "native-uncommitted");
