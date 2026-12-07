@@ -671,4 +671,6 @@ mod tests {
             .find(|(symbol, _)| symbol.as_qualified_str() == name)
             .map(|(_, value)| value)
     }
+
+    include!("caller_journal_rival_tests.rs");
 }

@@ -10,6 +10,20 @@ use std::io::Read;
 
 use rustix::fs::{Mode, OFlags, fstat, openat};
 
+pub(crate) fn store_matches(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    entries: &[String],
+) -> bool {
+    let name = format!("{kind}-{case}");
+    if crate::converge::caller_journal::binding(kind, case).is_some() {
+        return staged_law(dir, lock, kind, case);
+    }
+    entries.iter().any(|entry| entry == &name)
+}
+
 pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     let Some((name, digest)) = crate::converge::caller_journal::binding(kind, case) else {
         return false;

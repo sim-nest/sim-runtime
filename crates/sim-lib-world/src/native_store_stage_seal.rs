@@ -102,7 +102,7 @@ pub(super) fn read_prior(dir: &File, lock: &File) -> Option<super::Prior> {
             return Some(super::Prior {
                 bytes: entry,
                 laws,
-                sealed: false,
+                sealed: true,
             });
         }
         super::Seal::Absent => {}
@@ -114,11 +114,14 @@ pub(super) fn read_prior(dir: &File, lock: &File) -> Option<super::Prior> {
             sealed: false,
         });
     }
-    super::super::head::parse(&entry)
-        .is_some()
-        .then(|| super::Prior {
-            bytes: entry,
-            laws: Vec::new(),
-            sealed: false,
-        })
+    let parsed = super::super::head::parse(&entry)?;
+    matches!(
+        super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation),
+        super::super::head::LockMatch::Yes
+    )
+    .then(|| super::Prior {
+        bytes: entry,
+        laws: Vec::new(),
+        sealed: false,
+    })
 }

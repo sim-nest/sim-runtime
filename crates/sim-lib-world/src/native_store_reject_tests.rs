@@ -27,8 +27,11 @@ fn older_lock_generation_is_not_zero_work() {
     rewrite_lock_generation(&dir);
     let refused = super::fact(&super::spawn(&dir, "fixed", &name));
     assert_ne!(super::value(&refused, "noop"), "true");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let admitted = super::fact(&super::spawn(&dir, "admit", &name));
-    assert_eq!(super::value(&admitted, "tag"), "world/recover-v1");
+    assert_eq!(super::value(&admitted, "tag"), "world/recover-gap-v1");
+    assert_eq!(super::value(&admitted, "reason"), "native-unretained");
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
     assert_eq!(staged_payloads(&dir), staged);
     let again = super::fact(&super::spawn(&dir, "fixed", &name));
     assert_ne!(super::value(&again, "noop"), "true");
@@ -208,6 +211,95 @@ fn an_unreadable_seal_keeps_open_when_the_head_is_absent() {
         repair.starts_with(b"open "),
         "cleanup removed open while the primary seal was unreadable"
     );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_changed_lock_is_not_zero_work_after_another_writer() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_changed_lock_is_not_zero_work_after_another_writer");
+    let dir = super::scratch("stale-lock-writer");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    assert_ne!(super::value(&preserved, "invokes"), "0");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let staged = staged_payloads(&dir);
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    rewrite_lock_generation(&dir);
+    let wrote = super::fact(&super::spawn(&dir, "native", &name));
+    assert_ne!(super::value(&wrote, "noop"), "true");
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert_eq!(staged_payloads(&dir), staged);
+    let refused = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&refused, "noop"), "true");
+    assert_eq!(staged_payloads(&dir), staged);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_backup_witness_is_not_replaced_by_preserve() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_backup_witness_is_not_replaced_by_preserve");
+    let dir = super::scratch("backup-witness");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    for part in ["ledger", "head", "seal"] {
+        let backup = dir.join(format!("{part}.bak"));
+        fs::copy(dir.join(part), &backup).expect(part);
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let head = fs::read(dir.join("head")).expect("head");
+    let preserved = super::fact(&super::spawn_env(
+        &dir,
+        "preserve",
+        &name,
+        &[("SIM_WORLD_NATIVE_EXIT_BEFORE_SEAL", "1")],
+    ));
+    assert_eq!(super::value(&preserved, "reason"), "native-unretained");
+    assert_ne!(super::value(&preserved, "invokes"), "0");
+    assert_eq!(fs::read(dir.join("head")).expect("head"), head);
+    assert!(!dir.join("seal").exists(), "preserve published a seal");
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&again, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_second_seal_sync_failure_keeps_done() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_second_seal_sync_failure_keeps_done");
+    let dir = super::scratch("second-seal");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    let repair = dir.join("repair-deliver-native");
+    assert!(fs::read(&repair).expect("done").starts_with(b"done "));
+    assert_eq!(staged_names(&dir).len(), 1);
+    let retried = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_SECOND_SEAL", "1")],
+    ));
+    assert_ne!(super::value(&retried, "noop"), "true");
+    assert!(fs::read(&repair).expect("kept").starts_with(b"done "));
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
     let _ = fs::remove_dir_all(dir);
 }
 

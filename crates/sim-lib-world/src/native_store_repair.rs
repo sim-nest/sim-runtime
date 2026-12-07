@@ -25,7 +25,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_wit
 mod decision;
 #[path = "native_store_repair_stage.rs"]
 mod staged;
-pub(super) use staged::staged_law;
+pub(super) use staged::{staged_law, store_matches};
 
 pub(super) fn staged_held(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
     staged_law(dir, lock, kind, case)

@@ -52,8 +52,11 @@ pub(super) fn commit_payload(
     let Ok(head) = journal.head() else {
         return false;
     };
+    if head.is_some() && !names(journal, kind, case, change) {
+        return false;
+    }
     if head.is_some() && staged_already_named(kind, case) {
-        return names(journal, kind, case, change);
+        return true;
     }
     let Ok(lease) = journal.acquire_lease() else {
         return false;

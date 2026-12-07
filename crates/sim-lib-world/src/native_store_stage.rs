@@ -562,7 +562,7 @@ fn read_body(dir: &File, name: &str) -> Body {
 
 fn sync_body(file: &File, name: &str) -> bool {
     #[cfg(test)]
-    if fail_receipt_sync(name) || take_later_primary(name) {
+    if fail_receipt_sync(name) || take_later_primary(name) || take_second_seal(name) {
         return false;
     }
     #[cfg(not(test))]
@@ -595,6 +595,18 @@ fn fail_receipt_sync(name: &str) -> bool {
     }
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn take_second_seal(name: &str) -> bool {
+    if name != "seal" {
+        return false;
+    }
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_SEAL").is_none() {
+        return false;
+    }
+    static CALLS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
 }
 
 #[cfg(test)]

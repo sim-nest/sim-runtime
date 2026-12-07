@@ -32,8 +32,12 @@ pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::R
     ) {
         return super::Ready::Unreadable;
     }
-    if super::staged_held(dir, lock, kind, case) {
-        return super::Ready::Intact;
+    if super::staged::staged_law(dir, lock, kind, case) {
+        return match super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY) {
+            super::super::stage::Seal::Match(_) => super::Ready::Intact,
+            super::super::stage::Seal::Unreadable => super::Ready::Unreadable,
+            super::super::stage::Seal::Absent => sealed_name(dir, lock, &name),
+        };
     }
     sealed_name(dir, lock, &name)
 }
