@@ -662,3 +662,33 @@ fn linux_absent_is_not_portable_success_for_a_native_bundle() {
     );
     assert!(gaps.iter().all(|gap| gap.reason != "linux-absent"));
 }
+
+#[test]
+fn the_retained_guest_log_is_refused_until_ten_supports_qualify() {
+    let log = include_str!("../../tests/fixtures/retained-guest-succession.log");
+    let mut inputs = proved();
+    inputs.2.fresh = native_bundle_from_log(log).expect("retained records");
+    inputs.2.linux = LinuxBoundary::Native;
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("absent model log is not a seal");
+    assert!(
+        gaps.iter().any(|gap| gap.reason == "linux-absent"),
+        "{gaps:?}"
+    );
+    assert!(
+        gaps.iter().any(|gap| gap.reason == "model-seal"),
+        "{gaps:?}"
+    );
+    let qualified = native_inputs(&succession_log(true));
+    let seal = derive_completion(
+        &qualified.0,
+        &qualified.1,
+        &qualified.2,
+        &qualified.3,
+        &qualified.4,
+    )
+    .expect("ten supports");
+    assert_eq!(seal.domain, SealDomain::LinuxNative);
+    assert_eq!(seal.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+    assert_ne!(seal.domain, SealDomain::PortableClosed);
+}
