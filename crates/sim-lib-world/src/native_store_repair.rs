@@ -8,7 +8,8 @@
 //! The law journal keeps the original operation. A later repair writes
 //! `repair-<kind>-<case>` before it changes receipts. Fresh zero work
 //! accepts the original receipts only while that file is absent. It
-//! accepts a repair only after the same attempt writes `done <id>`.
+//! accepts a repair only after `done <id>` is positively committed.
+//! A hold of that attempt keeps a visible `done` from counting.
 //! `open <id>` is not zero work, even when the earlier bytes remain.
 //! A failed attempt leaves the open record and the earlier law.
 
@@ -17,6 +18,9 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
+
+#[path = "native_store_repair_hold.rs"]
+mod hold;
 use rustix::io::Errno;
 
 enum Record {
@@ -113,29 +117,43 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     let Some(dir) = super::open_state(root, false) else {
         return false;
     };
-    let Some(_lock) = super::lock_file(&dir, true) else {
+    let Some(lock) = super::lock_file(&dir, true) else {
         return false;
     };
     if !super::sync_file(&dir) {
         return false;
     }
+    #[cfg(test)]
+    if finish_sync_blocked() {
+        return false;
+    }
     let prepared = take_prepared();
     #[cfg(test)]
     rival_repair(&dir, kind, case);
+    #[cfg(test)]
+    drop_primary(&dir);
     match (prepared, read_record(&dir, kind, case)) {
         (Prepared::Open(id), Record::Open(found)) if id == found => {
+            if !matches!(
+                super::stage::primary_observed(&dir, &lock),
+                super::stage::Observed::Sealed(_, _)
+            ) {
+                return false;
+            }
             close_repair(&dir, kind, case, id)
         }
-        (Prepared::Ready, Record::Absent | Record::Done(_)) => true,
+        (Prepared::Ready, Record::Absent) => true,
+        (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case),
         _ => false,
     }
 }
 
 pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
-    matches!(
-        read_record(dir, kind, case),
-        Record::Absent | Record::Done(_)
-    )
+    match read_record(dir, kind, case) {
+        Record::Absent => true,
+        Record::Done(_) => !hold::pending(dir, kind, case),
+        Record::Open(_) | Record::Unreadable => false,
+    }
 }
 
 fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
@@ -145,7 +163,17 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
         JournalState::Unreadable => Begin::Refuse,
         JournalState::Absent => match record {
             Record::Open(id) => Begin::Open(id),
-            Record::Absent | Record::Done(_) => Begin::Ready,
+            Record::Done(id) => match open_next(dir, lock, kind, case, id) {
+                Begin::Ready => {
+                    if hold::pin_same(dir, kind, case) {
+                        Begin::Ready
+                    } else {
+                        Begin::Refuse
+                    }
+                }
+                other => other,
+            },
+            Record::Absent => Begin::Ready,
             Record::Unreadable => Begin::Refuse,
         },
         JournalState::Owned => match record {
@@ -229,6 +257,21 @@ fn rival_repair(dir: &File, kind: &str, case: &str) {
     let _ = store(dir, &record_name(kind, case), "open 9\n");
 }
 
+#[cfg(test)]
+fn drop_primary(dir: &File) {
+    use rustix::fs::unlinkat;
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_PRIMARY").is_none() {
+        return;
+    }
+    let _ = unlinkat(dir, "head", AtFlags::empty());
+    let _ = unlinkat(dir, "seal", AtFlags::empty());
+}
+
+#[cfg(test)]
+fn finish_sync_blocked() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC").is_some()
+}
+
 fn own_spoiled_marker(dir: &File, name: &str) -> bool {
     let Ok(named) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
         return false;
@@ -295,6 +338,9 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
     let open = format!("open {id}\n");
     if store(dir, &name, &format!("done {id}\n")) {
         return true;
+    }
+    if hold::pending(dir, kind, case) && matches!(read_record(dir, kind, case), Record::Done(_)) {
+        return false;
     }
     if !store(dir, &name, &open) {
         let _ = rewrite_existing(dir, &name, &open);
@@ -499,27 +545,44 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return false;
     }
+    if bytes.starts_with("done ") && !hold::pin_before_done(dir, name) {
+        let _ = super::unlink_if_same(dir, &temp, &file);
+        return false;
+    }
     if renameat_with(dir, temp.as_str(), dir, name, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return false;
     }
     if !same_name(dir, name, &file) {
-        if let Some(rest) = bytes.strip_prefix("done ") {
-            let _ = rewrite_fd(&mut file, &format!("open {rest}"));
+        if bytes.starts_with("done ") {
+            let _ = hold::after_done(dir, name, false);
+        } else {
+            let _ = put_open(&mut file, bytes);
         }
         return false;
     }
     let published = !done_sync_blocked(bytes) && super::sync_directory(dir);
-    if published {
-        return true;
+    if bytes.starts_with("done ") {
+        return hold::after_done(dir, name, published);
     }
-    if let Some(rest) = bytes.strip_prefix("done ") {
-        let _ = rewrite_fd(&mut file, &format!("open {rest}"));
+    if !published && !put_open(&mut file, bytes) {
+        let _ = super::unlink_if_same(dir, name, &file);
     }
-    false
+    published
+}
+
+fn put_open(file: &mut File, bytes: &str) -> bool {
+    let Some(rest) = bytes.strip_prefix("done ") else {
+        return false;
+    };
+    rewrite_fd(file, &format!("open {rest}"))
 }
 
 fn rewrite_fd(file: &mut File, bytes: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_REWRITE").is_some() {
+        return false;
+    }
     file.seek(SeekFrom::Start(0)).is_ok()
         && file.write_all(bytes.as_bytes()).is_ok()
         && file.set_len(bytes.len() as u64).is_ok()

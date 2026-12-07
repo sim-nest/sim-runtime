@@ -38,6 +38,9 @@ mod removal;
 #[path = "native_store_repair_tests.rs"]
 mod repair;
 
+#[path = "native_store_repair_more_tests.rs"]
+mod repair_more;
+
 #[test]
 fn an_empty_home_does_not_report_retention() {
     assert!(matches!(

@@ -101,9 +101,29 @@ fn the_qualified_native_log_derives_only_the_linux_domain() {
     let inputs = native_inputs(&succession_log(true));
     let seal = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
         .expect("qualified native log");
+    let again = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect("qualified native log");
+    assert_eq!(seal, again);
     assert_eq!(seal.domain, SealDomain::LinuxNative);
     assert_eq!(seal.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
     assert_ne!(seal.domain, SealDomain::PortableClosed);
+    assert_eq!(seal.claims.len(), 25);
+    assert_eq!(seal.checker_receipts.len(), 25);
+    assert!(!seal.digest.value.is_empty());
+}
+
+#[test]
+fn a_changed_evidence_identity_changes_the_native_digest() {
+    let inputs = native_inputs(&succession_log(true));
+    let sealed = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect("qualified native log");
+    let mut changed = inputs;
+    changed.2.id.value = "evidence-set-2".to_owned();
+    let next = derive_completion(&changed.0, &changed.1, &changed.2, &changed.3, &changed.4)
+        .expect("changed evidence identity");
+    assert_ne!(sealed.digest, next.digest);
+    assert_eq!(next.evidence.value, "evidence-set-2");
+    assert_eq!(next.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
 }
 
 #[test]

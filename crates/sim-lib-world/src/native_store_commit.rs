@@ -168,15 +168,31 @@ fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
     }
     let matched = entries.iter().any(|entry| entry == &name)
         && matches!(marker, super::MarkerKind::Committed);
-    if !matched || !super::same_generation(lock, &generation) {
+    if !matched {
         return WriterView::Missing;
+    }
+    if block::generation_blocked() {
+        return WriterView::Unreadable;
+    }
+    match super::head::read_generation(lock) {
+        super::head::GenerationRead::Unreadable => return WriterView::Unreadable,
+        super::head::GenerationRead::Ready(id) if id == generation => {}
+        super::head::GenerationRead::Ready(_) | super::head::GenerationRead::Invalid => {
+            return WriterView::Missing;
+        }
+    }
+    if block::lock_view_blocked() {
+        return WriterView::Unreadable;
     }
     match super::dir::view_hold(dir, lock) {
         super::LockHold::Same => WriterView::Held,
         super::LockHold::Replaced => WriterView::Replaced,
-        super::LockHold::Unreadable => WriterView::Missing,
+        super::LockHold::Unreadable => WriterView::Unreadable,
     }
 }
+
+#[path = "native_store_commit_block.rs"]
+mod block;
 
 pub(super) enum LinePublish {
     Failed,
