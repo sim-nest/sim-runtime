@@ -21,6 +21,8 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_wit
 
 #[path = "native_store_repair_hold.rs"]
 mod hold;
+#[path = "native_store_repair_law.rs"]
+mod law;
 use rustix::io::Errno;
 
 enum Record {
@@ -134,16 +136,12 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     drop_primary(&dir);
     match (prepared, read_record(&dir, kind, case)) {
         (Prepared::Open(id), Record::Open(found)) if id == found => {
-            if !matches!(
-                super::stage::primary_observed(&dir, &lock),
-                super::stage::Observed::Sealed(_, _)
-            ) {
-                return false;
-            }
-            close_repair(&dir, kind, case, id)
+            primaries_sealed(&dir, &lock) && close_repair(&dir, kind, case, id)
         }
-        (Prepared::Ready, Record::Absent) => true,
-        (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case),
+        (Prepared::Ready, Record::Absent) => primaries_sealed(&dir, &lock),
+        (Prepared::Ready, Record::Done(_)) => {
+            primaries_sealed(&dir, &lock) && hold::finish_done(&dir, kind, case)
+        }
         _ => false,
     }
 }
@@ -163,17 +161,27 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
         JournalState::Unreadable => Begin::Refuse,
         JournalState::Absent => match record {
             Record::Open(id) => Begin::Open(id),
-            Record::Done(id) => match open_next(dir, lock, kind, case, id) {
-                Begin::Ready => {
-                    if hold::pin_same(dir, kind, case) {
-                        Begin::Ready
-                    } else {
-                        Begin::Refuse
+            Record::Done(id) => match probe_marker(dir, &format!("{kind}-{case}")) {
+                Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
+                Probe::Other => match open_next(dir, lock, kind, case, id) {
+                    Begin::Ready => {
+                        if hold::pin_same(dir, kind, case) {
+                            Begin::Ready
+                        } else {
+                            Begin::Refuse
+                        }
                     }
-                }
-                other => other,
+                    other => other,
+                },
             },
-            Record::Absent => Begin::Ready,
+            Record::Absent => match law::sealed(dir, lock, kind, case) {
+                Ready::Unreadable => Begin::Refuse,
+                Ready::Repair => Begin::Ready,
+                Ready::Intact => match probe_marker(dir, &format!("{kind}-{case}")) {
+                    Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
+                    Probe::Other => open_record(dir, kind, case, 0),
+                },
+            },
             Record::Unreadable => Begin::Refuse,
         },
         JournalState::Owned => match record {
@@ -318,11 +326,15 @@ fn retire_own_marker(dir: &File, name: &str) -> bool {
 }
 
 fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
-    match ready(dir, lock, kind, case) {
+    match law::ready(dir, lock, kind, case) {
         Ready::Intact => return Begin::Ready,
         Ready::Unreadable => return Begin::Refuse,
         Ready::Repair => {}
     }
+    open_record(dir, kind, case, previous)
+}
+
+fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
     let Some(id) = previous.checked_add(1) else {
         return Begin::Refuse;
     };
@@ -331,6 +343,13 @@ fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> 
     } else {
         Begin::Refuse
     }
+}
+
+fn primaries_sealed(dir: &File, lock: &File) -> bool {
+    matches!(
+        super::stage::primary_observed(dir, lock),
+        super::stage::Observed::Sealed(_, _)
+    )
 }
 
 fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
@@ -346,67 +365,6 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
         let _ = rewrite_existing(dir, &name, &open);
     }
     false
-}
-
-fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> Ready {
-    let name = format!("{kind}-{case}");
-    match super::classify(dir, &name) {
-        super::MarkerKind::Committed => {}
-        super::MarkerKind::Unreadable => return Ready::Unreadable,
-        super::MarkerKind::Absent | super::MarkerKind::Pending | super::MarkerKind::Foreign => {
-            return Ready::Repair;
-        }
-    }
-    let head = match named(dir, "head") {
-        Named::Bytes(bytes) => bytes,
-        Named::Absent | Named::Foreign => return Ready::Repair,
-        Named::Unreadable => return Ready::Unreadable,
-    };
-    let seal = match named(dir, "seal") {
-        Named::Bytes(bytes) => bytes,
-        Named::Absent | Named::Foreign => return Ready::Repair,
-        Named::Unreadable => return Ready::Unreadable,
-    };
-    if head != seal || !receipt(&head) {
-        return Ready::Repair;
-    }
-    let ledger = match super::read_ledger(dir) {
-        None => return Ready::Unreadable,
-        Some(super::LedgerRead::Absent) => return Ready::Repair,
-        Some(super::LedgerRead::Present(bytes)) => bytes,
-    };
-    let Some(id) = seal_id(&seal) else {
-        return Ready::Repair;
-    };
-    if super::head::digest_of(&ledger) != id {
-        return Ready::Repair;
-    }
-    match super::head::parse(&ledger) {
-        Some(parsed) if parsed.laws.iter().any(|law| law == &name) => {
-            match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
-                super::head::LockMatch::Yes => Ready::Intact,
-                super::head::LockMatch::Unreadable => Ready::Unreadable,
-                super::head::LockMatch::No | super::head::LockMatch::Different => Ready::Repair,
-            }
-        }
-        _ => Ready::Repair,
-    }
-}
-
-fn receipt(bytes: &[u8]) -> bool {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    let Some(id) = text
-        .strip_prefix("sha256 ")
-        .and_then(|rest| rest.strip_suffix('\n'))
-    else {
-        return false;
-    };
-    id.len() == 64
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn read_record(dir: &File, kind: &str, case: &str) -> Record {
@@ -452,53 +410,6 @@ fn parse_record(bytes: &[u8]) -> Record {
     } else {
         Record::Done(id)
     }
-}
-
-enum Named {
-    Bytes(Vec<u8>),
-    Absent,
-    Foreign,
-    Unreadable,
-}
-
-fn named(dir: &File, name: &str) -> Named {
-    #[cfg(test)]
-    if name == "head" && std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_HEAD").is_some() {
-        return Named::Unreadable;
-    }
-    let fd = match openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Named::Absent,
-        Err(_) => return Named::Unreadable,
-    };
-    let file = File::from(fd);
-    let Ok(stat) = fstat(&file) else {
-        return Named::Unreadable;
-    };
-    if !super::private_file(&stat) {
-        return Named::Foreign;
-    }
-    match read_limited(&file, 128) {
-        Some(bytes) => Named::Bytes(bytes),
-        None => Named::Unreadable,
-    }
-}
-
-fn seal_id(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let id = text
-        .strip_prefix("sha256 ")
-        .and_then(|rest| rest.strip_suffix('\n'))?;
-    (id.len() == 64
-        && id
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-    .then(|| id.to_owned())
 }
 
 fn rewrite_existing(dir: &File, name: &str, bytes: &str) -> bool {
@@ -561,13 +472,13 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
         }
         return false;
     }
-    let published = !done_sync_blocked(bytes) && super::sync_directory(dir);
+    let published =
+        !done_sync_blocked(bytes) && !open_sync_blocked(bytes) && super::sync_directory(dir);
     if bytes.starts_with("done ") {
         return hold::after_done(dir, name, published);
     }
-    if !published && !put_open(&mut file, bytes) {
-        let _ = super::unlink_if_same(dir, name, &file);
-    }
+    // A visible open record is not fresh zero work. Removing the name
+    // would make this failed publication look finished.
     published
 }
 
@@ -617,6 +528,25 @@ fn revert_create_blocked(bytes: &str) -> bool {
         bytes.starts_with("open ")
             && REVERT_BLOCKED.load(std::sync::atomic::Ordering::Relaxed)
             && std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE").is_some()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = bytes;
+        false
+    }
+}
+
+fn open_sync_blocked(bytes: &str) -> bool {
+    #[cfg(test)]
+    {
+        if !bytes.starts_with("open ")
+            || std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_OPEN_SYNC").is_none()
+        {
+            return false;
+        }
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEEN: AtomicUsize = AtomicUsize::new(0);
+        SEEN.fetch_add(1, Ordering::Relaxed) >= 1
     }
     #[cfg(not(test))]
     {

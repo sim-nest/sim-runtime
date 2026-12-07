@@ -12,8 +12,11 @@
 //! hold, so a visible `done` alone does not promote the attempt.
 
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 
-use rustix::fs::{AtFlags, RenameFlags, linkat, renameat_with, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, Mode, OFlags, RenameFlags, fstat, linkat, openat, renameat_with, statat, unlinkat,
+};
 use rustix::io::Errno;
 
 enum Hold {
@@ -50,6 +53,10 @@ pub(super) fn finish_done(dir: &File, kind: &str, case: &str) -> bool {
 }
 
 pub(super) fn pin_before_done(dir: &File, name: &str) -> bool {
+    #[cfg(test)]
+    if fail_pin_before_done() {
+        return false;
+    }
     match relation(dir, name) {
         Hold::Absent => link_hold(dir, name),
         Hold::Same => super::super::sync_directory(dir),
@@ -80,7 +87,83 @@ fn release(dir: &File, name: &str) -> bool {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(_) => return false,
     }
-    super::super::sync_directory(dir) && super::super::name_absent(dir, &hold)
+    if release_confirmed(dir, &hold) {
+        return true;
+    }
+    // The done name is fresh zero work once the hold is gone. Put the
+    // hold back, or reopen the record, before this call returns.
+    if relink_hold(dir, name, &hold) {
+        return false;
+    }
+    let _ = reopen_done(dir, name);
+    false
+}
+
+fn release_confirmed(dir: &File, hold: &str) -> bool {
+    #[cfg(test)]
+    if fail_hold_release() {
+        return false;
+    }
+    super::super::sync_directory(dir) && super::super::name_absent(dir, hold)
+}
+
+fn relink_hold(dir: &File, name: &str, hold: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK").is_some() {
+        return false;
+    }
+    linkat(dir, name, dir, hold, AtFlags::empty()).is_ok()
+        && super::super::sync_directory(dir)
+        && matches!(relation(dir, name), Hold::Same)
+}
+
+fn reopen_done(dir: &File, name: &str) -> bool {
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let mut file = File::from(fd);
+    let Ok(stat) = fstat(&file) else {
+        return false;
+    };
+    if stat.st_size <= 0 || stat.st_size > 32 {
+        return false;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    if file.read(&mut bytes).ok() != Some(bytes.len()) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let Some(rest) = text.strip_prefix("done ") else {
+        return false;
+    };
+    let next = format!("open {rest}");
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.write_all(next.as_bytes()).is_ok()
+        && file.set_len(next.len() as u64).is_ok()
+        && super::super::sync_file(&file)
+}
+
+#[cfg(test)]
+fn fail_hold_release() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn fail_pin_before_done() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_PIN_BEFORE_DONE").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
 }
 
 fn restore(dir: &File, name: &str) -> bool {

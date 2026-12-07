@@ -4,6 +4,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 #[test]
@@ -215,4 +216,230 @@ fn read_repair(dir: &Path) -> Vec<u8> {
 
 fn hold_exists(dir: &Path) -> bool {
     dir.join("repair-deliver-native.hold").exists()
+}
+
+#[test]
+fn a_failed_release_is_not_fresh_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::repair_more::a_failed_release_is_not_fresh_zero_work";
+    hold_release_keeps_done(name);
+    hold_relink_reopens(name);
+    open_fallback_keeps_the_record(name);
+    sealed_law_writes_open(name);
+    empty_done_marker_stays(name);
+    withdrawn_primary_is_not_success(name);
+}
+
+fn hold_release_keeps_done(name: &str) {
+    let dir = super::scratch("hold-release");
+    repaired(&dir, name);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the failed release rewrote the record"
+    );
+    assert!(hold_exists(&dir), "the hold was not put back");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let recovered = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&recovered, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    assert!(!hold_exists(&dir), "the finished hold remained");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn hold_relink_reopens(name: &str) {
+    let dir = super::scratch("hold-relink");
+    repaired(&dir, name);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("repair-deliver-native").is_file(),
+        "the failed release removed the record"
+    );
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a visible done survived the failed release"
+    );
+    assert!(!hold_exists(&dir), "a failed relink left a hold");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let recovered = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&recovered, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn open_fallback_keeps_the_record(name: &str) {
+    let dir = super::scratch("open-fallback");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PIN_BEFORE_DONE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_OPEN_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("repair-deliver-native").is_file(),
+        "the open fallback removed the record"
+    );
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "the failed publication left no open record"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let recovered = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&recovered, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn sealed_law_writes_open(name: &str) {
+    let dir = super::scratch("sealed-law");
+    deliver(&dir, name);
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "the original wrote a repair"
+    );
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "the retry replaced the marker with no repair"
+    );
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let recovered = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&recovered, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn empty_done_marker_stays(name: &str) {
+    let dir = super::scratch("empty-done");
+    repaired(&dir, name);
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let marker = dir.join("deliver-native");
+    fs::write(&marker, b"").expect("empty");
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), b"");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the empty marker opened a repair"
+    );
+    let again = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&again, "reason"), "native-unretained");
+    assert_eq!(fs::read(&marker).expect("kept"), b"");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the next call adopted the empty marker"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn withdrawn_primary_is_not_success(name: &str) {
+    let dir = super::scratch("withdrawn-primary");
+    deliver(&dir, name);
+    assert!(!dir.join("repair-deliver-native").exists());
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_DROP_PRIMARY", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the head remained");
+    assert!(!dir.join("seal").exists(), "the seal remained");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+    withdrawn_done_primary(name);
+}
+
+fn withdrawn_done_primary(name: &str) {
+    let dir = super::scratch("withdrawn-done");
+    repaired(&dir, name);
+    let record = read_repair(&dir);
+    assert!(record.starts_with(b"done "), "the repair did not finish");
+    let earned = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&earned, "noop"), "true");
+    assert_eq!(read_repair(&dir), record, "the fresh read rewrote the done");
+    let again = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&again, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&again, "reason"), "-");
+    assert_eq!(read_repair(&dir), record, "a later writer rewrote the done");
+    let still = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&still, "noop"), "true");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_DROP_PRIMARY", "1")],
+    ));
+    assert_eq!(super::value(&failed, "tag"), "world/deliver-gap-v1");
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(!dir.join("head").exists(), "the head remained");
+    assert!(!dir.join("seal").exists(), "the seal remained");
+    assert_eq!(read_repair(&dir), record, "the withdrawal rewrote the done");
+    let later = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&later, "reason"), "native-uncommitted");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn repaired(dir: &Path, name: &str) {
+    deliver(dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        read_repair(dir).starts_with(b"done "),
+        "repair did not finish"
+    );
 }

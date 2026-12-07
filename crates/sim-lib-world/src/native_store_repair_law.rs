@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Whether a sealed law is already on disk.
+//!
+//! The marker is not the law. A later call may replace a missing marker
+//! only after it has recorded an open repair. A first install has no
+//! sealed head, and that call may publish directly.
+
+use std::fs::File;
+
+use rustix::fs::{Mode, OFlags, fstat, openat};
+use rustix::io::Errno;
+
+pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::Ready {
+    let name = format!("{kind}-{case}");
+    match super::super::classify(dir, &name) {
+        super::super::MarkerKind::Committed => {}
+        super::super::MarkerKind::Unreadable => return super::Ready::Unreadable,
+        super::super::MarkerKind::Absent
+        | super::super::MarkerKind::Pending
+        | super::super::MarkerKind::Foreign => return super::Ready::Repair,
+    }
+    sealed_name(dir, lock, &name)
+}
+
+pub(super) fn sealed(dir: &File, lock: &File, kind: &str, case: &str) -> super::Ready {
+    sealed_name(dir, lock, &format!("{kind}-{case}"))
+}
+
+fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
+    let head = match named(dir, "head") {
+        Named::Bytes(bytes) => bytes,
+        Named::Absent | Named::Foreign => return super::Ready::Repair,
+        Named::Unreadable => return super::Ready::Unreadable,
+    };
+    let seal = match named(dir, "seal") {
+        Named::Bytes(bytes) => bytes,
+        Named::Absent | Named::Foreign => return super::Ready::Repair,
+        Named::Unreadable => return super::Ready::Unreadable,
+    };
+    if head != seal || !receipt(&head) {
+        return super::Ready::Repair;
+    }
+    let ledger = match super::super::read_ledger(dir) {
+        None => return super::Ready::Unreadable,
+        Some(super::super::LedgerRead::Absent) => return super::Ready::Repair,
+        Some(super::super::LedgerRead::Present(bytes)) => bytes,
+    };
+    let Some(id) = seal_id(&seal) else {
+        return super::Ready::Repair;
+    };
+    if super::super::head::digest_of(&ledger) != id {
+        return super::Ready::Repair;
+    }
+    match super::super::head::parse(&ledger) {
+        Some(parsed) if parsed.laws.iter().any(|law| law == name) => {
+            match super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
+                super::super::head::LockMatch::Yes => super::Ready::Intact,
+                super::super::head::LockMatch::Unreadable => super::Ready::Unreadable,
+                super::super::head::LockMatch::No | super::super::head::LockMatch::Different => {
+                    super::Ready::Repair
+                }
+            }
+        }
+        _ => super::Ready::Repair,
+    }
+}
+
+fn receipt(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Some(id) = text
+        .strip_prefix("sha256 ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+    else {
+        return false;
+    };
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+enum Named {
+    Bytes(Vec<u8>),
+    Absent,
+    Foreign,
+    Unreadable,
+}
+
+fn named(dir: &File, name: &str) -> Named {
+    #[cfg(test)]
+    if name == "head" && std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_HEAD").is_some() {
+        return Named::Unreadable;
+    }
+    let fd = match openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Named::Absent,
+        Err(_) => return Named::Unreadable,
+    };
+    let file = File::from(fd);
+    let Ok(stat) = fstat(&file) else {
+        return Named::Unreadable;
+    };
+    if !super::super::private_file(&stat) {
+        return Named::Foreign;
+    }
+    match super::read_limited(&file, 128) {
+        Some(bytes) => Named::Bytes(bytes),
+        None => Named::Unreadable,
+    }
+}
+
+fn seal_id(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let id = text
+        .strip_prefix("sha256 ")
+        .and_then(|rest| rest.strip_suffix('\n'))?;
+    (id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then(|| id.to_owned())
+}
