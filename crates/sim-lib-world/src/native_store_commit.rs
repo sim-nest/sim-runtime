@@ -552,7 +552,7 @@ fn put_prior(dir: &File, prior: &[u8]) -> bool {
         return remove_ledger(dir) && super::sync_directory(dir);
     }
     let temp = super::temp_name();
-    let Some(mut file) = super::exclusive_create(dir, &temp) else {
+    let Some(mut file) = super::dir::prior_create(dir, &temp) else {
         return false;
     };
     if file.write_all(prior).is_err() || !super::sync_file(&file) || !super::sync_directory(dir) {

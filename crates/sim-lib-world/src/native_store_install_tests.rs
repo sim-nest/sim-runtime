@@ -141,3 +141,144 @@ fn interrupted_publication_does_not_commit_another_law() {
     let _ = fs::remove_dir_all(detached);
     let _ = fs::remove_dir_all(cr);
 }
+
+fn preserve_child() -> bool {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            true
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => false,
+    }
+}
+
+fn replaced_withdrawal(name: &str, scratch: &str, extra: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = super::scratch(scratch);
+    let failed = super::fact(&super::spawn_env(&dir, "preserve", name, extra));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        dir.join("converge-preserve").is_file(),
+        "a replaced lock removed the marker"
+    );
+    dir
+}
+
+#[test]
+fn a_replaced_clear_keeps_the_marker() {
+    if preserve_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_clear_keeps_the_marker";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-clear",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_CLEAR", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert!(
+        dir.join("head").is_file(),
+        "the replacement removed the head"
+    );
+    assert!(
+        dir.join("seal").is_file(),
+        "the replacement removed the seal"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_between_receipts_keeps_the_marker() {
+    if preserve_child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::install::a_replaced_between_receipts_keeps_the_marker";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-between",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BETWEEN_RECEIPTS", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert!(
+        dir.join("head").is_file(),
+        "the replacement removed the head"
+    );
+    assert!(!dir.join("seal").exists(), "the seal stayed");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_after_receipts_keeps_the_marker() {
+    if preserve_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_after_receipts_keeps_the_marker";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-after-receipts",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_FINAL_VIEW", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_AFTER_RECEIPT_UNLINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert!(!dir.join("head").exists(), "the withdrawn head remained");
+    assert!(!dir.join("seal").exists(), "the withdrawn seal remained");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_drop_head_keeps_the_marker() {
+    if preserve_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_drop_head_keeps_the_marker";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-drop-head",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_DROP_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert!(
+        dir.join("head").is_file(),
+        "the replacement removed the head"
+    );
+    assert!(!dir.join("seal").exists(), "the seal was published");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_replaced_withdraw_keeps_the_marker() {
+    if preserve_child() {
+        return;
+    }
+    let name = "converge::native_store::tests::install::a_replaced_withdraw_keeps_the_marker";
+    let dir = replaced_withdrawal(
+        name,
+        "replaced-withdraw",
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLISHED_GENERATION", "1"),
+            ("SIM_WORLD_NATIVE_REPLACE_BEFORE_WITHDRAW", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_MARKER_LOCK_STAT", "1"),
+        ],
+    );
+    assert!(
+        dir.join("head").is_file(),
+        "the replacement removed the head"
+    );
+    assert!(
+        dir.join("seal").is_file(),
+        "the replacement removed the seal"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

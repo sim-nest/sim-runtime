@@ -593,3 +593,49 @@ pub(super) fn read_named(dir: &File, name: &str) -> Option<String> {
     let id = text.strip_prefix("sha256 ")?.strip_suffix('\n')?;
     super::stage::lower_hex(id).then(|| id.to_owned())
 }
+
+pub(super) fn prior_create(dir: &File, name: &str) -> Option<File> {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_PRIOR_CREATE").is_some() {
+        return None;
+    }
+    super::exclusive_create(dir, name)
+}
+
+pub(super) fn clear_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_CLEAR", false);
+    super::lock_hold(dir, lock)
+}
+
+pub(super) fn drop_head_hold(dir: &File, lock: &File) -> super::LockHold {
+    #[cfg(test)]
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_DROP_HEAD", false);
+    super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_DROP_HEAD_LOCK_STAT")
+}
+
+pub(super) fn withdraw_replaced(dir: &File, lock: &File) -> bool {
+    #[cfg(test)]
+    super::hooks::replace_named_lock(dir, "SIM_WORLD_NATIVE_REPLACE_BEFORE_WITHDRAW", true);
+    matches!(super::lock_hold(dir, lock), super::LockHold::Replaced)
+}
+
+pub(super) fn stopped_receipt(dir: &File, lock: &File) -> super::head::HeadPut {
+    if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
+        super::head::HeadPut::Rejected
+    } else {
+        super::head::HeadPut::Unconfirmed
+    }
+}
+
+#[cfg(test)]
+pub(super) fn replace_between_receipts(dir: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_REPLACE_BETWEEN_RECEIPTS").is_none() {
+        return;
+    }
+    static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    super::hooks::replace_lock_now(dir);
+}

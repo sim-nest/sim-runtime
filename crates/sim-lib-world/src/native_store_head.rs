@@ -530,9 +530,9 @@ fn released_head(dir: &File, head: &File) -> HeadPut {
 }
 
 fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
-    let hold = super::stage::stat_hold(dir, lock, "SIM_WORLD_NATIVE_FAIL_DROP_HEAD_LOCK_STAT");
+    let hold = super::dir::drop_head_hold(dir, lock);
     if matches!(hold, super::LockHold::Replaced) {
-        return HeadPut::Unconfirmed;
+        return HeadPut::Rejected;
     }
     #[cfg(test)]
     if super::hooks::fail_head_unlink() {
@@ -549,7 +549,7 @@ fn drop_head(dir: &File, lock: &File, head: &File) -> HeadPut {
     #[cfg(test)]
     super::hooks::arm_lock_stat_off();
     match super::lock_hold(dir, lock) {
-        super::LockHold::Replaced => HeadPut::Unsynced,
+        super::LockHold::Replaced => HeadPut::Rejected,
         super::LockHold::Same | super::LockHold::Unreadable => HeadPut::Absent,
     }
 }
@@ -582,8 +582,8 @@ pub(super) fn removed_temp(dir: &File, name: &str, file: &File, replaced: bool) 
     }
 }
 fn withdraw_held(dir: &File, lock: &File, head: &File, seal: &File) -> HeadPut {
-    if matches!(super::lock_hold(dir, lock), super::LockHold::Replaced) {
-        return HeadPut::Unconfirmed;
+    if super::dir::withdraw_replaced(dir, lock) {
+        return HeadPut::Rejected;
     }
     #[cfg(test)]
     let _ = super::hooks::detach_before_head_withdraw(dir);
@@ -602,7 +602,7 @@ fn put_cleared(dir: &File, lock: &File, head: &File, seal: &File, _: HeadPut) ->
     match clear_live_receipts(dir, lock, head, seal) {
         Clear::Synced => HeadPut::Absent,
         Clear::Unsynced => HeadPut::Unsynced,
-        Clear::Stopped => HeadPut::Unconfirmed,
+        Clear::Stopped => super::dir::stopped_receipt(dir, lock),
     }
 }
 
@@ -611,7 +611,7 @@ fn receipt_hold(dir: &File, lock: &File) -> super::LockHold {
     if super::hooks::standing_lock_unreadable() {
         return super::LockHold::Unreadable;
     }
-    super::lock_hold(dir, lock)
+    super::dir::clear_hold(dir, lock)
 }
 
 fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Clear {
@@ -628,6 +628,8 @@ fn clear_live_receipts(dir: &File, lock: &File, head: &File, seal: &File) -> Cle
     if seal_kept && !(super::unlink_if_same(dir, SEAL, seal) && super::name_absent(dir, SEAL)) {
         return Clear::Stopped;
     }
+    #[cfg(test)]
+    super::dir::replace_between_receipts(dir);
     if matches!(receipt_hold(dir, lock), super::LockHold::Replaced) {
         return Clear::Stopped;
     }

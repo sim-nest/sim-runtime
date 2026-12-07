@@ -460,17 +460,17 @@ pub(super) fn recover(dir: &File, lock: &File) -> Recover {
         Seal::Absent => Recover::Open,
         Seal::Match(_) => {
             if !copy_name(dir, BAK.0, PRIMARY.0)
-                || !super::lock_bound(dir, lock)
+                || !super::lock_kept(dir, lock)
                 || !copy_name(dir, BAK.1, PRIMARY.1)
-                || !super::lock_bound(dir, lock)
+                || !super::lock_kept(dir, lock)
                 || detach_before_recover_seal(dir)
-                || !super::lock_bound(dir, lock)
+                || !super::lock_kept(dir, lock)
             {
                 return Recover::Unreadable;
             }
             if copy_name(dir, BAK.2, PRIMARY.2)
                 && super::sync_directory(dir)
-                && super::lock_bound(dir, lock)
+                && super::lock_kept(dir, lock)
                 && matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
             {
                 Recover::Sealed

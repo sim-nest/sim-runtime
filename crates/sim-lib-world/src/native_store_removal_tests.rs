@@ -312,8 +312,9 @@ fn prior_head_restored(dir: &Path) {
         fs::read(dir.join("head.bak")).expect("backup head"),
         "the prior head was not restored"
     );
-    assert!(
-        dir.join("seal").is_file(),
+    assert_eq!(
+        fs::read(dir.join("seal")).expect("prior seal"),
+        fs::read(dir.join("seal.bak")).expect("backup seal"),
         "the prior seal was not restored"
     );
 }
@@ -639,5 +640,28 @@ fn a_replaced_seal_view_keeps_the_marker() {
         dir.join("deliver-native").is_file(),
         "the replaced lock removed the marker"
     );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_prior_create_restores_both_receipts() {
+    if child() {
+        return;
+    }
+    let name =
+        "converge::native_store::tests::removal::a_failed_prior_create_restores_both_receipts";
+    let dir = super::scratch("prior-create-recover");
+    prior_honest(&dir, name);
+    let failed = failed_preserve(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SEAL_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_PRIOR_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_DROP", "1"),
+        ],
+    );
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    prior_head_restored(&dir);
     let _ = fs::remove_dir_all(dir);
 }
