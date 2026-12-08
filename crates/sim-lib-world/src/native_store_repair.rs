@@ -425,7 +425,7 @@ fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> 
 }
 
 fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
-    let Some(id) = previous.checked_add(1) else {
+    let Some(id) = hold::next_id(dir, kind, case, previous) else {
         return Begin::Refuse;
     };
     let before = decision::snap(dir, &format!("{kind}-{case}"));

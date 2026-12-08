@@ -46,6 +46,7 @@ fn a_fresh_reader_uses_the_synced_head() {
     unreadable_seal_is_not_zero_work(name);
     leftover_hold_blocks_the_next_writer(name);
     a_failed_hold_does_not_settle_an_older_done(name);
+    an_orphaned_hold_does_not_reuse_its_id(name);
     cleanup_ledger_miss_keeps_the_readable_commit(name);
     missed_first_read_does_not_finish(name);
     unreadable_primary_keeps_open(name);
@@ -580,6 +581,67 @@ fn unreadable_primary_keeps_open(name: &str) {
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn an_orphaned_hold_does_not_reuse_its_id(name: &str) {
+    let dir = super::scratch("decision-orphaned-id");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let released = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1")],
+    ));
+    assert_eq!(super::value(&released, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the failed release removed the done"
+    );
+    assert!(hold_exists(&dir), "the failed release removed the hold");
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let dropped = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_OPEN_DIR_SYNC", "1")],
+    ));
+    assert_ne!(super::value(&dropped, "noop"), "true", "{dropped}");
+    assert!(
+        !read_repair(&dir).starts_with(b"open "),
+        "the unsynced open stayed visible"
+    );
+    assert!(hold_exists(&dir), "dropping the open consumed the hold");
+    fs::remove_file(dir.join("deliver-native")).ok();
+    let reused = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_OPEN", "1")],
+    ));
+    assert_ne!(
+        super::value(&reused, "noop"),
+        "true",
+        "the reused id reported zero work: {reused}"
+    );
+    let during = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&during, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&during, "noop"), "true", "{during}");
+    let retry = super::fact(&super::spawn(&dir, "native", name));
+    assert_ne!(
+        super::value(&retry, "noop"),
+        "true",
+        "the intact retry reported zero work: {retry}"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(
+        super::value(&fresh, "noop"),
+        "true",
+        "an older held id settled: {fresh} repair {:?}",
+        read_repair(&dir)
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

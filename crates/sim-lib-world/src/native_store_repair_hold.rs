@@ -9,7 +9,9 @@
 //! `done` only while that name is absent. A same-inode hold is the pending
 //! journal recovery of a genuine done record. A different inode is the
 //! original body saved before a done rename. Failed cleanup leaves the
-//! hold, so a visible `done` alone does not promote the attempt.
+//! hold, so a visible `done` alone does not promote the attempt. A hold
+//! that still names an id occupies that id. The next attempt takes the
+//! following one, so a later restore cannot put the older body back.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -274,6 +276,11 @@ fn relation(dir: &File, name: &str) -> Hold {
 
 fn hold_name(name: &str) -> String {
     format!("{name}.hold")
+}
+
+pub(super) fn next_id(dir: &File, kind: &str, case: &str, previous: u64) -> Option<u64> {
+    let occupied = record_id(dir, &hold_name(&super::record_name(kind, case))).unwrap_or(0);
+    previous.max(occupied).checked_add(1)
 }
 
 fn same_attempt(dir: &File, name: &str) -> bool {
