@@ -173,8 +173,10 @@ fn read_bound(kind: &str, case: &str) -> Bound {
         return Bound::Unreadable;
     }
     let dir = super::operation_dir(&root, kind, case, None);
-    if !dir.is_dir() {
-        return Bound::Plain;
+    match journal_directory(&dir) {
+        JournalDir::Ready => {}
+        JournalDir::Missing => return Bound::Plain,
+        JournalDir::Unreadable => return Bound::Unreadable,
     }
     let Some(journal) = super::open(&dir) else {
         return Bound::Unreadable;
@@ -192,6 +194,29 @@ fn read_bound(kind: &str, case: &str) -> Bound {
         Some((name, digest)) => Bound::Generation(name, digest),
         None => Bound::Plain,
     }
+}
+
+enum JournalDir {
+    Ready,
+    Missing,
+    Unreadable,
+}
+
+fn journal_directory(dir: &std::path::Path) -> JournalDir {
+    match bound_metadata(dir) {
+        Ok(meta) if meta.is_dir() => JournalDir::Ready,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => JournalDir::Missing,
+        _ => JournalDir::Unreadable,
+    }
+}
+
+fn bound_metadata(dir: &std::path::Path) -> std::io::Result<std::fs::Metadata> {
+    let meta = std::fs::metadata(dir)?;
+    #[cfg(test)]
+    if meta.is_dir() && std::env::var_os("SIM_WORLD_NATIVE_FAIL_BOUND_STAT").is_some() {
+        return Err(std::io::Error::other("bound stat"));
+    }
+    Ok(meta)
 }
 
 fn note_seen(kind: &str, case: &str, generation: Option<(String, String)>) {

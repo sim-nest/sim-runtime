@@ -422,6 +422,32 @@ fn a_later_snapshot_miss_is_not_zero_work() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_bound_stat_miss_is_not_zero_work() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_bound_stat_miss_is_not_zero_work");
+    let dir = super::scratch("bound-stat");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    let ready = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&ready, "noop"), "true");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let _ = super::spawn(&dir, "rebind", &name);
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&cold, "noop"), "true");
+    let missed = super::fact(&super::spawn_env(
+        &dir,
+        "fixed",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_BOUND_STAT", "1")],
+    ));
+    assert_ne!(super::value(&missed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn child_handled() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {
@@ -438,6 +464,19 @@ fn child_handled() -> bool {
         }
         Some("admit") => {
             super::print_record(&crate::recover::run("admit").expect("admit"));
+            true
+        }
+        Some("rebind") => {
+            crate::converge::caller_journal::remember(
+                "deliver",
+                "native",
+                ".n.9.9",
+                "abababababababababababababababababababababababababababababababab",
+            );
+            assert!(
+                crate::converge::caller_journal::publish("deliver", "native", None),
+                "rebind"
+            );
             true
         }
         Some(other) => panic!("unexpected child {other}"),
