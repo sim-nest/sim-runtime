@@ -74,8 +74,16 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
     }
+    if let Some(id) = bind::open_repair()
+        && !repair_is_open(root, kind, case, id)
+    {
+        return false;
+    }
     let dir = operation_dir(root, kind, case, change);
-    if owns_in(root, kind, case, change) && bind::staged_already_named(kind, case) {
+    if owns_in(root, kind, case, change)
+        && bind::staged_already_named(kind, case)
+        && super::native_store::journal_generation_current(kind, case)
+    {
         return true;
     }
     if super::native_store::open_state(root, false).is_none() {
@@ -128,6 +136,11 @@ fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
     Some(Journal::new(backend))
 }
 
+fn repair_is_open(root: &Path, kind: &str, case: &str, id: u64) -> bool {
+    let path = root.join(format!("repair-{kind}-{case}"));
+    std::fs::read(&path).is_ok_and(|bytes| bytes == format!("open {id}\n").into_bytes())
+}
+
 fn operation_dir(root: &Path, kind: &str, case: &str, change: Option<&str>) -> PathBuf {
     let mut path = root.join("caller").join(kind).join(case);
     if let Some(id) = change {
@@ -177,7 +190,7 @@ fn named(kind: &str, case: &str) -> bool {
 
 #[path = "caller_journal_bind.rs"]
 mod bind;
-pub(crate) use bind::{Bound, binding, clear_staged, remember};
+pub(crate) use bind::{Bound, binding, clear_staged, note_open_repair, remember};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;

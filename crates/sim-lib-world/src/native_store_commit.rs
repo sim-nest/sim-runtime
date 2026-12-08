@@ -155,7 +155,7 @@ enum WriterView {
 fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
     let (entries, generation) = match super::stage::primary_observed(dir, lock) {
         super::stage::Observed::Unreadable => return WriterView::Unreadable,
-        super::stage::Observed::Open => return WriterView::Missing,
+        super::stage::Observed::Open => return block::open_view(dir, lock, kind, case),
         super::stage::Observed::Sealed(entries, generation) => (entries, generation),
     };
     let name = format!("{kind}-{case}");

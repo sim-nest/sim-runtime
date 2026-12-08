@@ -36,7 +36,7 @@ pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::R
         return match super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY) {
             super::super::stage::Seal::Match(_) => super::Ready::Intact,
             super::super::stage::Seal::Unreadable => super::Ready::Unreadable,
-            super::super::stage::Seal::Absent => sealed_name(dir, lock, &name),
+            super::super::stage::Seal::Absent => staged_without_seal(dir, lock, &name),
         };
     }
     sealed_name(dir, lock, &name)
@@ -115,6 +115,9 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
         Named::Unreadable => return super::Ready::Unreadable,
     };
     if head != seal || !receipt(&head) {
+        if matches!(backup_witness(dir, lock, name), Backup::Unreadable) {
+            return super::Ready::Unreadable;
+        }
         return super::Ready::Repair;
     }
     let ledger = match super::super::read_ledger(dir) {
@@ -139,6 +142,69 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
             }
         }
         _ => super::Ready::Repair,
+    }
+}
+
+pub(crate) fn journal_generation_current(kind: &str, case: &str) -> bool {
+    let crate::converge::caller_journal::Bound::Generation(_, _) =
+        crate::converge::caller_journal::binding(kind, case)
+    else {
+        return true;
+    };
+    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
+        return true;
+    };
+    if root.is_empty() {
+        return true;
+    }
+    let Some(dir) = super::super::open_state(std::path::Path::new(&root), false) else {
+        return true;
+    };
+    let Some(lock) = super::super::lock_file(&dir, false) else {
+        return true;
+    };
+    super::staged::staged_law(&dir, &lock, kind, case)
+}
+
+pub(in super::super) fn absent_seal_keeps_staged(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+) -> bool {
+    let name = format!("{kind}-{case}");
+    if !super::staged::staged_law(dir, lock, kind, case) {
+        return false;
+    }
+    if !matches!(
+        super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY),
+        super::super::stage::Seal::Absent
+    ) {
+        return false;
+    }
+    if !matches!(staged_without_seal(dir, lock, &name), super::Ready::Intact) {
+        return false;
+    }
+    let super::super::stage::Seal::Match(bytes) =
+        super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
+    else {
+        return false;
+    };
+    let Some(parsed) = super::super::head::parse(&bytes) else {
+        return false;
+    };
+    !parsed.laws.iter().any(|law| law == &name)
+}
+
+fn staged_without_seal(dir: &File, lock: &File, name: &str) -> super::Ready {
+    match (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+    ) {
+        (Err(super::super::stage::Seal::Unreadable), _)
+        | (_, Err(super::super::stage::Seal::Unreadable)) => super::Ready::Unreadable,
+        (Ok(primary), Ok(backup)) if primary == backup => super::Ready::Intact,
+        _ => sealed_name(dir, lock, name),
     }
 }
 

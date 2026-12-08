@@ -39,6 +39,8 @@ pub(super) fn staged_held(dir: &File, lock: &File, kind: &str, case: &str) -> bo
 mod hold;
 #[path = "native_store_repair_law.rs"]
 mod law;
+pub(super) use law::absent_seal_keeps_staged;
+pub(crate) use law::journal_generation_current;
 use rustix::io::Errno;
 
 enum Record {
@@ -87,6 +89,7 @@ fn take_prepared() -> Prepared {
 
 pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
     crate::converge::caller_journal::clear_staged();
+    crate::converge::caller_journal::note_open_repair(None);
     decision::clear();
     set_prepared(Prepared::Idle);
     let Some(dir) = super::open_state(root, true) else {
@@ -140,7 +143,11 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         (Some((id, _)), true) => close_repair(&dir, kind, case, id),
         _ => true,
     };
-    if closed && !close && !decision::remember(&dir, &lock) {
+    if closed
+        && !close
+        && !decision::remember(&dir, &lock)
+        && !law::absent_seal_keeps_staged(&dir, &lock, kind, case)
+    {
         return false;
     }
     if closed && !close {
@@ -148,6 +155,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
             Some((id, _)) => Prepared::Open(id),
             None => Prepared::Ready,
         });
+        crate::converge::caller_journal::note_open_repair(repair.map(|(id, _)| id));
     }
     closed
 }
@@ -179,7 +187,9 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
             primaries_sealed(&dir, &lock) && hold::hold_absent(&dir, kind, case)
         }
         (Prepared::Ready, Record::Done(_)) => {
-            primaries_sealed(&dir, &lock) && hold::finish_done(&dir, kind, case)
+            (primaries_sealed(&dir, &lock)
+                || law::absent_seal_keeps_staged(&dir, &lock, kind, case))
+                && hold::finish_done(&dir, kind, case)
         }
         _ => false,
     }

@@ -22,6 +22,22 @@ pub(super) fn generation_blocked() -> bool {
     }
 }
 
+pub(super) fn open_view(
+    dir: &std::fs::File,
+    lock: &std::fs::File,
+    kind: &str,
+    case: &str,
+) -> super::WriterView {
+    if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case) {
+        return super::WriterView::Missing;
+    }
+    match super::super::dir::view_hold(dir, lock) {
+        super::super::LockHold::Same => super::WriterView::Held,
+        super::super::LockHold::Replaced => super::WriterView::Replaced,
+        super::super::LockHold::Unreadable => super::WriterView::Unreadable,
+    }
+}
+
 pub(super) fn lock_view_blocked() -> bool {
     #[cfg(test)]
     {

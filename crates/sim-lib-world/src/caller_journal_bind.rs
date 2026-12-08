@@ -25,6 +25,7 @@ struct Seen {
 thread_local! {
     static STAGED: Cell<Option<Staged>> = const { Cell::new(None) };
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
+    static OPEN_REPAIR: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 struct Staged {
@@ -36,6 +37,14 @@ struct Staged {
 
 pub(crate) fn clear_staged() {
     STAGED.with(|cell| cell.set(None));
+}
+
+pub(crate) fn note_open_repair(id: Option<u64>) {
+    OPEN_REPAIR.with(|cell| cell.set(id));
+}
+
+pub(super) fn open_repair() -> Option<u64> {
+    OPEN_REPAIR.with(|cell| cell.get())
 }
 
 pub(crate) fn remember(kind: &str, case: &str, name: &str, digest: &str) {
@@ -71,8 +80,14 @@ pub(super) fn commit_payload(
     if head.is_some() && !names(journal, kind, case, change) {
         return false;
     }
-    if head.is_some() && staged_already_named(kind, case) {
+    if head.is_some()
+        && staged_already_named(kind, case)
+        && crate::converge::native_store::journal_generation_current(kind, case)
+    {
         return true;
+    }
+    if fail_journal_append() {
+        return false;
     }
     let Ok(lease) = journal.acquire_lease() else {
         return false;
@@ -125,6 +140,20 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
     bytes.extend(name.as_bytes());
     bytes.push(b'\n');
     bytes.extend(digest.as_bytes());
+}
+
+fn fail_journal_append() -> bool {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ONCE: AtomicBool = AtomicBool::new(false);
+        std::env::var_os("SIM_WORLD_NATIVE_FAIL_JOURNAL_APPEND").is_some()
+            && !ONCE.swap(true, Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 fn lost_acknowledgement() -> bool {

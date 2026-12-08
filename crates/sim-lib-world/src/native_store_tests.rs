@@ -50,6 +50,9 @@ mod switch_tests;
 #[path = "native_store_reject_tests.rs"]
 mod reject_tests;
 
+#[path = "native_store_generation_tests.rs"]
+mod generation_tests;
+
 #[test]
 fn an_empty_home_does_not_report_retention() {
     assert!(matches!(
