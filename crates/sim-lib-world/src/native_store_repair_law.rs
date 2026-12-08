@@ -80,8 +80,13 @@ fn backup_witness(dir: &File, lock: &File, name: &str) -> Backup {
         Err(super::super::stage::Seal::Unreadable) => return Backup::Unreadable,
         Err(_) => return Backup::Lost,
     };
-    if primary != backup && !seals_match(dir, lock) {
-        return Backup::Lost;
+    if primary != backup {
+        if seal_receipt_unreadable(dir) {
+            return Backup::Unreadable;
+        }
+        if !seals_match(dir, lock) {
+            return Backup::Lost;
+        }
     }
     match super::super::stage::seal_of(dir, lock, super::super::stage::BAK) {
         super::super::stage::Seal::Unreadable => Backup::Unreadable,
@@ -237,6 +242,16 @@ fn backup_seal(dir: &File, lock: &File) -> super::Ready {
         super::super::stage::Seal::Unreadable => super::Ready::Unreadable,
         super::super::stage::Seal::Absent => super::Ready::Repair,
     }
+}
+
+fn seal_receipt_unreadable(dir: &File) -> bool {
+    matches!(
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        Err(super::super::stage::Seal::Unreadable)
+    ) || matches!(
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.2),
+        Err(super::super::stage::Seal::Unreadable)
+    )
 }
 
 fn seals_match(dir: &File, lock: &File) -> bool {

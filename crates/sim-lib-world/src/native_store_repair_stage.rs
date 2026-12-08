@@ -41,6 +41,10 @@ pub(crate) fn staged_unreadable(dir: &File, name: &str) -> bool {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_STAGED_READ").is_some() {
         return true;
     }
+    #[cfg(test)]
+    if staged_read_budget() {
+        return true;
+    }
     if name.contains('/') || !name.starts_with(".n.") {
         return false;
     }
@@ -122,4 +126,21 @@ fn read_staged(dir: &File, name: &str) -> Option<Vec<u8>> {
     let mut bytes = vec![0_u8; stat.st_size as usize];
     file.read_exact(&mut bytes).ok()?;
     Some(bytes)
+}
+
+#[cfg(test)]
+fn staged_read_budget() -> bool {
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(std::path::Path::new(&root).join("fail-staged-budget"))
+    else {
+        return false;
+    };
+    let Ok(limit) = text.trim().parse::<u32>() else {
+        return false;
+    };
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    SEEN.fetch_add(1, Ordering::Relaxed) < limit
 }

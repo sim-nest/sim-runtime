@@ -190,7 +190,10 @@ fn named(kind: &str, case: &str) -> bool {
 
 #[path = "caller_journal_bind.rs"]
 mod bind;
-pub(crate) use bind::{Bound, binding, bound_in, clear_staged, note_open_repair, remember};
+pub(crate) use bind::{
+    Bound, binding, bound_in, clear_published, clear_staged, note_open_repair,
+    published_is_current, remember,
+};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;

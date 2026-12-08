@@ -464,6 +464,18 @@ fn child_handled() -> bool {
             println!("GENERATION_CURRENT {current}");
             true
         }
+        Some("overlap") => {
+            overlap::run_overlap();
+            true
+        }
+        Some("backup-swap") => {
+            overlap::run_backup_swap();
+            true
+        }
+        Some("budget") => {
+            overlap::run_budget();
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
@@ -580,6 +592,9 @@ fn collect(dir: &Path, out: &mut Vec<u8>) {
         }
     }
 }
+
+#[path = "native_store_overlap_tests.rs"]
+mod overlap;
 
 fn clear_cooperate(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {

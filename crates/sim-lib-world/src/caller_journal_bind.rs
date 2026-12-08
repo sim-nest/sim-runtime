@@ -24,10 +24,12 @@ struct Seen {
 
 thread_local! {
     static STAGED: Cell<Option<Staged>> = const { Cell::new(None) };
+    static PUBLISHED: RefCell<Option<Staged>> = const { RefCell::new(None) };
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
     static OPEN_REPAIR: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
+#[derive(Clone)]
 struct Staged {
     kind: String,
     case: String,
@@ -37,6 +39,24 @@ struct Staged {
 
 pub(crate) fn clear_staged() {
     STAGED.with(|cell| cell.set(None));
+}
+
+pub(crate) fn clear_published() {
+    PUBLISHED.with(|cell| *cell.borrow_mut() = None);
+}
+
+pub(crate) fn published_is_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let noted = PUBLISHED.with(|cell| cell.borrow().clone());
+    let Some(staged) = noted else {
+        return true;
+    };
+    if staged.kind != kind || staged.case != case {
+        return true;
+    }
+    matches!(
+        bound_in(root, kind, case),
+        Bound::Generation(name, digest) if name == staged.name && digest == staged.digest
+    )
 }
 
 pub(crate) fn note_open_repair(id: Option<u64>) {
@@ -93,6 +113,13 @@ pub(super) fn commit_payload(
     {
         return false;
     }
+    if head.is_some()
+        && peek(kind, case).is_none()
+        && matches!(bound_in(root, kind, case), Bound::Generation(_, _))
+        && crate::converge::native_store::journal_generation_current(root, kind, case)
+    {
+        return true;
+    }
     if fail_journal_append() {
         return false;
     }
@@ -138,6 +165,7 @@ pub(super) fn payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
     let Some(staged) = take_match(kind, case) else {
         return bytes;
     };
+    PUBLISHED.with(|cell| *cell.borrow_mut() = Some(staged.clone()));
     extend_generation(&mut bytes, &staged.name, &staged.digest);
     bytes
 }

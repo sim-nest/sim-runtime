@@ -28,6 +28,7 @@ pub(super) fn note_native_catalog(record: &Datum) -> bool {
     if !crate::converge::caller_journal::publish("deliver", "native", None) {
         return false;
     }
+    pause_after_switch();
     if !crate::converge::native_store::note_finished("deliver", "native") {
         return false;
     }
@@ -167,32 +168,55 @@ fn caller_gap(realization: &str, reason: &str) -> Datum {
 
 fn pause_before_switch() {
     #[cfg(test)]
-    {
-        if std::env::var_os("SIM_WORLD_NATIVE_COOPERATE").is_none() {
-            return;
+    pause_for(
+        "SIM_WORLD_NATIVE_COOPERATE",
+        "cooperate-arrived",
+        "cooperate-release",
+        false,
+    );
+}
+
+fn pause_after_switch() {
+    #[cfg(test)]
+    pause_for(
+        "SIM_WORLD_NATIVE_COOPERATE_FINISH",
+        "cooperate-finish-arrived",
+        "cooperate-finish-release",
+        true,
+    );
+}
+
+#[cfg(test)]
+fn pause_for(flag: &str, arrived: &str, release_name: &str, after: bool) {
+    if std::env::var_os(flag).is_none() {
+        return;
+    }
+    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static BEFORE: AtomicUsize = AtomicUsize::new(0);
+    static AFTER: AtomicUsize = AtomicUsize::new(0);
+    let ticket = if after {
+        AFTER.fetch_add(1, Ordering::SeqCst)
+    } else {
+        BEFORE.fetch_add(1, Ordering::SeqCst)
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("{arrived}-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        let release = std::fs::read_to_string(root.join(release_name))
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if release > ticket {
+            break;
         }
-        let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
-            return;
-        };
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static ARRIVED: AtomicUsize = AtomicUsize::new(0);
-        let ticket = ARRIVED.fetch_add(1, Ordering::SeqCst);
-        let root = std::path::PathBuf::from(root);
-        let _ = std::fs::write(root.join(format!("cooperate-arrived-{ticket}")), b"1\n");
-        let started = std::time::Instant::now();
-        loop {
-            let release = std::fs::read_to_string(root.join("cooperate-release"))
-                .ok()
-                .and_then(|text| text.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            if release > ticket {
-                break;
-            }
-            if started.elapsed() > std::time::Duration::from_secs(20) {
-                panic!("cooperate release timed out");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("cooperate release timed out");
         }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

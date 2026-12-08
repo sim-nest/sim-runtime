@@ -45,6 +45,7 @@ pub(super) struct Snap {
 struct Note {
     head: Id,
     seal: Id,
+    backup: bool,
     lock_dev: u64,
     lock_ino: u64,
     generation: String,
@@ -178,10 +179,20 @@ fn unlink_open(dir: &File, kind: &str, case: &str, id: u64) {
 }
 
 pub(super) fn remember(dir: &File, lock: &File) -> bool {
-    let Some(head) = receipt(dir, "head") else {
+    if note_pair(dir, lock, "head", "seal", false) {
+        return true;
+    }
+    if primary_seal_absent(dir) {
+        return note_pair(dir, lock, "head.bak", "seal.bak", true);
+    }
+    false
+}
+
+fn note_pair(dir: &File, lock: &File, head_name: &str, seal_name: &str, backup: bool) -> bool {
+    let Some(head) = receipt(dir, head_name) else {
         return false;
     };
-    let Some(seal) = receipt(dir, "seal") else {
+    let Some(seal) = receipt(dir, seal_name) else {
         return false;
     };
     let Ok(locked) = fstat(lock) else {
@@ -194,6 +205,7 @@ pub(super) fn remember(dir: &File, lock: &File) -> bool {
         *cell.borrow_mut() = Some(Note {
             head,
             seal,
+            backup,
             lock_dev: locked.st_dev,
             lock_ino: locked.st_ino,
             generation,
@@ -202,16 +214,28 @@ pub(super) fn remember(dir: &File, lock: &File) -> bool {
     true
 }
 
+fn primary_seal_absent(dir: &File) -> bool {
+    matches!(
+        statat(dir, "seal", AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
 pub(super) fn same(dir: &File, lock: &File) -> bool {
     #[cfg(test)]
     super::super::stage::arm_receipt_reopen_fail();
     let Some(note) = NOTED.with(|cell| cell.borrow().clone()) else {
         return false;
     };
-    let Some(head) = receipt(dir, "head") else {
+    let (head_name, seal_name) = if note.backup {
+        ("head.bak", "seal.bak")
+    } else {
+        ("head", "seal")
+    };
+    let Some(head) = receipt(dir, head_name) else {
         return false;
     };
-    let Some(seal) = receipt(dir, "seal") else {
+    let Some(seal) = receipt(dir, seal_name) else {
         return false;
     };
     if head.dev != note.head.dev

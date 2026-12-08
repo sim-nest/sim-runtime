@@ -89,9 +89,13 @@ fn take_prepared() -> Prepared {
 
 pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
     crate::converge::caller_journal::clear_staged();
+    crate::converge::caller_journal::clear_published();
     crate::converge::caller_journal::note_open_repair(None);
     decision::clear();
     set_prepared(Prepared::Idle);
+    if law::generation_unreadable(root, kind, case) {
+        return false;
+    }
     let Some(dir) = super::open_state(root, true) else {
         return false;
     };
@@ -143,11 +147,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         (Some((id, _)), true) => close_repair(&dir, kind, case, id),
         _ => true,
     };
-    if closed
-        && !close
-        && !decision::remember(&dir, &lock)
-        && !law::absent_seal_keeps_staged(&dir, &lock, kind, case)
-    {
+    if closed && !close && !decision::remember(&dir, &lock) {
         return false;
     }
     if closed && !close {
@@ -179,6 +179,9 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     rival_repair(&dir, kind, case);
     #[cfg(test)]
     drop_primary(&dir);
+    if !crate::converge::caller_journal::published_is_current(root, kind, case) {
+        return false;
+    }
     match (prepared, read_record(&dir, kind, case)) {
         (Prepared::Open(id), Record::Open(found)) if id == found => {
             primaries_sealed(&dir, &lock) && close_repair(&dir, kind, case, id)
@@ -187,8 +190,9 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
             primaries_sealed(&dir, &lock) && hold::hold_absent(&dir, kind, case)
         }
         (Prepared::Ready, Record::Done(_)) => {
-            (primaries_sealed(&dir, &lock)
-                || law::absent_seal_keeps_staged(&dir, &lock, kind, case))
+            decision::same(&dir, &lock)
+                && (primaries_sealed(&dir, &lock)
+                    || law::absent_seal_keeps_staged(&dir, &lock, kind, case))
                 && hold::finish_done(&dir, kind, case)
         }
         _ => false,
