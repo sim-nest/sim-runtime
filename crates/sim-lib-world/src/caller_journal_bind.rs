@@ -70,6 +70,7 @@ pub(super) fn staged_already_named(kind: &str, case: &str) -> bool {
 
 pub(super) fn commit_payload(
     journal: &Journal<HostDirJournalBackend>,
+    root: &std::path::Path,
     kind: &str,
     case: &str,
     change: Option<&str>,
@@ -82,7 +83,7 @@ pub(super) fn commit_payload(
     }
     if head.is_some()
         && staged_already_named(kind, case)
-        && crate::converge::native_store::journal_generation_current(kind, case)
+        && crate::converge::native_store::journal_generation_current(root, kind, case)
     {
         return true;
     }
@@ -194,14 +195,22 @@ pub(crate) fn binding(kind: &str, case: &str) -> Bound {
     }
 }
 
+pub(crate) fn bound_in(root: &std::path::Path, kind: &str, case: &str) -> Bound {
+    read_root(root, kind, case)
+}
+
 fn read_bound(kind: &str, case: &str) -> Bound {
     let super::Bind::Directory(root) = super::bind() else {
         return Bound::Plain;
     };
-    if crate::converge::native_store::open_state(&root, false).is_none() {
+    read_root(&root, kind, case)
+}
+
+fn read_root(root: &std::path::Path, kind: &str, case: &str) -> Bound {
+    if crate::converge::native_store::open_state(root, false).is_none() {
         return Bound::Unreadable;
     }
-    let dir = super::operation_dir(&root, kind, case, None);
+    let dir = super::operation_dir(root, kind, case, None);
     match journal_directory(&dir) {
         JournalDir::Ready => {}
         JournalDir::Missing => return Bound::Plain,

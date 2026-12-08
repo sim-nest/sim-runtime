@@ -145,25 +145,20 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
     }
 }
 
-pub(crate) fn journal_generation_current(kind: &str, case: &str) -> bool {
-    let crate::converge::caller_journal::Bound::Generation(_, _) =
-        crate::converge::caller_journal::binding(kind, case)
-    else {
-        return true;
-    };
-    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
-        return true;
-    };
-    if root.is_empty() {
-        return true;
+pub(crate) fn journal_generation_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    match crate::converge::caller_journal::bound_in(root, kind, case) {
+        crate::converge::caller_journal::Bound::Plain => true,
+        crate::converge::caller_journal::Bound::Unreadable => false,
+        crate::converge::caller_journal::Bound::Generation(_, _) => {
+            let Some(dir) = super::super::open_state(root, false) else {
+                return false;
+            };
+            let Some(lock) = super::super::lock_file(&dir, false) else {
+                return false;
+            };
+            super::staged::staged_law(&dir, &lock, kind, case)
+        }
     }
-    let Some(dir) = super::super::open_state(std::path::Path::new(&root), false) else {
-        return true;
-    };
-    let Some(lock) = super::super::lock_file(&dir, false) else {
-        return true;
-    };
-    super::staged::staged_law(&dir, &lock, kind, case)
 }
 
 pub(in super::super) fn absent_seal_keeps_staged(

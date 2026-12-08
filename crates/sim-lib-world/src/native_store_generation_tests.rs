@@ -44,6 +44,63 @@ fn a_failed_journal_switch_retries_the_minted_generation() {
 }
 
 #[test]
+fn a_production_root_refuses_an_unverified_generation() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_production_root_refuses_an_unverified_generation");
+    let home = super::scratch("production-home");
+    let super::super::Place::Dir(root) =
+        super::super::place_from(None, Some(home.as_os_str()), false)
+    else {
+        panic!("production root");
+    };
+    assert!(root.ends_with("sim/world-native"), "{}", root.display());
+    let preserved = super::fact(&super::spawn(&root, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    assert!(super::super::journal_generation_current(
+        &root, "deliver", "native"
+    ));
+    let side = super::scratch("unreadable-journal");
+    fs::create_dir_all(side.join("caller").join("deliver")).expect("side");
+    fs::write(side.join("caller").join("deliver").join("native"), b"file").expect("file");
+    assert!(!super::super::journal_generation_current(
+        &side, "deliver", "native"
+    ));
+    let native = super::fact(&super::spawn(&root, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    let lock = root.join(".lock");
+    fs::write(&lock, b"damaged\n").expect("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+    let failed = super::fact(&super::spawn_env(
+        &root,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_JOURNAL_APPEND", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let missing = super::scratch("missing-override");
+    let checked = super::spawn_env(
+        &missing,
+        "current",
+        &name,
+        &[("SIM_WORLD_RESOLVED_ROOT", root.to_str().expect("utf8"))],
+    );
+    assert!(checked.contains("GENERATION_CURRENT false"), "{checked}");
+    let retried = super::fact(&super::spawn(&root, "native", &name));
+    assert_eq!(super::value(&retried, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&retried, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&root, "fixed", &name));
+    assert_eq!(super::value(&fixed, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    assert_eq!(super::value(&fixed, "effects"), "0");
+    let _ = fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(side);
+    let _ = fs::remove_dir_all(missing);
+}
+
+#[test]
 fn an_unreadable_backup_does_not_open_over_a_recovered_delivery() {
     if child_handled() {
         return;
@@ -169,6 +226,13 @@ fn child_handled() -> bool {
         }
         Some("pair") => {
             run_pair();
+            true
+        }
+        Some("current") => {
+            let root =
+                std::path::PathBuf::from(std::env::var("SIM_WORLD_RESOLVED_ROOT").expect("root"));
+            let current = super::super::journal_generation_current(&root, "deliver", "native");
+            println!("GENERATION_CURRENT {current}");
             true
         }
         Some(other) => panic!("unexpected child {other}"),

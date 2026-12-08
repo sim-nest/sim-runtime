@@ -82,7 +82,7 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     let dir = operation_dir(root, kind, case, change);
     if owns_in(root, kind, case, change)
         && bind::staged_already_named(kind, case)
-        && super::native_store::journal_generation_current(kind, case)
+        && super::native_store::journal_generation_current(root, kind, case)
     {
         return true;
     }
@@ -93,7 +93,7 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         return false;
     };
     let intended = bind::intended_payload(kind, case, change);
-    bind::commit_payload(&journal, kind, case, change)
+    bind::commit_payload(&journal, root, kind, case, change)
         || open(&dir).is_some_and(|reopened| bind::head_matches(&reopened, &intended))
 }
 
@@ -190,7 +190,7 @@ fn named(kind: &str, case: &str) -> bool {
 
 #[path = "caller_journal_bind.rs"]
 mod bind;
-pub(crate) use bind::{Bound, binding, clear_staged, note_open_repair, remember};
+pub(crate) use bind::{Bound, binding, bound_in, clear_staged, note_open_repair, remember};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
