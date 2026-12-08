@@ -242,6 +242,7 @@ fn a_failed_release_is_not_fresh_zero_work() {
     let name =
         "converge::native_store::tests::repair_more::a_failed_release_is_not_fresh_zero_work";
     hold_release_keeps_done(name);
+    unreadable_done_keeps_the_hold(name);
     hold_relink_reopens(name);
     hold_path_reopen_keeps_open(name);
     hold_kept_open_leaves_the_hold(name);
@@ -277,6 +278,48 @@ fn hold_release_keeps_done(name: &str) {
     let fixed = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fixed, "noop"), "true");
     assert!(!hold_exists(&dir), "the finished hold remained");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn unreadable_done_keeps_the_hold(name: &str) {
+    let dir = super::scratch("held-done-read");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let opened = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&opened, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "finish sync removed the open record"
+    );
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HELD_DONE_READ", "1"),
+        ],
+    ));
+    assert_eq!(
+        super::value(&failed, "reason"),
+        "native-unretained",
+        "{failed}"
+    );
+    assert_ne!(super::value(&failed, "noop"), "true", "{failed}");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "an unreadable done was replaced: {:?}",
+        read_repair(&dir)
+    );
+    assert!(hold_exists(&dir), "the relinked hold was dropped");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
     let _ = fs::remove_dir_all(dir);
 }
 

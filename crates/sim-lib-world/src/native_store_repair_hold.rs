@@ -313,6 +313,38 @@ fn read_hold_id(dir: &File, name: &str) -> HoldRead {
     }
 }
 
+pub(super) fn open_named(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
+    #[cfg(test)]
+    if fail_visible_done(dir, name) {
+        return Err(Errno::IO);
+    }
+    openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+}
+
+// A readable done is reported as an IO failure, so close_repair
+// classifies the relinked name as unreadable.
+#[cfg(test)]
+fn fail_visible_done(dir: &File, name: &str) -> bool {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HELD_DONE_READ").is_none() {
+        return false;
+    }
+    let Ok(fd) = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) else {
+        return false;
+    };
+    let mut bytes = [0_u8; 5];
+    File::from(fd).read(&mut bytes).ok() == Some(5) && &bytes == b"done "
+}
+
 fn open_hold(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
     #[cfg(test)]
     if fail_hold_id_read() {
