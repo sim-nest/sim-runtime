@@ -12,6 +12,7 @@
 //! hold, so a visible `done` alone does not promote the attempt. A hold
 //! that still names an id occupies that id. The next attempt takes the
 //! following one, so a later restore cannot put the older body back.
+//! Only a missing hold is unoccupied. A failed read refuses the next id.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -244,6 +245,14 @@ fn fail_hold_release() -> bool {
 }
 
 #[cfg(test)]
+fn fail_hold_id_read() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_ID_READ").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+#[cfg(test)]
 fn fail_pin_before_done() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ONCE: AtomicBool = AtomicBool::new(false);
@@ -279,8 +288,42 @@ fn hold_name(name: &str) -> String {
 }
 
 pub(super) fn next_id(dir: &File, kind: &str, case: &str, previous: u64) -> Option<u64> {
-    let occupied = record_id(dir, &hold_name(&super::record_name(kind, case))).unwrap_or(0);
+    let occupied = match read_hold_id(dir, &hold_name(&super::record_name(kind, case))) {
+        HoldRead::Absent => 0,
+        HoldRead::Id(id) => id,
+        HoldRead::Failed => return None,
+    };
     previous.max(occupied).checked_add(1)
+}
+
+enum HoldRead {
+    Absent,
+    Id(u64),
+    Failed,
+}
+
+fn read_hold_id(dir: &File, name: &str) -> HoldRead {
+    match open_hold(dir, name) {
+        Err(Errno::NOENT) => HoldRead::Absent,
+        Err(_) => HoldRead::Failed,
+        Ok(fd) => match id_bytes(File::from(fd)) {
+            Some(id) => HoldRead::Id(id),
+            None => HoldRead::Failed,
+        },
+    }
+}
+
+fn open_hold(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
+    #[cfg(test)]
+    if fail_hold_id_read() {
+        return Err(Errno::IO);
+    }
+    openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
 }
 
 fn same_attempt(dir: &File, name: &str) -> bool {
@@ -298,7 +341,10 @@ fn record_id(dir: &File, name: &str) -> Option<u64> {
         Mode::empty(),
     )
     .ok()?;
-    let mut file = File::from(fd);
+    id_bytes(File::from(fd))
+}
+
+fn id_bytes(mut file: File) -> Option<u64> {
     let stat = fstat(&file).ok()?;
     if stat.st_size <= 0 || stat.st_size > 32 {
         return None;

@@ -614,6 +614,17 @@ fn an_orphaned_hold_does_not_reuse_its_id(name: &str) {
     );
     assert!(hold_exists(&dir), "dropping the open consumed the hold");
     fs::remove_file(dir.join("deliver-native")).ok();
+    let unread = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_ID_READ", "1")],
+    ));
+    assert_ne!(super::value(&unread, "noop"), "true", "{unread}");
+    assert!(hold_exists(&dir), "a failed hold read consumed the hold");
+    let during_read = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&during_read, "noop"), "true", "{during_read}");
+    fs::remove_file(dir.join("deliver-native")).ok();
     let reused = super::fact(&super::spawn_env(
         &dir,
         "native",
