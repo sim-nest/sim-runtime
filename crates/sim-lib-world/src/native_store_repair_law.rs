@@ -149,14 +149,14 @@ pub(crate) fn journal_generation_current(root: &std::path::Path, kind: &str, cas
     match crate::converge::caller_journal::bound_in(root, kind, case) {
         crate::converge::caller_journal::Bound::Plain => true,
         crate::converge::caller_journal::Bound::Unreadable => false,
-        crate::converge::caller_journal::Bound::Generation(_, _) => {
+        crate::converge::caller_journal::Bound::Generation(name, digest) => {
             let Some(dir) = super::super::open_state(root, false) else {
                 return false;
             };
             let Some(lock) = super::super::lock_file(&dir, false) else {
                 return false;
             };
-            super::staged::staged_law(&dir, &lock, kind, case)
+            super::staged::staged_bound(&dir, &lock, kind, case, &name, &digest)
         }
     }
 }
@@ -198,9 +198,38 @@ fn staged_without_seal(dir: &File, lock: &File, name: &str) -> super::Ready {
     ) {
         (Err(super::super::stage::Seal::Unreadable), _)
         | (_, Err(super::super::stage::Seal::Unreadable)) => super::Ready::Unreadable,
-        (Ok(primary), Ok(backup)) if primary == backup => super::Ready::Intact,
+        (Ok(primary), Ok(backup)) if primary == backup => backup_seal(dir, lock),
+        _ if seals_match(dir, lock) => super::Ready::Intact,
         _ => sealed_name(dir, lock, name),
     }
+}
+
+fn backup_seal(dir: &File, lock: &File) -> super::Ready {
+    match super::super::stage::seal_of(dir, lock, super::super::stage::BAK) {
+        super::super::stage::Seal::Match(_) => super::Ready::Intact,
+        super::super::stage::Seal::Unreadable => super::Ready::Unreadable,
+        super::super::stage::Seal::Absent => super::Ready::Repair,
+    }
+}
+
+fn seals_match(dir: &File, lock: &File) -> bool {
+    if matches!(
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        Err(super::super::stage::Seal::Unreadable)
+    ) {
+        return false;
+    }
+    let (Ok(primary), Ok(backup)) = (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.2),
+    ) else {
+        return false;
+    };
+    primary == backup
+        && matches!(
+            super::super::stage::seal_of(dir, lock, super::super::stage::BAK),
+            super::super::stage::Seal::Match(_)
+        )
 }
 
 fn receipt(bytes: &[u8]) -> bool {

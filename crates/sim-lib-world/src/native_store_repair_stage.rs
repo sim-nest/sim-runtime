@@ -36,6 +36,17 @@ pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> boo
     staged_named(dir, lock, kind, case, &name, &digest)
 }
 
+pub(crate) fn staged_bound(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    name: &str,
+    digest: &str,
+) -> bool {
+    staged_named(dir, lock, kind, case, name, digest)
+}
+
 fn staged_named(dir: &File, lock: &File, kind: &str, case: &str, name: &str, digest: &str) -> bool {
     let Some(bytes) = read_staged(dir, name) else {
         return false;

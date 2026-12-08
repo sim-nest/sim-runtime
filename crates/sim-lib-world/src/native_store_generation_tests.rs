@@ -210,6 +210,102 @@ fn cooperating_writers_keep_the_finished_generation() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_resolved_root_keeps_a_current_generation() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_resolved_root_keeps_a_current_generation");
+    let home = super::scratch("generation-home");
+    let super::super::Place::Dir(root) =
+        super::super::place_from(None, Some(home.as_os_str()), false)
+    else {
+        panic!("production root");
+    };
+    let preserved = super::fact(&super::spawn(&root, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&root, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    let side = super::scratch("empty-override");
+    fs::create_dir_all(&side).expect("side");
+    fs::set_permissions(&side, fs::Permissions::from_mode(0o700)).expect("mode");
+    let checked = super::spawn_env(
+        &side,
+        "current",
+        &name,
+        &[("SIM_WORLD_RESOLVED_ROOT", root.to_str().expect("utf8"))],
+    );
+    assert!(checked.contains("GENERATION_CURRENT true"), "{checked}");
+    let _ = fs::remove_dir_all(home);
+    let _ = fs::remove_dir_all(side);
+}
+
+#[test]
+fn a_failed_finish_does_not_settle_removed_seals() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_failed_finish_does_not_settle_removed_seals");
+    let dir = super::scratch("removed-seals");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    copy_backup(&dir);
+    fs::remove_file(dir.join("seal")).expect("seal");
+    fs::remove_file(dir.join("seal.bak")).expect("seal.bak");
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&cold, "noop"), "true");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let repair = dir.join("repair-deliver-native");
+    let body = fs::read(&repair).unwrap_or_default();
+    assert!(
+        body.starts_with(b"open"),
+        "repair {}",
+        String::from_utf8_lossy(&body)
+    );
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&again, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_matching_seal_keeps_a_spoiled_head_readable() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_matching_seal_keeps_a_spoiled_head_readable");
+    let dir = super::scratch("matching-seals");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    copy_backup(&dir);
+    spoil_head(&dir);
+    let ready = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&ready, "noop"), "true");
+    assert_eq!(super::value(&ready, "effects"), "0");
+    let repair = dir.join("repair-deliver-native");
+    let retried = super::fact(&super::spawn(&dir, "native", &name));
+    let body = fs::read(&repair).unwrap_or_default();
+    assert!(
+        !body.starts_with(b"open"),
+        "repair {} record {retried}",
+        String::from_utf8_lossy(&body)
+    );
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&again, "noop"), "true");
+    assert_eq!(super::value(&again, "effects"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn child_handled() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {
