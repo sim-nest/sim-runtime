@@ -153,14 +153,18 @@ fn both_done_rewrites_leave_the_record_unreadable(name: &str) {
         ],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let repair = dir.join("repair-deliver-native");
-    let mode = fs::metadata(&repair).expect("repair").permissions().mode() & 0o777;
-    assert_eq!(mode, 0, "both failed rewrites left done readable");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "both failed rewrites left done visible"
+    );
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native.hold")).expect("hold"),
+        prior,
+        "the hold lost the original done"
+    );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
-    assert_ne!(super::value(&fresh, "noop"), "true");
-    fs::set_permissions(&repair, fs::Permissions::from_mode(0o600)).expect("mode");
-    assert_eq!(fs::read(&repair).expect("bytes"), prior);
-    assert!(!dir.join("repair-deliver-native.hold").exists());
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
     let _ = fs::remove_dir_all(dir);
 }
 

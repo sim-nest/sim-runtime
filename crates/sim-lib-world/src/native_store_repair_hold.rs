@@ -128,11 +128,25 @@ fn release(dir: &File, name: &str) -> bool {
     if relink_hold(dir, name, &hold) {
         return false;
     }
-    let rewritten = write_open(&mut kept, &next) || path_reopen(dir, name);
-    if !rewritten {
-        let _ = fchmod(&kept, Mode::from_raw_mode(0));
+    if write_open(&mut kept, &next) || path_reopen(dir, name) {
+        return false;
     }
+    // Mode is not a publication decision. A privileged reader can
+    // open a mode of zero and accept the done. Keep the body on the
+    // hold, or clear the bytes, so the visible name is not that done.
+    if rename_onto_hold(dir, name, &hold) {
+        return false;
+    }
+    if kept.set_len(0).is_ok() && super::super::sync_file(&kept) {
+        return false;
+    }
+    let _ = fchmod(&kept, Mode::from_raw_mode(0));
     false
+}
+
+fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
+    renameat_with(dir, name, dir, hold, RenameFlags::empty()).is_ok()
+        && super::super::sync_directory(dir)
 }
 
 fn captured_open(file: &mut File) -> Option<String> {
@@ -318,12 +332,18 @@ pub(super) fn open_named(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, 
     if fail_visible_done(dir, name) {
         return Err(Errno::IO);
     }
-    openat(
+    let fd = openat(
         dir,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )
+    )?;
+    // A mode of zero is not a readable record, even when this open
+    // succeeds for a privileged caller.
+    if fstat(&fd).is_ok_and(|stat| stat.st_mode & 0o777 == 0) {
+        return Err(Errno::IO);
+    }
+    Ok(fd)
 }
 
 // A readable done is reported as an IO failure, so close_repair

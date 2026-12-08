@@ -274,9 +274,9 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             #[cfg(test)]
             pause_absent();
             flock(&dir, FlockOperation::LockExclusive).ok()?;
-            if open_repair().is_some()
-                || super::super::native_store::unlocked_blocks(&dir, kind, case, true)
-            {
+            // The record parser classifies under this flock. A
+            // remembered id is not that classification.
+            if super::super::native_store::unlocked_blocks(&dir, kind, case, true) {
                 None
             } else {
                 #[cfg(test)]
