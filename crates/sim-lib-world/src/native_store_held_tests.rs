@@ -54,13 +54,22 @@ fn a_malformed_repair_record_does_not_unlock_the_append() {
         return;
     }
     let name = test_name("a_malformed_repair_record_does_not_unlock_the_append");
+    for body in ["done x\n", "done +01\n", "done 0\n"] {
+        refuse_planted(&name, body);
+    }
+}
+
+fn refuse_planted(name: &str, body: &str) {
     let dir = super::super::scratch("malformed-record");
     let before = super::journal_bytes(&dir);
     let paired = super::super::spawn_env(
         &dir,
         "malformed-record",
-        &name,
-        &[("SIM_WORLD_NATIVE_COOPERATE", "1")],
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_REPAIR_TEXT", body),
+        ],
     );
     let lines = super::native_lines(&paired);
     assert_eq!(lines.len(), 1, "{paired}");
@@ -72,9 +81,10 @@ fn a_malformed_repair_record_does_not_unlock_the_append() {
     assert_eq!(super::journal_bytes(&dir), before, "{paired}");
     assert_eq!(
         fs::read(dir.join("repair-deliver-native")).expect("repair"),
-        b"done x\n"
+        body.as_bytes(),
+        "{body}"
     );
-    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", name));
     assert_eq!(
         super::super::value(&cold, "reason"),
         "native-uncommitted",
@@ -152,11 +162,224 @@ pub(super) fn run_malformed_record() {
         !repair_body(&dir).starts_with(b"open "),
         "repair already open"
     );
-    fs::write(dir.join("repair-deliver-native"), b"done x\n").expect("malformed");
+    let text =
+        std::env::var("SIM_WORLD_NATIVE_REPAIR_TEXT").unwrap_or_else(|_| "done x\n".to_owned());
+    fs::write(dir.join("repair-deliver-native"), text.as_bytes()).expect("malformed");
     fs::remove_file(dir.join(".lock")).expect("remove lock");
     fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release");
     let record = writer.join().expect("writer join");
     super::super::print_record(&record);
+}
+
+#[test]
+fn a_failed_finish_does_not_authorize_the_append() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_failed_finish_does_not_authorize_the_append");
+    let dir = super::super::scratch("failed-finish");
+    let paired = super::super::spawn_env(&dir, "failed-finish", &name, &[]);
+    assert_eq!(
+        super::label(&paired, "FINISH_REASON "),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(
+        super::label(&paired, "APPEND_REASON "),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(super::label(&paired, "JOURNAL_SAME "), "true", "{paired}");
+    let repair = fs::read(dir.join("repair-deliver-native")).expect("repair");
+    assert!(repair.starts_with(b"open "), "{repair:?}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+pub(super) fn run_failed_finish() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let prime = native_child(&dir, &[]);
+    let prime_line = super::native_lines(&prime.stdout)
+        .pop()
+        .expect("prime result");
+    assert_eq!(
+        super::super::value(&prime_line, "noop"),
+        "false",
+        "prime did not deliver: {prime_line}\n{}",
+        prime.stderr
+    );
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let mut finisher = spawn_native(
+        &dir,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_DONE", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+        ],
+    );
+    wait_marker(&dir, &mut finisher, "cooperate-finish-arrived-0", "finish");
+    let mut appender = spawn_native(
+        &dir,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_ABSENT", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_HELD", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_BOUND_STAT", "1"),
+        ],
+    );
+    wait_marker(&dir, &mut appender, "cooperate-arrived-0", "append");
+    // The original lock inode stays alive under another name so the
+    // finisher still seals it. The writer observes the public name absent.
+    let aside = dir.join(".lock-aside");
+    fs::rename(dir.join(".lock"), &aside).expect("hide lock");
+    fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release prepare");
+    wait_marker(&dir, &mut appender, "absent-arrived", "append");
+    fs::rename(&aside, dir.join(".lock")).expect("restore lock");
+    fs::write(dir.join("cooperate-finish-release-0"), b"1\n").expect("release finish prepare");
+    wait_marker(&dir, &mut finisher, "done-visible", "finish");
+    let repair = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
+    assert!(
+        repair.starts_with(b"done "),
+        "provisional done was not visible: {repair:?} names {}",
+        names(&dir)
+    );
+    let during = super::journal_bytes(&dir);
+    fs::write(dir.join("absent-release"), b"1\n").expect("release absent");
+    wait_marker(&dir, &mut appender, "absent-blocking", "append");
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(1) {
+        assert!(
+            appender.try_wait().expect("appender poll").is_none(),
+            "appender left the failed finish\n{}",
+            text(&dir.join("append-err"))
+        );
+        assert!(
+            !dir.join("held-arrived-0").exists(),
+            "appender classified the provisional done"
+        );
+        assert_eq!(
+            super::journal_bytes(&dir),
+            during,
+            "journal grew during the finish"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    fs::write(dir.join("done-release"), b"1\n").expect("release finish");
+    let finish_status = finisher.wait().expect("finisher wait");
+    let append_status = appender.wait().expect("appender wait");
+    assert!(
+        finish_status.success(),
+        "finisher failed\n{}",
+        text(&dir.join("finish-err"))
+    );
+    assert!(
+        append_status.success(),
+        "appender failed\n{}",
+        text(&dir.join("append-err"))
+    );
+    let finish_out = fs::read(dir.join("finish-out")).expect("finish out");
+    let append_out = fs::read(dir.join("append-out")).expect("append out");
+    println!();
+    println!("FINISH_REASON {}", reason_of(&finish_out));
+    println!("APPEND_REASON {}", reason_of(&append_out));
+    println!("JOURNAL_SAME {}", super::journal_bytes(&dir) == during);
+}
+
+struct NativeOutput {
+    stdout: String,
+    stderr: String,
+}
+
+fn native_child(dir: &std::path::Path, env: &[(&str, &str)]) -> NativeOutput {
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", &exact_test(), "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "native")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(Stdio::null());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("native child");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "native child failed\n{stdout}\n{stderr}"
+    );
+    NativeOutput { stdout, stderr }
+}
+
+fn spawn_native(dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
+    let role = if env
+        .iter()
+        .any(|(key, _)| *key == "SIM_WORLD_NATIVE_COOPERATE_FINISH")
+    {
+        "finish"
+    } else {
+        "append"
+    };
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", &exact_test(), "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "native")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            fs::File::create(dir.join(format!("{role}-out"))).expect("out"),
+        ))
+        .stderr(Stdio::from(
+            fs::File::create(dir.join(format!("{role}-err"))).expect("err"),
+        ));
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.spawn().expect(role)
+}
+
+fn wait_marker(dir: &std::path::Path, child: &mut std::process::Child, name: &str, role: &str) {
+    let started = std::time::Instant::now();
+    while !dir.join(name).exists() {
+        if started.elapsed() > std::time::Duration::from_secs(20)
+            || child.try_wait().expect("poll").is_some()
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "{role} missed {name}\n{}\n{}\n{}",
+                text(&dir.join(format!("{role}-out"))),
+                text(&dir.join(format!("{role}-err"))),
+                names(dir)
+            );
+        }
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn text(path: &std::path::Path) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+fn names(dir: &std::path::Path) -> String {
+    let mut found = fs::read_dir(dir)
+        .expect("names")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    found.sort();
+    found.join(",")
+}
+
+fn reason_of(stdout: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stdout);
+    let line = super::native_lines(&text).pop().unwrap_or_default();
+    super::super::value(&line, "reason").to_owned()
 }
 
 fn repair_body(dir: &Path) -> Vec<u8> {

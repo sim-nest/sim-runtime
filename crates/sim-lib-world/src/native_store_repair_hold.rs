@@ -75,6 +75,8 @@ pub(super) fn pin_before_done(dir: &File, name: &str) -> bool {
 }
 
 pub(super) fn after_done(dir: &File, name: &str, published: bool) -> bool {
+    #[cfg(test)]
+    super::law::pause_done(!published);
     if published {
         return release(dir, name);
     }

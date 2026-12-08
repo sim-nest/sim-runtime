@@ -345,10 +345,33 @@ pub(super) fn mark_order() {
 }
 
 pub(crate) fn unlocked_blocks(dir: &File, kind: &str, case: &str) -> bool {
-    !matches!(
-        super::read_record(dir, kind, case),
-        super::Record::Absent | super::Record::Done(_)
-    )
+    match super::read_record(dir, kind, case) {
+        super::Record::Absent => false,
+        super::Record::Done(_) => super::hold::pending(dir, kind, case),
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pause_done(visible: bool) {
+    if !visible || std::env::var_os("SIM_WORLD_NATIVE_PAUSE_DONE").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("done-visible"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("done-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("done release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {

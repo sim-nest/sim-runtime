@@ -172,7 +172,7 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     let Some(lock) = super::lock_file(&dir, true) else {
         return false;
     };
-    if !super::sync_file(&dir) {
+    if law::flock_directory(&dir).is_none() || !super::sync_file(&dir) {
         return false;
     }
     #[cfg(test)]
@@ -493,12 +493,12 @@ fn parse_record(bytes: &[u8]) -> Record {
     let Some(rest) = rest.strip_suffix('\n') else {
         return Record::Unreadable;
     };
-    if rest.is_empty() || rest.len() > 1 && rest.starts_with('0') {
-        return Record::Unreadable;
-    }
     let Ok(id) = rest.parse::<u64>() else {
         return Record::Unreadable;
     };
+    if id < 1 || rest != id.to_string() {
+        return Record::Unreadable;
+    }
     if open {
         Record::Open(id)
     } else {

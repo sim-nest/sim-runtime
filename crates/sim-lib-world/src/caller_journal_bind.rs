@@ -271,6 +271,8 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
     let dir = super::super::native_store::open_state(root, false)?;
     match lock_lookup(&dir) {
         LockLookup::Absent => {
+            #[cfg(test)]
+            pause_absent();
             flock(&dir, FlockOperation::LockExclusive).ok()?;
             if open_repair().is_some()
                 || super::super::native_store::unlocked_blocks(&dir, kind, case)
@@ -305,6 +307,29 @@ fn lock_lookup(dir: &std::fs::File) -> LockLookup {
         Err(rustix::io::Errno::NOENT) => LockLookup::Absent,
         Err(_) => LockLookup::Failed,
     }
+}
+
+#[cfg(test)]
+fn pause_absent() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_ABSENT").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("absent-arrived"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("absent-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("absent release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = std::fs::write(root.join("absent-blocking"), b"1\n");
 }
 
 #[cfg(test)]

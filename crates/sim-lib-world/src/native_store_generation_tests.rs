@@ -543,6 +543,10 @@ fn child_handled() -> bool {
             held::run_malformed_record();
             true
         }
+        Some("failed-finish") => {
+            held::run_failed_finish();
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
