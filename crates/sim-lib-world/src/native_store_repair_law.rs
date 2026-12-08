@@ -344,9 +344,28 @@ pub(super) fn mark_order() {
     let _ = std::fs::write(std::path::Path::new(&root).join("order-waiting"), b"1\n");
 }
 
-pub(crate) fn unlocked_blocks(dir: &File, kind: &str, case: &str, same_done: bool) -> bool {
+pub(crate) fn unlocked_blocks(
+    dir: &File,
+    kind: &str,
+    case: &str,
+    same_done: bool,
+    prepared: bool,
+) -> bool {
+    // A repair this process prepared may reach the journal only when no
+    // other hold still keeps a body. The same-inode done is not that
+    // prepared open. Its named lock still publishes it so a lost
+    // acknowledgement can rewrite that id.
+    if prepared && !same_done && !super::hold::hold_absent(dir, kind, case) {
+        let recoverable = matches!(super::read_record(dir, kind, case), super::Record::Done(_))
+            && !super::hold::foreign_hold(dir, kind, case);
+        if !recoverable {
+            return true;
+        }
+    }
     match super::read_record(dir, kind, case) {
-        super::Record::Absent => false,
+        // A missing name is a first publication only when the hold is
+        // missing too. A held done must not reach the journal.
+        super::Record::Absent => !super::hold::hold_absent(dir, kind, case),
         // `same_done` keeps a same-inode acknowledgement blocked. A named
         // lock passes false so that done can still be published and a lost
         // confirmation can rewrite its own id to open.
@@ -357,6 +376,7 @@ pub(crate) fn unlocked_blocks(dir: &File, kind: &str, case: &str, same_done: boo
                 super::hold::foreign_hold(dir, kind, case)
             }
         }
+        _ if prepared && !same_done => false,
         _ => true,
     }
 }

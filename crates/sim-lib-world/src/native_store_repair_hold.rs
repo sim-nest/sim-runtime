@@ -14,7 +14,8 @@
 //! following one, so a later restore cannot put the older body back.
 //! Only a missing hold is unoccupied. A failed read refuses the next id.
 //! An absent public name does not free a held id. A failed mode check
-//! is not a readable record.
+//! is not a readable record. The hold stays until the directory is
+//! durable. A mode of zero on the hold is not an id.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -110,9 +111,10 @@ fn link_hold(dir: &File, name: &str) -> bool {
 }
 
 fn release(dir: &File, name: &str) -> bool {
-    // Read the original done id before the hold name disappears. A later
-    // read of that descriptor is not the decision, and a lost
-    // acknowledgement must not leave done visible with the hold gone.
+    // Read the original done id before any later rewrite. The hold
+    // stays until the directory is durable. Unlinking first leaves a
+    // readable done with no hold when every later repair fails, and a
+    // cold reader then reports zero work.
     let Some(mut kept) = open_kept(dir, name) else {
         return false;
     };
@@ -120,35 +122,109 @@ fn release(dir: &File, name: &str) -> bool {
         return false;
     };
     let hold = hold_name(name);
-    match unlinkat(dir, hold.as_str(), AtFlags::empty()) {
-        Ok(()) | Err(Errno::NOENT) => {}
-        Err(_) => return false,
+    if directory_durable(dir) {
+        return drop_confirmed(dir, &hold);
     }
-    if release_confirmed(dir, &hold) {
-        return true;
-    }
-    if relink_hold(dir, name, &hold) {
+    // The confirmation failed and the hold is still linked. Keep that
+    // done unless relink itself is refused. A refused relink rewrites
+    // the record before the hold name may disappear.
+    if relink_available() {
         return false;
     }
     if write_open(&mut kept, &next) || path_reopen(dir, name) {
+        let _ = unlink_name(dir, &hold);
         return false;
     }
-    // Mode is not a publication decision. A privileged reader can
-    // open a mode of zero and accept the done. Keep the body on the
-    // hold, or clear the bytes, so the visible name is not that done.
     if rename_onto_hold(dir, name, &hold) {
         return false;
     }
-    if kept.set_len(0).is_ok() && super::super::sync_file(&kept) {
+    // The hold is this done. Clearing the public file would destroy
+    // the only body, so a failed removal leaves both names in place.
+    if same_file(dir, name, &hold) {
         return false;
     }
-    let _ = fchmod(&kept, Mode::from_raw_mode(0));
+    if clear_kept(&mut kept) || hide_kept(&kept) {
+        return false;
+    }
     false
 }
 
+fn directory_durable(dir: &File) -> bool {
+    #[cfg(test)]
+    if fail_hold_release() {
+        return false;
+    }
+    super::super::sync_directory(dir)
+}
+
+fn drop_confirmed(dir: &File, hold: &str) -> bool {
+    if !unlink_name(dir, hold) {
+        return false;
+    }
+    let gone = super::super::name_absent(dir, hold);
+    if gone {
+        let _ = super::super::sync_directory(dir);
+    }
+    gone
+}
+
+fn unlink_name(dir: &File, name: &str) -> bool {
+    match unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => true,
+        Err(_) => false,
+    }
+}
+
+fn relink_available() -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK").is_some() {
+        return false;
+    }
+    true
+}
+
 fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RENAME").is_some() {
+        return false;
+    }
+    // Two names for one done do not move. Drop the public name and
+    // keep the hold, which already has the body.
+    if same_file(dir, name, hold) {
+        if !unlink_name(dir, name) {
+            return false;
+        }
+        let _ = super::super::sync_directory(dir);
+        return true;
+    }
     renameat_with(dir, name, dir, hold, RenameFlags::empty()).is_ok()
         && super::super::sync_directory(dir)
+}
+
+fn same_file(dir: &File, name: &str, hold: &str) -> bool {
+    let Ok(named) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    let Ok(saved) = statat(dir, hold, AtFlags::SYMLINK_NOFOLLOW) else {
+        return false;
+    };
+    saved.st_dev == named.st_dev && saved.st_ino == named.st_ino
+}
+
+fn clear_kept(file: &mut File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_TRUNCATE").is_some() {
+        return false;
+    }
+    file.set_len(0).is_ok() && super::super::sync_file(file)
+}
+
+fn hide_kept(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_MODE").is_some() {
+        return false;
+    }
+    fchmod(file, Mode::from_raw_mode(0)).is_ok()
 }
 
 fn captured_open(file: &mut File) -> Option<String> {
@@ -178,24 +254,6 @@ fn write_open(file: &mut File, next: &str) -> bool {
         && file.write_all(next.as_bytes()).is_ok()
         && file.set_len(next.len() as u64).is_ok()
         && super::super::sync_file(file)
-}
-
-fn release_confirmed(dir: &File, hold: &str) -> bool {
-    #[cfg(test)]
-    if fail_hold_release() {
-        return false;
-    }
-    super::super::sync_directory(dir) && super::super::name_absent(dir, hold)
-}
-
-fn relink_hold(dir: &File, name: &str, hold: &str) -> bool {
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK").is_some() {
-        return false;
-    }
-    linkat(dir, name, dir, hold, AtFlags::empty()).is_ok()
-        && super::super::sync_directory(dir)
-        && matches!(relation(dir, name), Hold::Same)
 }
 
 fn open_kept(dir: &File, name: &str) -> Option<File> {
@@ -387,12 +445,26 @@ fn open_hold(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
     if fail_hold_id_read() {
         return Err(Errno::IO);
     }
-    openat(
+    let fd = openat(
         dir,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )
+    )?;
+    // A mode of zero, or a failed mode check, is not an id. A
+    // privileged open of that hold must not allocate the next one.
+    match hold_mode(&fd) {
+        Ok(mode) if mode & 0o777 != 0 => Ok(fd),
+        _ => Err(Errno::IO),
+    }
+}
+
+fn hold_mode(fd: &rustix::fd::OwnedFd) -> Result<u32, Errno> {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_HOLD_MODE_ZERO").is_some() {
+        return Ok(0);
+    }
+    Ok(fstat(fd)?.st_mode)
 }
 
 fn same_attempt(dir: &File, name: &str) -> bool {

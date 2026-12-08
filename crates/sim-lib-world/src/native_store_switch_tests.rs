@@ -36,6 +36,9 @@ fn a_journal_head_switches_after_the_generation_is_durable() {
     missed_cleanup_keeps_open_when_the_seal_is_unreadable(name);
     both_done_rewrites_leave_the_record_unreadable(name);
     failed_mode_stat_is_unreadable(name);
+    unconfirmed_release_keeps_the_hold(name);
+    held_name_blocks_recreation(name);
+    mode_zero_hold_blocks_the_next_id(name);
 }
 
 fn switch_before_journal_keeps_the_delivery(name: &str) {
@@ -212,6 +215,141 @@ fn deliver(dir: &Path, name: &str) {
 
 fn read_repair(dir: &Path) -> Vec<u8> {
     fs::read(dir.join("repair-deliver-native")).unwrap_or_default()
+}
+
+fn unconfirmed_release_keeps_the_hold(name: &str) {
+    let dir = super::scratch("release-order");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(read_repair(&dir).starts_with(b"done "));
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RENAME", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_TRUNCATE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_MODE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the failed release hid the done"
+    );
+    assert!(
+        dir.join("repair-deliver-native.hold").is_file(),
+        "the unconfirmed release dropped the hold"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn held_name_blocks_recreation(name: &str) {
+    let dir = super::scratch("held-append");
+    let hold = move_done_onto_hold(&dir, name);
+    assert!(dir.join(".lock").is_file(), "the writer left no lock");
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let before = journal_bytes(&dir);
+    let failed = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(journal_bytes(&dir), before, "the journal changed");
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default(),
+        hold
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn mode_zero_hold_blocks_the_next_id(name: &str) {
+    let dir = super::scratch("mode-zero-hold");
+    let hold = move_done_onto_hold(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_HOLD_MODE_ZERO", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !read_repair(&dir).starts_with(b"open "),
+        "a mode-zero hold authorized {:?}",
+        read_repair(&dir)
+    );
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default(),
+        hold
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn move_done_onto_hold(dir: &Path, name: &str) -> Vec<u8> {
+    deliver(dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let opened = super::fact(&super::spawn_env(
+        dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&opened, "reason"), "native-unretained");
+    assert!(read_repair(dir).starts_with(b"open "));
+    let moved = super::fact(&super::spawn_env(
+        dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&moved, "reason"), "native-unretained");
+    let hold = fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default();
+    assert!(hold.starts_with(b"done "), "held done lost: {hold:?}");
+    assert!(
+        !read_repair(dir).starts_with(b"done "),
+        "the public name kept the done"
+    );
+    hold
+}
+
+fn journal_bytes(dir: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    walk(&dir.join("caller"), &mut out);
+    out
+}
+
+fn walk(dir: &Path, out: &mut Vec<u8>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            walk(&path, out);
+        } else if let Ok(bytes) = fs::read(&path) {
+            out.extend(bytes);
+        }
+    }
 }
 
 #[test]

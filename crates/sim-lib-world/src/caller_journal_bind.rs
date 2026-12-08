@@ -276,7 +276,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             flock(&dir, FlockOperation::LockExclusive).ok()?;
             // The record parser classifies under this flock. A
             // remembered id is not that classification.
-            if super::super::native_store::unlocked_blocks(&dir, kind, case, true) {
+            if super::super::native_store::unlocked_blocks(&dir, kind, case, true, false) {
                 None
             } else {
                 #[cfg(test)]
@@ -288,11 +288,15 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             let lock = super::super::native_store::lock_file(&dir, true)?;
             // The absent path blocks every pending done. A present lock
             // still publishes the same-inode done so a lost confirmation
-            // can rewrite that id to open. A foreign hold, an unowned
-            // open, or a non-canonical id stays out of the append.
-            if open_repair().is_none()
-                && super::super::native_store::unlocked_blocks(&dir, kind, case, false)
-            {
+            // can rewrite that id to open. A prepared open does not
+            // publish while another attempt's hold keeps the body.
+            if super::super::native_store::unlocked_blocks(
+                &dir,
+                kind,
+                case,
+                false,
+                open_repair().is_some(),
+            ) {
                 None
             } else {
                 Some(NativeHold::Lock(lock))
