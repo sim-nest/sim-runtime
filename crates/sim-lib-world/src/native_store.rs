@@ -689,7 +689,7 @@ mod spoil;
 
 #[path = "native_store_repair.rs"]
 mod repair;
-pub(super) use repair::journal_generation_current;
+pub(super) use repair::{generation_unreadable, journal_generation_current};
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

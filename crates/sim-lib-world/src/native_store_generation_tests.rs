@@ -306,6 +306,139 @@ fn a_matching_seal_keeps_a_spoiled_head_readable() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn an_unreadable_staged_file_keeps_the_generation() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("an_unreadable_staged_file_keeps_the_generation");
+    let dir = super::scratch("staged-read");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&native, "noop"), "false");
+    let before = journal_bytes(&dir);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_STAGED_READ", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert_eq!(
+        journal_bytes(&dir),
+        before,
+        "plain identity replaced the generation"
+    );
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&cold, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&cold, "noop"), "true");
+    assert_eq!(super::value(&cold, "effects"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_matching_seal_does_not_open_over_a_plain_delivery() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_matching_seal_does_not_open_over_a_plain_delivery");
+    let dir = super::scratch("plain-seals");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    copy_backup(&dir);
+    spoil_head(&dir);
+    let ready = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&ready, "noop"), "true");
+    assert_eq!(super::value(&ready, "effects"), "0");
+    let repair = dir.join("repair-deliver-native");
+    let retried = super::fact(&super::spawn(&dir, "native", &name));
+    let body = fs::read(&repair).unwrap_or_default();
+    assert!(
+        !body.starts_with(b"open"),
+        "repair {} record {retried}",
+        String::from_utf8_lossy(&body)
+    );
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&again, "noop"), "true");
+    assert_eq!(super::value(&again, "effects"), "0");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_missing_primary_head_is_not_a_finished_delivery() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_missing_primary_head_is_not_a_finished_delivery");
+    let dir = super::scratch("missing-head");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    copy_backup(&dir);
+    fs::remove_file(dir.join("head")).expect("head");
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&cold, "noop"), "true");
+    let retried = super::fact(&super::spawn(&dir, "native", &name));
+    let succeeded = super::value(&retried, "tag") == "world/deliver-v1"
+        && super::value(&retried, "reason") == "-";
+    if succeeded {
+        assert!(
+            dir.join("head").is_file(),
+            "success left the primary head missing: {retried}"
+        );
+    }
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    if succeeded {
+        assert_eq!(super::value(&again, "noop"), "true");
+        assert_eq!(super::value(&again, "effects"), "0");
+    } else {
+        assert_ne!(super::value(&again, "noop"), "true");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_backup_repair_publishes_the_missing_marker() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_backup_repair_publishes_the_missing_marker");
+    let dir = super::scratch("missing-marker");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    copy_backup(&dir);
+    spoil_head(&dir);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&cold, "noop"), "true");
+    let retried = super::fact(&super::spawn(&dir, "native", &name));
+    let succeeded = super::value(&retried, "tag") == "world/deliver-v1"
+        && super::value(&retried, "reason") == "-";
+    if succeeded {
+        assert!(
+            dir.join("deliver-native").is_file(),
+            "success left the marker missing: {retried}"
+        );
+    }
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    if succeeded {
+        assert_eq!(super::value(&again, "noop"), "true");
+        assert_eq!(super::value(&again, "effects"), "0");
+    } else {
+        assert_ne!(super::value(&again, "noop"), "true");
+        assert!(
+            dir.join("deliver-native").is_file() || super::value(&again, "noop") != "true",
+            "marker stayed missing after {retried}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn child_handled() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {

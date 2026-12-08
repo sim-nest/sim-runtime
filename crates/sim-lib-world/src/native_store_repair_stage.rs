@@ -36,6 +36,38 @@ pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> boo
     staged_named(dir, lock, kind, case, &name, &digest)
 }
 
+pub(crate) fn staged_unreadable(dir: &File, name: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_STAGED_READ").is_some() {
+        return true;
+    }
+    if name.contains('/') || !name.starts_with(".n.") {
+        return false;
+    }
+    let fd = match openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return false,
+        Err(_) => return true,
+    };
+    let mut file = File::from(fd);
+    let Ok(stat) = fstat(&file) else {
+        return true;
+    };
+    if !super::super::private_file(&stat)
+        || stat.st_size <= 0
+        || stat.st_size as u64 > super::super::LEDGER_LIMIT
+    {
+        return true;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    file.read_exact(&mut bytes).is_err()
+}
+
 pub(crate) fn staged_bound(
     dir: &File,
     lock: &File,

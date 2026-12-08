@@ -87,6 +87,12 @@ pub(super) fn commit_payload(
     {
         return true;
     }
+    if head.is_some()
+        && peek(kind, case).is_none()
+        && crate::converge::native_store::generation_unreadable(root, kind, case)
+    {
+        return false;
+    }
     if fail_journal_append() {
         return false;
     }

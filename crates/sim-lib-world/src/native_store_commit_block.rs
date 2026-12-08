@@ -31,6 +31,17 @@ pub(super) fn open_view(
     if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case) {
         return super::WriterView::Missing;
     }
+    let name = format!("{kind}-{case}");
+    match super::super::classify(dir, &name) {
+        super::super::MarkerKind::Committed => {}
+        super::super::MarkerKind::Unreadable => {
+            return match super::super::dir::view_hold(dir, lock) {
+                super::super::LockHold::Replaced => super::WriterView::Replaced,
+                _ => super::WriterView::Unreadable,
+            };
+        }
+        _ => return super::WriterView::Missing,
+    }
     match super::super::dir::view_hold(dir, lock) {
         super::super::LockHold::Same => super::WriterView::Held,
         super::super::LockHold::Replaced => super::WriterView::Replaced,

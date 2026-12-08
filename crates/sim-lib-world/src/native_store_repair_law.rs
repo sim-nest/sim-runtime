@@ -80,7 +80,7 @@ fn backup_witness(dir: &File, lock: &File, name: &str) -> Backup {
         Err(super::super::stage::Seal::Unreadable) => return Backup::Unreadable,
         Err(_) => return Backup::Lost,
     };
-    if primary != backup {
+    if primary != backup && !seals_match(dir, lock) {
         return Backup::Lost;
     }
     match super::super::stage::seal_of(dir, lock, super::super::stage::BAK) {
@@ -115,7 +115,18 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
         Named::Unreadable => return super::Ready::Unreadable,
     };
     if head != seal || !receipt(&head) {
-        if matches!(backup_witness(dir, lock, name), Backup::Unreadable) {
+        let witness = backup_witness(dir, lock, name);
+        let heads_differ = match (
+            super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+            super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+        ) {
+            (Ok(primary), Ok(backup)) => primary != backup,
+            _ => false,
+        };
+        if heads_differ && seals_match(dir, lock) && matches!(witness, Backup::Keeps) {
+            return super::Ready::Intact;
+        }
+        if matches!(witness, Backup::Unreadable) {
             return super::Ready::Unreadable;
         }
         return super::Ready::Repair;
@@ -156,9 +167,24 @@ pub(crate) fn journal_generation_current(root: &std::path::Path, kind: &str, cas
             let Some(lock) = super::super::lock_file(&dir, false) else {
                 return false;
             };
+            if super::staged::staged_unreadable(&dir, &name) {
+                return false;
+            }
             super::staged::staged_bound(&dir, &lock, kind, case, &name, &digest)
         }
     }
+}
+
+pub(crate) fn generation_unreadable(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let crate::converge::caller_journal::Bound::Generation(name, _) =
+        crate::converge::caller_journal::bound_in(root, kind, case)
+    else {
+        return false;
+    };
+    let Some(dir) = super::super::open_state(root, false) else {
+        return true;
+    };
+    super::staged::staged_unreadable(&dir, &name)
 }
 
 pub(in super::super) fn absent_seal_keeps_staged(
@@ -198,6 +224,7 @@ fn staged_without_seal(dir: &File, lock: &File, name: &str) -> super::Ready {
     ) {
         (Err(super::super::stage::Seal::Unreadable), _)
         | (_, Err(super::super::stage::Seal::Unreadable)) => super::Ready::Unreadable,
+        (Err(super::super::stage::Seal::Absent), _) => super::Ready::Repair,
         (Ok(primary), Ok(backup)) if primary == backup => backup_seal(dir, lock),
         _ if seals_match(dir, lock) => super::Ready::Intact,
         _ => sealed_name(dir, lock, name),
