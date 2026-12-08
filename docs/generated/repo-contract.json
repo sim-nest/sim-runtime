@@ -3198,13 +3198,13 @@
         }
       }
     },
-    "generation_timestamp": "2026-12-08T22:07:05+01:00",
+    "generation_timestamp": "2026-12-08T23:26:55+01:00",
     "generator": "xtask repo-contract v1",
-    "git_commit": "e698d7cb388aa3f7da633923dc261a6b17093062",
+    "git_commit": "ed8683125198aded25a66b9716275b2e24b5da1b",
     "regeneration_command": "cargo run -p xtask -- simdoc",
     "repo": "sim-runtime",
     "schema": "sim.provenance.v1",
-    "source_commit": "e698d7cb388aa3f7da633923dc261a6b17093062",
+    "source_commit": "ed8683125198aded25a66b9716275b2e24b5da1b",
     "source_remote": "https://github.com/sim-nest/sim-runtime",
     "validation_commands": [
       "cargo fmt --all --check",
@@ -3220,7 +3220,7 @@
       "cargo run -p xtask -- validation-matrix --check --repo .",
       "cargo run -p xtask -- crate-catalog --check --repo ."
     ],
-    "workspace_hash": "cecf9c6576e893ec",
+    "workspace_hash": "eeb97e8c49d0ea9d",
     "workspace_hash_algorithm": "fnv1a64",
     "workspace_hash_input_count": 1100,
     "workspace_hash_inputs": [
