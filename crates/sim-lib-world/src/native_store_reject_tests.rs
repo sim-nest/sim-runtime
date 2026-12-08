@@ -382,7 +382,8 @@ fn a_backup_retry_keeps_the_cold_reader() {
         &name,
         &[("SIM_WORLD_NATIVE_EXIT_BEFORE_OPEN", "1")],
     ));
-    assert_eq!(super::value(&retried, "reason"), "native-unretained");
+    assert_eq!(super::value(&retried, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&retried, "reason"), "-");
     assert!(
         !dir.join("repair-deliver-native").exists(),
         "retry opened a repair"

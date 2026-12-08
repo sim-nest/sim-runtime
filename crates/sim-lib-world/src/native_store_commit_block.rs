@@ -28,7 +28,9 @@ pub(super) fn open_view(
     kind: &str,
     case: &str,
 ) -> super::WriterView {
-    if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case) {
+    if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case)
+        && !backup_lists(dir, lock, kind, case)
+    {
         return super::WriterView::Missing;
     }
     let name = format!("{kind}-{case}");
@@ -47,6 +49,38 @@ pub(super) fn open_view(
         super::super::LockHold::Replaced => super::WriterView::Replaced,
         super::super::LockHold::Unreadable => super::WriterView::Unreadable,
     }
+}
+
+pub(super) fn kept(dir: &std::fs::File, lock: &std::fs::File, kind: &str, case: &str) -> bool {
+    super::super::sync_directory(dir)
+        && super::super::lock_bound(dir, lock)
+        && (super::super::stage::primary_sealed(dir, lock) || backup_lists(dir, lock, kind, case))
+}
+
+fn backup_lists(dir: &std::fs::File, lock: &std::fs::File, kind: &str, case: &str) -> bool {
+    if !matches!(
+        super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY),
+        super::super::stage::Seal::Absent
+    ) {
+        return false;
+    }
+    let (Ok(primary), Ok(backup)) = (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+    ) else {
+        return false;
+    };
+    if primary != backup {
+        return false;
+    }
+    let super::super::stage::Seal::Match(bytes) =
+        super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
+    else {
+        return false;
+    };
+    let line = format!("{kind}-{case}");
+    super::super::head::parse(&bytes)
+        .is_some_and(|parsed| parsed.laws.iter().any(|law| law == &line))
 }
 
 pub(super) fn lock_view_blocked() -> bool {

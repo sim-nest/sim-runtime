@@ -123,6 +123,19 @@ pub(super) fn commit_payload(
     if fail_journal_append() {
         return false;
     }
+    #[cfg(test)]
+    mark_publish_reached();
+    let Some(_stored) = hold_native(root) else {
+        return false;
+    };
+    if let Some(id) = open_repair()
+        && !super::repair_is_open(root, kind, case, id)
+    {
+        return false;
+    }
+    let Ok(head) = journal.head() else {
+        return false;
+    };
     let Ok(lease) = journal.acquire_lease() else {
         return false;
     };
@@ -175,6 +188,31 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
     bytes.extend(name.as_bytes());
     bytes.push(b'\n');
     bytes.extend(digest.as_bytes());
+}
+
+fn hold_native(root: &std::path::Path) -> Option<Option<std::fs::File>> {
+    let Some(dir) = super::super::native_store::open_state(root, false) else {
+        return open_repair().is_none().then_some(None);
+    };
+    if !lock_is_present(&dir) {
+        return open_repair().is_none().then_some(None);
+    }
+    super::super::native_store::lock_file(&dir, true).map(Some)
+}
+
+fn lock_is_present(dir: &std::fs::File) -> bool {
+    rustix::fs::statat(dir, ".lock", rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
+}
+
+#[cfg(test)]
+fn mark_publish_reached() {
+    if std::env::var_os("SIM_WORLD_NATIVE_MARK_PUBLISH").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let _ = std::fs::write(std::path::Path::new(&root).join("publish-entered"), b"1\n");
 }
 
 fn fail_journal_append() -> bool {

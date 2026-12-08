@@ -317,7 +317,7 @@ fn open_dir(path: &Path) -> Option<File> {
         .then_some(file)
 }
 
-fn lock_file(dir: &File, write: bool) -> Option<File> {
+pub(super) fn lock_file(dir: &File, write: bool) -> Option<File> {
     let before = fstat(dir).ok()?;
     if !private_dir(&before) {
         return None;

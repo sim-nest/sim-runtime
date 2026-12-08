@@ -368,10 +368,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
     };
     let line = format!("{kind}-{case}");
     if prior.laws.iter().any(|entry| entry == &line) {
-        return if super::stage::primary_sealed(dir, lock)
-            && super::sync_directory(dir)
-            && super::lock_bound(dir, lock)
-        {
+        return if block::kept(dir, lock, kind, case) {
             LinePublish::Already
         } else {
             LinePublish::Failed

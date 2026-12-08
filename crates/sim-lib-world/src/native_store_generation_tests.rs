@@ -476,6 +476,10 @@ fn child_handled() -> bool {
             overlap::run_budget();
             true
         }
+        Some("supersede") => {
+            overlap::run_supersede();
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }

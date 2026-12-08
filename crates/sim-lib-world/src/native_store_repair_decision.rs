@@ -41,10 +41,9 @@ pub(super) struct Snap {
     marker: Option<Id>,
 }
 
-#[derive(Clone)]
 struct Note {
-    head: Id,
-    seal: Id,
+    head_file: File,
+    seal_file: File,
     backup: bool,
     lock_dev: u64,
     lock_ino: u64,
@@ -189,10 +188,10 @@ pub(super) fn remember(dir: &File, lock: &File) -> bool {
 }
 
 fn note_pair(dir: &File, lock: &File, head_name: &str, seal_name: &str, backup: bool) -> bool {
-    let Some(head) = receipt(dir, head_name) else {
+    let Some(head_file) = open_receipt(dir, head_name) else {
         return false;
     };
-    let Some(seal) = receipt(dir, seal_name) else {
+    let Some(seal_file) = open_receipt(dir, seal_name) else {
         return false;
     };
     let Ok(locked) = fstat(lock) else {
@@ -203,8 +202,8 @@ fn note_pair(dir: &File, lock: &File, head_name: &str, seal_name: &str, backup: 
     };
     NOTED.with(|cell| {
         *cell.borrow_mut() = Some(Note {
-            head,
-            seal,
+            head_file,
+            seal_file,
             backup,
             lock_dev: locked.st_dev,
             lock_ino: locked.st_ino,
@@ -212,6 +211,23 @@ fn note_pair(dir: &File, lock: &File, head_name: &str, seal_name: &str, backup: 
         });
     });
     true
+}
+
+fn open_receipt(dir: &File, name: &str) -> Option<File> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if !super::super::private_file(&stat) || stat.st_size != 72 {
+        return None;
+    }
+    let named = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    (named.st_dev == stat.st_dev && named.st_ino == stat.st_ino).then_some(file)
 }
 
 fn primary_seal_absent(dir: &File) -> bool {
@@ -224,9 +240,19 @@ fn primary_seal_absent(dir: &File) -> bool {
 pub(super) fn same(dir: &File, lock: &File) -> bool {
     #[cfg(test)]
     super::super::stage::arm_receipt_reopen_fail();
-    let Some(note) = NOTED.with(|cell| cell.borrow().clone()) else {
+    NOTED.with(|cell| {
+        let borrowed = cell.borrow();
+        let Some(note) = borrowed.as_ref() else {
+            return false;
+        };
+        same_held(dir, lock, note)
+    })
+}
+
+fn same_held(dir: &File, lock: &File, note: &Note) -> bool {
+    if note.backup && receipt(dir, "head").is_none() {
         return false;
-    };
+    }
     let (head_name, seal_name) = if note.backup {
         ("head.bak", "seal.bak")
     } else {
@@ -238,10 +264,20 @@ pub(super) fn same(dir: &File, lock: &File) -> bool {
     let Some(seal) = receipt(dir, seal_name) else {
         return false;
     };
-    if head.dev != note.head.dev
-        || head.ino != note.head.ino
-        || seal.dev != note.seal.dev
-        || seal.ino != note.seal.ino
+    let Ok(held_head) = fstat(&note.head_file) else {
+        return false;
+    };
+    let Ok(held_seal) = fstat(&note.seal_file) else {
+        return false;
+    };
+    if head.dev != held_head.st_dev
+        || head.ino != held_head.st_ino
+        || seal.dev != held_seal.st_dev
+        || seal.ino != held_seal.st_ino
+        || !super::super::private_file(&held_head)
+        || !super::super::private_file(&held_seal)
+        || held_head.st_size != 72
+        || held_seal.st_size != 72
     {
         return false;
     }
@@ -251,6 +287,33 @@ pub(super) fn same(dir: &File, lock: &File) -> bool {
     locked.st_dev == note.lock_dev
         && locked.st_ino == note.lock_ino
         && super::super::head::generation(lock).as_deref() == Some(note.generation.as_str())
+}
+
+#[cfg(test)]
+pub(super) fn hold_finish() {
+    if std::env::var_os("SIM_WORLD_NATIVE_HOLD_FINISH").is_none() {
+        return;
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("hold-finish-arrived"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("hold-finish-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("hold finish timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn one(dir: &File, name: &str) -> Option<Option<Id>> {

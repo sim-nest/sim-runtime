@@ -182,6 +182,8 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     if !crate::converge::caller_journal::published_is_current(root, kind, case) {
         return false;
     }
+    #[cfg(test)]
+    decision::hold_finish();
     match (prepared, read_record(&dir, kind, case)) {
         (Prepared::Open(id), Record::Open(found)) if id == found => {
             primaries_sealed(&dir, &lock) && close_repair(&dir, kind, case, id)

@@ -216,10 +216,7 @@ pub(in super::super) fn absent_seal_keeps_staged(
     else {
         return false;
     };
-    let Some(parsed) = super::super::head::parse(&bytes) else {
-        return false;
-    };
-    !parsed.laws.iter().any(|law| law == &name)
+    super::super::head::parse(&bytes).is_some()
 }
 
 fn staged_without_seal(dir: &File, lock: &File, name: &str) -> super::Ready {

@@ -4,7 +4,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::thread;
 
@@ -147,6 +147,121 @@ fn a_stable_backup_keeps_the_absent_seal_delivery() {
 }
 
 #[test]
+fn a_held_finish_keeps_its_journal_head() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_held_finish_keeps_its_journal_head");
+    let dir = super::super::scratch("held-finish");
+    let preserved = super::super::fact(&super::super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::super::value(&preserved, "tag"), "world/converge-v1");
+    let paired = super::super::spawn_env(
+        &dir,
+        "supersede",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_HOLD_FINISH", "1"),
+            ("SIM_WORLD_NATIVE_MARK_PUBLISH", "1"),
+        ],
+    );
+    let lines = super::native_lines(&paired);
+    assert_eq!(lines.len(), 2, "{paired}");
+    assert!(succeeded(&lines[0]), "{paired}");
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    let head = super::label(&paired, "HOLD_HEAD ");
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            assert_eq!(found, head, "{paired}");
+        }
+        crate::converge::caller_journal::Bound::Plain => panic!("plain after {paired}"),
+        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable after {paired}"),
+    }
+    assert_zero_work(&dir, &name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_missing_primary_head_is_not_a_delivery() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_missing_primary_head_is_not_a_delivery");
+    let dir = super::super::scratch("missing-head");
+    prepare_staged(&dir, &name);
+    super::copy_backup(&dir);
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let retried = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_DROP_PRIMARY", "1")],
+    ));
+    assert_eq!(
+        super::super::value(&retried, "reason"),
+        "native-unretained",
+        "{retried}"
+    );
+    assert!(!dir.join("head").exists(), "the head remained");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_backup_that_lists_the_law_finishes() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_backup_that_lists_the_law_finishes");
+    let dir = super::super::scratch("listed-law");
+    let native = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert_eq!(super::super::value(&native, "noop"), "false");
+    super::copy_backup(&dir);
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    let staged = super::staged_names(&dir);
+    let retried = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert!(succeeded(&retried), "{retried}");
+    assert_eq!(super::staged_names(&dir), staged, "{retried}");
+    assert_zero_work(&dir, &name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_minted_backup_that_lists_the_law_finishes() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_minted_backup_that_lists_the_law_finishes");
+    let dir = super::super::scratch("minted-law");
+    let native = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert_eq!(super::super::value(&native, "noop"), "false");
+    let lock = dir.join(".lock");
+    fs::write(&lock, b"damaged\n").expect("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+    let minted = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert_eq!(super::super::value(&minted, "noop"), "false", "{minted}");
+    super::copy_backup(&dir);
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let staged = super::staged_names(&dir);
+    let retried = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert!(succeeded(&retried), "{retried}");
+    assert_eq!(super::staged_names(&dir), staged, "{retried}");
+    assert_zero_work(&dir, &name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_replaced_backup_seal_is_not_finished() {
     if super::child_handled() {
         return;
@@ -168,6 +283,11 @@ fn a_replaced_backup_seal_is_not_finished() {
         super::super::value(&retried, "reason"),
         "native-unretained",
         "{retried}"
+    );
+    let reused = fs::read_to_string(dir.join("seal-reused")).unwrap_or_default();
+    assert!(
+        retried.contains("native-unretained"),
+        "reused {reused} record {retried}"
     );
     assert_eq!(super::journal_bytes(&dir), before, "{retried}");
     assert_eq!(super::staged_names(&dir), staged, "{retried}");
@@ -210,12 +330,59 @@ pub(super) fn run_backup_swap() {
     super::wait_file(&dir.join("cooperate-arrived-0"));
     let seal = dir.join("seal.bak");
     let bytes = fs::read(&seal).expect("seal.bak");
+    let old_ino = fs::metadata(&seal).expect("ino").ino();
     fs::remove_file(&seal).expect("remove");
-    fs::write(&seal, bytes).expect("rewrite");
-    fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).expect("mode");
+    let mut reused = false;
+    for _ in 0..32 {
+        fs::write(&seal, &bytes).expect("rewrite");
+        fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).expect("mode");
+        if fs::metadata(&seal).expect("new").ino() == old_ino {
+            reused = true;
+            break;
+        }
+        fs::remove_file(&seal).expect("again");
+    }
+    if !seal.exists() {
+        fs::write(&seal, &bytes).expect("restore");
+        fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+    println!("SEAL_REUSED {reused}");
+    fs::write(dir.join("seal-reused"), format!("{reused}\n")).expect("flag");
     fs::write(dir.join("cooperate-release"), b"1\n").expect("release");
     let record = writer.join().expect("join");
     super::super::print_record(&record);
+}
+
+pub(super) fn run_supersede() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let first = thread::spawn(|| crate::deliver::catalog("native").expect("first"));
+    super::wait_file(&dir.join("cooperate-arrived-0"));
+    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
+    super::wait_file(&dir.join("cooperate-arrived-1"));
+    fs::write(dir.join("cooperate-release"), b"1\n").expect("first publish");
+    super::wait_file(&dir.join("hold-finish-arrived"));
+    let journal = super::journal_bytes(&dir);
+    let _ = fs::remove_file(dir.join("publish-entered"));
+    fs::write(dir.join("cooperate-release"), b"2\n").expect("second publish");
+    super::wait_file(&dir.join("publish-entered"));
+    thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        super::journal_bytes(&dir),
+        journal,
+        "the later writer appended during finish"
+    );
+    fs::write(dir.join("hold-finish-release"), b"1\n").expect("release");
+    let first_record = first.join().expect("first join");
+    let second_record = second.join().expect("second join");
+    super::super::print_record(&first_record);
+    super::super::print_record(&second_record);
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            println!("HOLD_HEAD {found}");
+        }
+        crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
+        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
+    }
 }
 
 pub(super) fn run_budget() {
