@@ -448,11 +448,11 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
     if store(dir, &name, &format!("done {id}\n")) {
         return true;
     }
-    // A failed release may already have relinked the hold to this
-    // name. An unreadable record stays, so a later open of the same
-    // id cannot leave that done unheld.
     let seen = read_record(dir, kind, case);
-    if hold::pending(dir, kind, case) && !matches!(seen, Record::Open(_) | Record::Absent) {
+    let absent = matches!(seen, Record::Absent);
+    let pending = hold::pending(dir, kind, case);
+    let is_open = matches!(seen, Record::Open(_));
+    if (pending && !is_open && !absent) || (absent && hold::reserves(dir, kind, case, id)) {
         return false;
     }
     if !store(dir, &name, &open) {

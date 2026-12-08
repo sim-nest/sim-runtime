@@ -214,6 +214,13 @@ fn read_repair(dir: &Path) -> Vec<u8> {
     fs::read(dir.join("repair-deliver-native")).unwrap_or_default()
 }
 
+fn marker_id(bytes: &[u8]) -> Option<&[u8]> {
+    bytes
+        .strip_prefix(b"open ")
+        .or_else(|| bytes.strip_prefix(b"done "))
+        .and_then(|rest| rest.strip_suffix(b"\n"))
+}
+
 fn hold_exists(dir: &Path) -> bool {
     dir.join("repair-deliver-native.hold").exists()
 }
@@ -250,6 +257,7 @@ fn a_failed_release_is_not_fresh_zero_work() {
     done_identity_rewrites_open(name);
     done_sync_rewrites_open(name);
     open_fallback_keeps_the_record(name);
+    held_id_stays_reserved(name);
     sealed_law_writes_open(name);
     empty_done_marker_stays(name);
     withdrawn_primary_is_not_success(name);
@@ -352,6 +360,62 @@ fn hold_relink_reopens(name: &str) {
     assert_eq!(super::value(&recovered, "noop"), "false");
     let fixed = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn held_id_stays_reserved(name: &str) {
+    let dir = super::scratch("held-id");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let opened = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&opened, "reason"), "native-unretained");
+    assert!(read_repair(&dir).starts_with(b"open "));
+    let moved = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&moved, "reason"), "native-unretained");
+    let hold = fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default();
+    assert!(hold.starts_with(b"done "), "held done lost: {hold:?}");
+    let repair = read_repair(&dir);
+    assert_ne!(
+        marker_id(&repair),
+        marker_id(&hold),
+        "close_repair reused the held id: repair={repair:?} hold={hold:?}"
+    );
+    let retry = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REWRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&retry, "reason"), "native-unretained");
+    let after = read_repair(&dir);
+    let held = fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default();
+    assert!(
+        !after.starts_with(b"done ") || held.starts_with(b"done "),
+        "an unheld done survived: after={after:?} hold={held:?}"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
     let _ = fs::remove_dir_all(dir);
 }
 

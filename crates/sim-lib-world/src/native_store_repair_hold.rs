@@ -13,6 +13,8 @@
 //! that still names an id occupies that id. The next attempt takes the
 //! following one, so a later restore cannot put the older body back.
 //! Only a missing hold is unoccupied. A failed read refuses the next id.
+//! An absent public name does not free a held id. A failed mode check
+//! is not a readable record.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -310,6 +312,14 @@ pub(super) fn next_id(dir: &File, kind: &str, case: &str, previous: u64) -> Opti
     previous.max(occupied).checked_add(1)
 }
 
+pub(super) fn reserves(dir: &File, kind: &str, case: &str, id: u64) -> bool {
+    match read_hold_id(dir, &hold_name(&super::record_name(kind, case))) {
+        HoldRead::Id(held) => held == id,
+        HoldRead::Failed => true,
+        HoldRead::Absent => false,
+    }
+}
+
 enum HoldRead {
     Absent,
     Id(u64),
@@ -338,12 +348,19 @@ pub(super) fn open_named(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, 
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    // A mode of zero is not a readable record, even when this open
-    // succeeds for a privileged caller.
-    if fstat(&fd).is_ok_and(|stat| stat.st_mode & 0o777 == 0) {
+    // A mode of zero, or a failed mode check, is not a readable record.
+    match record_stat(&fd) {
+        Ok(stat) if stat.st_mode & 0o777 != 0 => Ok(fd),
+        _ => Err(Errno::IO),
+    }
+}
+
+fn record_stat(fd: &rustix::fd::OwnedFd) -> Result<rustix::fs::Stat, Errno> {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_RECORD_STAT").is_some() {
         return Err(Errno::IO);
     }
-    Ok(fd)
+    fstat(fd)
 }
 
 // A readable done is reported as an IO failure, so close_repair

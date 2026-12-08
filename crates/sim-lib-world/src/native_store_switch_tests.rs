@@ -35,6 +35,7 @@ fn a_journal_head_switches_after_the_generation_is_durable() {
     switched_operation_is_recognized(name);
     missed_cleanup_keeps_open_when_the_seal_is_unreadable(name);
     both_done_rewrites_leave_the_record_unreadable(name);
+    failed_mode_stat_is_unreadable(name);
 }
 
 fn switch_before_journal_keeps_the_delivery(name: &str) {
@@ -165,6 +166,29 @@ fn both_done_rewrites_leave_the_record_unreadable(name: &str) {
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn failed_mode_stat_is_unreadable(name: &str) {
+    let dir = super::scratch("mode-stat");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    let done = read_repair(&dir);
+    assert!(done.starts_with(b"done "), "{done:?}");
+    assert!(!dir.join("repair-deliver-native.hold").exists());
+    let settled = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&settled, "noop"), "true", "{settled}");
+    let fresh = super::fact(&super::spawn_env(
+        &dir,
+        "fixed",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_RECORD_STAT", "1")],
+    ));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    assert_eq!(read_repair(&dir), done, "the reader rewrote the done");
     let _ = fs::remove_dir_all(dir);
 }
 
