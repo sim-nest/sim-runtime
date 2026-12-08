@@ -689,7 +689,7 @@ mod spoil;
 
 #[path = "native_store_repair.rs"]
 mod repair;
-pub(super) use repair::{generation_unreadable, verified_generation};
+pub(super) use repair::{generation_unreadable, unlocked_blocks, verified_generation};
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

@@ -535,6 +535,14 @@ fn child_handled() -> bool {
             overlap::run_absent_lock();
             true
         }
+        Some("held-order") => {
+            held::run_held_order();
+            true
+        }
+        Some("malformed-record") => {
+            held::run_malformed_record();
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
@@ -654,6 +662,9 @@ fn collect(dir: &Path, out: &mut Vec<u8>) {
 
 #[path = "native_store_overlap_tests.rs"]
 mod overlap;
+
+#[path = "native_store_held_tests.rs"]
+mod held;
 
 fn clear_cooperate(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {

@@ -40,10 +40,10 @@ mod hold;
 #[path = "native_store_repair_law.rs"]
 mod law;
 pub(super) use law::absent_seal_keeps_staged;
-pub(crate) use law::{generation_unreadable, verified_generation};
+pub(crate) use law::{generation_unreadable, unlocked_blocks, verified_generation};
 use rustix::io::Errno;
 
-enum Record {
+pub(super) enum Record {
     Absent,
     Open(u64),
     Done(u64),
@@ -102,6 +102,11 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     let Some(lock) = super::lock_file(&dir, true) else {
         return false;
     };
+    #[cfg(test)]
+    law::mark_order();
+    if law::flock_directory(&dir).is_none() {
+        return false;
+    }
     if !super::sync_file(&dir) {
         return false;
     }
@@ -452,7 +457,7 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
     false
 }
 
-fn read_record(dir: &File, kind: &str, case: &str) -> Record {
+pub(super) fn read_record(dir: &File, kind: &str, case: &str) -> Record {
     #[cfg(test)]
     if repair_read_missed() {
         return Record::Unreadable;

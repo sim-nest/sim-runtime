@@ -7,6 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use rustix::fs::{FlockOperation, flock};
 use sim_kernel::{Datum, Symbol};
 use sim_lib_journal::{HostDirJournalBackend, Journal, JournalEntry, JournalObject};
 
@@ -186,7 +187,7 @@ pub(super) fn commit_payload(
     }
     #[cfg(test)]
     mark_publish_reached();
-    let Some(_stored) = hold_native(root, kind, case) else {
+    let Some(stored) = hold_native(root, kind, case) else {
         return false;
     };
     if let Some(id) = open_repair()
@@ -219,6 +220,16 @@ pub(super) fn commit_payload(
     let committed = journal
         .publish(&lease, head.as_ref(), vec![object], vec![entry])
         .is_ok();
+    #[cfg(test)]
+    if matches!(stored, NativeHold::State(_)) {
+        pause_state();
+    }
+    match &stored {
+        NativeHold::Lock(file) | NativeHold::State(file) => {
+            let _ = file;
+        }
+    }
+    drop(stored);
     committed && !lost_acknowledgement()
 }
 
@@ -251,29 +262,30 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
     bytes.extend(digest.as_bytes());
 }
 
-fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Option<std::fs::File>> {
+enum NativeHold {
+    Lock(std::fs::File),
+    State(std::fs::File),
+}
+
+fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeHold> {
     let dir = super::super::native_store::open_state(root, false)?;
     match lock_lookup(&dir) {
         LockLookup::Absent => {
-            if open_repair().is_some() || repair_blocks_unlocked(root, kind, case) {
+            flock(&dir, FlockOperation::LockExclusive).ok()?;
+            if open_repair().is_some()
+                || super::super::native_store::unlocked_blocks(&dir, kind, case)
+            {
                 None
             } else {
-                Some(None)
+                #[cfg(test)]
+                pause_state();
+                Some(NativeHold::State(dir))
             }
         }
-        LockLookup::Present => super::super::native_store::lock_file(&dir, true).map(Some),
+        LockLookup::Present => {
+            super::super::native_store::lock_file(&dir, true).map(NativeHold::Lock)
+        }
         LockLookup::Failed => None,
-    }
-}
-
-fn repair_blocks_unlocked(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    let path = root.join(format!("repair-{kind}-{case}"));
-    match std::fs::read(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-        Ok(bytes) => std::str::from_utf8(&bytes)
-            .map(|text| text.starts_with("open "))
-            .unwrap_or(true),
     }
 }
 
@@ -292,6 +304,31 @@ fn lock_lookup(dir: &std::fs::File) -> LockLookup {
         Ok(_) => LockLookup::Present,
         Err(rustix::io::Errno::NOENT) => LockLookup::Absent,
         Err(_) => LockLookup::Failed,
+    }
+}
+
+#[cfg(test)]
+fn pause_state() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_HELD").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TICKET: AtomicUsize = AtomicUsize::new(0);
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("held-arrived-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join(format!("held-release-{ticket}")).exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("held release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

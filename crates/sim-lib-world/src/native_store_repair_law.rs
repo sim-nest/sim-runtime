@@ -14,7 +14,7 @@
 
 use std::fs::File;
 
-use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
+use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, flock, fstat, openat, statat};
 use rustix::io::Errno;
 
 pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::Ready {
@@ -327,6 +327,28 @@ fn named(dir: &File, name: &str) -> Named {
         Some(bytes) => Named::Bytes(bytes),
         None => Named::Unreadable,
     }
+}
+
+pub(super) fn flock_directory(dir: &File) -> Option<()> {
+    flock(dir, FlockOperation::LockExclusive).ok()
+}
+
+#[cfg(test)]
+pub(super) fn mark_order() {
+    if std::env::var_os("SIM_WORLD_NATIVE_MARK_ORDER").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let _ = std::fs::write(std::path::Path::new(&root).join("order-waiting"), b"1\n");
+}
+
+pub(crate) fn unlocked_blocks(dir: &File, kind: &str, case: &str) -> bool {
+    !matches!(
+        super::read_record(dir, kind, case),
+        super::Record::Absent | super::Record::Done(_)
+    )
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {
