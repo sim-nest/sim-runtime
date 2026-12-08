@@ -58,15 +58,11 @@ fn a_production_root_refuses_an_unverified_generation() {
     assert!(root.ends_with("sim/world-native"), "{}", root.display());
     let preserved = super::fact(&super::spawn(&root, "preserve", &name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
-    assert!(super::super::journal_generation_current(
-        &root, "deliver", "native"
-    ));
+    assert!(super::super::verified_generation(&root, "deliver", "native").is_some());
     let side = super::scratch("unreadable-journal");
     fs::create_dir_all(side.join("caller").join("deliver")).expect("side");
     fs::write(side.join("caller").join("deliver").join("native"), b"file").expect("file");
-    assert!(!super::super::journal_generation_current(
-        &side, "deliver", "native"
-    ));
+    assert!(super::super::verified_generation(&side, "deliver", "native").is_none());
     let native = super::fact(&super::spawn(&root, "native", &name));
     assert_eq!(super::value(&native, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&native, "noop"), "false");
@@ -507,7 +503,7 @@ fn child_handled() -> bool {
         Some("current") => {
             let root =
                 std::path::PathBuf::from(std::env::var("SIM_WORLD_RESOLVED_ROOT").expect("root"));
-            let current = super::super::journal_generation_current(&root, "deliver", "native");
+            let current = super::super::verified_generation(&root, "deliver", "native").is_some();
             println!("GENERATION_CURRENT {current}");
             true
         }

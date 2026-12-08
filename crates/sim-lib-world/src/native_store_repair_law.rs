@@ -175,12 +175,8 @@ pub(crate) fn verified_generation(
         crate::converge::caller_journal::Bound::Plain => Some(None),
         crate::converge::caller_journal::Bound::Unreadable => None,
         crate::converge::caller_journal::Bound::Generation(name, digest) => {
-            let Some(dir) = super::super::open_state(root, false) else {
-                return None;
-            };
-            let Some(lock) = super::super::lock_file(&dir, false) else {
-                return None;
-            };
+            let dir = super::super::open_state(root, false)?;
+            let lock = super::super::lock_file(&dir, false)?;
             if super::staged::staged_unreadable(&dir, &name)
                 || !super::staged::staged_bound(&dir, &lock, kind, case, &name, &digest)
             {
@@ -189,10 +185,6 @@ pub(crate) fn verified_generation(
             Some(Some((name, digest)))
         }
     }
-}
-
-pub(crate) fn journal_generation_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    verified_generation(root, kind, case).is_some()
 }
 
 pub(crate) fn generation_unreadable(root: &std::path::Path, kind: &str, case: &str) -> bool {

@@ -252,9 +252,7 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
 }
 
 fn hold_native(root: &std::path::Path) -> Option<Option<std::fs::File>> {
-    let Some(dir) = super::super::native_store::open_state(root, false) else {
-        return None;
-    };
+    let dir = super::super::native_store::open_state(root, false)?;
     match lock_lookup(&dir) {
         LockLookup::Absent => open_repair().is_none().then_some(None),
         LockLookup::Present => super::super::native_store::lock_file(&dir, true).map(Some),
