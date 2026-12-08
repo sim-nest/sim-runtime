@@ -213,3 +213,8 @@ pub(super) fn read_prior(dir: &File, lock: &File) -> Option<super::Prior> {
         sealed: false,
     })
 }
+
+#[cfg(test)]
+pub(super) fn backup_receipt_blocked(name: &str) -> bool {
+    name == "head.bak" && std::env::var_os("SIM_WORLD_NATIVE_FAIL_BACKUP_RECEIPT").is_some()
+}

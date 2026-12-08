@@ -527,7 +527,7 @@ fn copy_name(dir: &File, from: &str, to: &str) -> bool {
 
 fn read_body(dir: &File, name: &str) -> Body {
     #[cfg(test)]
-    if fail_seal_read() || receipt_reopen_blocked(name) {
+    if fail_seal_read() || receipt_reopen_blocked(name) || seal::backup_receipt_blocked(name) {
         return Body::Unreadable;
     }
     let file = match openat(

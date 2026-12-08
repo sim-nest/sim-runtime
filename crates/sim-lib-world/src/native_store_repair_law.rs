@@ -63,23 +63,39 @@ fn witness_absent(dir: &File, name: &str) -> bool {
     )
 }
 
-fn backup_keeps(dir: &File, lock: &File, name: &str) -> bool {
-    let (Ok(primary), Ok(backup)) = (
-        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
-        super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
-    ) else {
-        return false;
+enum Backup {
+    Keeps,
+    Lost,
+    Unreadable,
+}
+
+fn backup_witness(dir: &File, lock: &File, name: &str) -> Backup {
+    let primary = match super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1) {
+        Ok(value) => value,
+        Err(super::super::stage::Seal::Unreadable) => return Backup::Unreadable,
+        Err(_) => return Backup::Lost,
+    };
+    let backup = match super::super::stage::receipt_hex(dir, super::super::stage::BAK.1) {
+        Ok(value) => value,
+        Err(super::super::stage::Seal::Unreadable) => return Backup::Unreadable,
+        Err(_) => return Backup::Lost,
     };
     if primary != backup {
-        return false;
+        return Backup::Lost;
     }
-    let super::super::stage::Seal::Match(bytes) =
-        super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
-    else {
-        return false;
-    };
-    super::super::head::parse(&bytes)
-        .is_some_and(|parsed| parsed.laws.iter().any(|law| law == name))
+    match super::super::stage::seal_of(dir, lock, super::super::stage::BAK) {
+        super::super::stage::Seal::Unreadable => Backup::Unreadable,
+        super::super::stage::Seal::Absent => Backup::Lost,
+        super::super::stage::Seal::Match(bytes) => {
+            if super::super::head::parse(&bytes)
+                .is_some_and(|parsed| parsed.laws.iter().any(|law| law == name))
+            {
+                Backup::Keeps
+            } else {
+                Backup::Lost
+            }
+        }
+    }
 }
 
 fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
@@ -90,8 +106,12 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
     };
     let seal = match named(dir, "seal") {
         Named::Bytes(bytes) => bytes,
-        Named::Absent if backup_keeps(dir, lock, name) => return super::Ready::Intact,
-        Named::Absent | Named::Foreign => return super::Ready::Repair,
+        Named::Absent => match backup_witness(dir, lock, name) {
+            Backup::Keeps => return super::Ready::Intact,
+            Backup::Unreadable => return super::Ready::Unreadable,
+            Backup::Lost => return super::Ready::Repair,
+        },
+        Named::Foreign => return super::Ready::Repair,
         Named::Unreadable => return super::Ready::Unreadable,
     };
     if head != seal || !receipt(&head) {

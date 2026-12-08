@@ -397,6 +397,50 @@ fn a_backup_retry_keeps_the_cold_reader() {
 }
 
 #[test]
+fn a_backup_receipt_miss_keeps_the_prior_commit() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_backup_receipt_miss_keeps_the_prior_commit");
+    let dir = super::scratch("backup-receipt");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    for part in ["ledger", "head", "seal"] {
+        let backup = dir.join(format!("{part}.bak"));
+        fs::copy(dir.join(part), &backup).expect(part);
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let ready = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&ready, "noop"), "true");
+    let head = fs::read(dir.join("head")).expect("head");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let saved = fs::read(dir.join("head.bak")).expect("head.bak");
+    let repair = dir.join("repair-deliver-native");
+    assert!(!repair.exists());
+    let missed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_BACKUP_RECEIPT", "1")],
+    ));
+    let body = fs::read(&repair).unwrap_or_default();
+    assert!(
+        !body.starts_with(b"open"),
+        "repair {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert!(!dir.join("seal").exists(), "retry published a seal");
+    assert_eq!(fs::read(dir.join("head")).expect("head"), head);
+    assert_eq!(fs::read(dir.join("head.bak")).expect("head.bak"), saved);
+    assert_ne!(super::value(&missed, "noop"), "true");
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&again, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_later_snapshot_miss_is_not_zero_work() {
     if child_handled() {
         return;
