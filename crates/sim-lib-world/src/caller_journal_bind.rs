@@ -47,16 +47,83 @@ pub(crate) fn clear_published() {
 
 pub(crate) fn published_is_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
     let noted = PUBLISHED.with(|cell| cell.borrow().clone());
-    let Some(staged) = noted else {
-        return true;
-    };
-    if staged.kind != kind || staged.case != case {
-        return true;
+    match noted {
+        Some(staged) if staged.kind != kind || staged.case != case => true,
+        Some(staged) => matches!(
+            bound_in(root, kind, case),
+            Bound::Generation(name, digest) if name == staged.name && digest == staged.digest
+        ),
+        None => matches!(bound_in(root, kind, case), Bound::Plain),
     }
-    matches!(
-        bound_in(root, kind, case),
-        Bound::Generation(name, digest) if name == staged.name && digest == staged.digest
-    )
+}
+
+pub(super) fn note_verified_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let Some(verified) = crate::converge::native_store::verified_generation(root, kind, case)
+    else {
+        return false;
+    };
+    if let Some((name, digest)) = verified {
+        pause_before_record();
+        record_generation(kind, case, &name, &digest);
+    }
+    true
+}
+
+pub(super) fn note_verified_generation(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let Some(Some((name, digest))) =
+        crate::converge::native_store::verified_generation(root, kind, case)
+    else {
+        return false;
+    };
+    pause_before_record();
+    record_generation(kind, case, &name, &digest);
+    true
+}
+
+fn record_generation(kind: &str, case: &str, name: &str, digest: &str) {
+    PUBLISHED.with(|cell| {
+        *cell.borrow_mut() = Some(Staged {
+            kind: kind.to_owned(),
+            case: case.to_owned(),
+            name: name.to_owned(),
+            digest: digest.to_owned(),
+        });
+    });
+}
+
+fn pause_before_record() {
+    #[cfg(test)]
+    pause_note();
+}
+
+#[cfg(test)]
+fn pause_note() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_NOTE").is_none() {
+        return;
+    }
+    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TICKET: AtomicUsize = AtomicUsize::new(0);
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("note-arrived-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        let release = std::fs::read_to_string(root.join("note-release"))
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let named = root.join(format!("note-release-{ticket}")).exists();
+        if release > ticket || named {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("note release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 pub(crate) fn note_open_repair(id: Option<u64>) {
@@ -101,9 +168,7 @@ pub(super) fn commit_payload(
     if head.is_some() && !names(journal, kind, case, change) {
         return false;
     }
-    if head.is_some()
-        && staged_already_named(kind, case)
-        && crate::converge::native_store::journal_generation_current(root, kind, case)
+    if head.is_some() && staged_already_named(kind, case) && note_verified_current(root, kind, case)
     {
         return true;
     }
@@ -113,11 +178,7 @@ pub(super) fn commit_payload(
     {
         return false;
     }
-    if head.is_some()
-        && peek(kind, case).is_none()
-        && matches!(bound_in(root, kind, case), Bound::Generation(_, _))
-        && crate::converge::native_store::journal_generation_current(root, kind, case)
-    {
+    if head.is_some() && peek(kind, case).is_none() && note_verified_generation(root, kind, case) {
         return true;
     }
     if fail_journal_append() {
@@ -192,16 +253,31 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
 
 fn hold_native(root: &std::path::Path) -> Option<Option<std::fs::File>> {
     let Some(dir) = super::super::native_store::open_state(root, false) else {
-        return open_repair().is_none().then_some(None);
+        return None;
     };
-    if !lock_is_present(&dir) {
-        return open_repair().is_none().then_some(None);
+    match lock_lookup(&dir) {
+        LockLookup::Absent => open_repair().is_none().then_some(None),
+        LockLookup::Present => super::super::native_store::lock_file(&dir, true).map(Some),
+        LockLookup::Failed => None,
     }
-    super::super::native_store::lock_file(&dir, true).map(Some)
 }
 
-fn lock_is_present(dir: &std::fs::File) -> bool {
-    rustix::fs::statat(dir, ".lock", rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
+enum LockLookup {
+    Present,
+    Absent,
+    Failed,
+}
+
+fn lock_lookup(dir: &std::fs::File) -> LockLookup {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LOCK_LOOKUP").is_some() {
+        return LockLookup::Failed;
+    }
+    match rustix::fs::statat(dir, ".lock", rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => LockLookup::Present,
+        Err(rustix::io::Errno::NOENT) => LockLookup::Absent,
+        Err(_) => LockLookup::Failed,
+    }
 }
 
 #[cfg(test)]

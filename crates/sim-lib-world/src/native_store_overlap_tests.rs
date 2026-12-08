@@ -385,6 +385,179 @@ pub(super) fn run_supersede() {
     }
 }
 
+#[test]
+fn a_fast_retry_does_not_finish_another_head() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_fast_retry_does_not_finish_another_head");
+    let dir = super::super::scratch("fast-retry");
+    let preserved = super::super::fact(&super::super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::super::value(&preserved, "tag"), "world/converge-v1");
+    let paired = super::super::spawn_env(
+        &dir,
+        "switch-retry",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+        ],
+    );
+    let lines = super::native_lines(&paired);
+    assert_eq!(lines.len(), 3, "{paired}");
+    let head = super::label(&paired, "SWITCH_HEAD ");
+    let second = super::label(&paired, "SWITCH_SECOND ");
+    assert_eq!(head, second, "{paired}");
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-unretained"
+    );
+    assert!(succeeded(&lines[2]), "{paired}");
+    assert_zero_work(&dir, &name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_switch_during_the_note_keeps_the_verified_generation() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_switch_during_the_note_keeps_the_verified_generation");
+    let dir = super::super::scratch("note-gap");
+    let preserved = super::super::fact(&super::super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::super::value(&preserved, "tag"), "world/converge-v1");
+    let paired = super::super::spawn_env(
+        &dir,
+        "note-gap",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_NOTE", "1"),
+        ],
+    );
+    let lines = super::native_lines(&paired);
+    assert_eq!(lines.len(), 3, "{paired}");
+    let head = super::label(&paired, "SWITCH_HEAD ");
+    let second = super::label(&paired, "SWITCH_SECOND ");
+    assert_eq!(head, second, "{paired}");
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    assert!(succeeded(&lines[2]), "{paired}");
+    assert_zero_work(&dir, &name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_lock_lookup_error_does_not_append() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_lock_lookup_error_does_not_append");
+    let dir = super::super::scratch("lock-lookup");
+    let preserved = super::super::fact(&super::super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::super::value(&preserved, "tag"), "world/converge-v1");
+    let before = super::journal_bytes(&dir);
+    let failed = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_LOCK_LOOKUP", "1")],
+    ));
+    assert_eq!(
+        super::super::value(&failed, "reason"),
+        "native-unretained",
+        "{failed}"
+    );
+    assert_eq!(super::journal_bytes(&dir), before, "{failed}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+pub(super) fn run_note_gap() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let base = super::staged_names(&dir);
+    let first = thread::spawn(|| crate::deliver::catalog("native").expect("first"));
+    super::wait_file(&dir.join("cooperate-arrived-0"));
+    let mid = super::staged_names(&dir);
+    let _first_name = one_added(&mid, &base);
+    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
+    super::wait_file(&dir.join("cooperate-arrived-1"));
+    let staged = super::staged_names(&dir);
+    let second_name = one_added(&staged, &mid);
+    fs::write(dir.join("cooperate-release"), b"1\n").expect("first release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-0"));
+    let retry = thread::spawn(|| crate::deliver::catalog("native").expect("retry"));
+    super::wait_file(&dir.join("cooperate-arrived-2"));
+    fs::write(dir.join("cooperate-release-2"), b"1\n").expect("retry release");
+    super::wait_file(&dir.join("note-arrived-0"));
+    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
+    fs::write(dir.join("note-release-0"), b"1\n").expect("note release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-2"));
+    fs::write(dir.join("cooperate-finish-release-2"), b"1\n").expect("retry finish");
+    let retry_record = retry.join().expect("retry join");
+    fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
+    let first_record = first.join().expect("first join");
+    let second_record = second.join().expect("second join");
+    super::super::print_record(&first_record);
+    super::super::print_record(&retry_record);
+    super::super::print_record(&second_record);
+    println!("SWITCH_SECOND {second_name}");
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            println!("SWITCH_HEAD {found}");
+        }
+        crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
+        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
+    }
+}
+
+pub(super) fn run_switch_retry() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let base = super::staged_names(&dir);
+    let first = thread::spawn(|| crate::deliver::catalog("native").expect("first"));
+    super::wait_file(&dir.join("cooperate-arrived-0"));
+    let mid = super::staged_names(&dir);
+    let _first_name = one_added(&mid, &base);
+    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
+    super::wait_file(&dir.join("cooperate-arrived-1"));
+    let staged = super::staged_names(&dir);
+    let second_name = one_added(&staged, &mid);
+    fs::write(dir.join("cooperate-release"), b"1\n").expect("first release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-0"));
+    let retry = thread::spawn(|| crate::deliver::catalog("native").expect("retry"));
+    super::wait_file(&dir.join("cooperate-arrived-2"));
+    fs::write(dir.join("cooperate-release-2"), b"1\n").expect("retry release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
+    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-2"));
+    fs::write(dir.join("cooperate-finish-release-1"), b"1\n").expect("retry finish");
+    let retry_record = retry.join().expect("retry join");
+    fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
+    let first_record = first.join().expect("first join");
+    let second_record = second.join().expect("second join");
+    super::super::print_record(&first_record);
+    super::super::print_record(&retry_record);
+    super::super::print_record(&second_record);
+    println!("SWITCH_SECOND {second_name}");
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            println!("SWITCH_HEAD {found}");
+        }
+        crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
+        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
+    }
+}
+
 pub(super) fn run_budget() {
     let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
     let writer = thread::spawn(|| crate::deliver::catalog("native").expect("writer"));

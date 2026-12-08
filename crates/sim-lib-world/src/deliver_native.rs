@@ -210,7 +210,8 @@ fn pause_for(flag: &str, arrived: &str, release_name: &str, after: bool) {
             .ok()
             .and_then(|text| text.trim().parse::<usize>().ok())
             .unwrap_or(0);
-        if release > ticket {
+        let named = root.join(format!("{release_name}-{ticket}")).exists();
+        if release > ticket || named {
             break;
         }
         if started.elapsed() > std::time::Duration::from_secs(20) {

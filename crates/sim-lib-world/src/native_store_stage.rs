@@ -367,7 +367,10 @@ pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> super::commit
         return Failed;
     };
     let receipt = format!("sha256 {}\n", super::head::digest_of(&bytes));
-    if !receipt_is(dir, BAK.1, receipt.as_bytes()) || !receipt_is(dir, BAK.2, receipt.as_bytes()) {
+    if !seal::backup_ledger_matches(dir, &bytes)
+        || !receipt_is(dir, BAK.1, receipt.as_bytes())
+        || !receipt_is(dir, BAK.2, receipt.as_bytes())
+    {
         return Failed;
     }
     if !copy_name(dir, BAK.1, PRIMARY.1) {

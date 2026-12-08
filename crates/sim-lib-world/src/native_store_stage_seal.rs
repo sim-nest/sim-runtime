@@ -99,6 +99,10 @@ pub(in super::super) fn name_minted(
     super::super::commit::LinePublish::Standing
 }
 
+pub(super) fn backup_ledger_matches(dir: &File, bytes: &[u8]) -> bool {
+    matches!(super::read_body(dir, super::BAK.0), super::Body::Bytes(saved) if saved == bytes)
+}
+
 pub(super) fn witnessed(dir: &File, lock: &File) -> Option<Vec<u8>> {
     if matches!(
         super::receipt_hex(dir, super::PRIMARY.2),

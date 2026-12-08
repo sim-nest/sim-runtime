@@ -70,17 +70,27 @@ fn backup_lists(dir: &std::fs::File, lock: &std::fs::File, kind: &str, case: &st
     ) else {
         return false;
     };
-    if primary != backup {
-        return false;
-    }
     let super::super::stage::Seal::Match(bytes) =
         super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
     else {
         return false;
     };
     let line = format!("{kind}-{case}");
-    super::super::head::parse(&bytes)
+    if !super::super::head::parse(&bytes)
         .is_some_and(|parsed| parsed.laws.iter().any(|law| law == &line))
+    {
+        return false;
+    }
+    if primary == backup {
+        return true;
+    }
+    let (Ok(primary_seal), Ok(backup_seal)) = (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.2),
+    ) else {
+        return false;
+    };
+    primary_seal == backup_seal
 }
 
 pub(super) fn lock_view_blocked() -> bool {

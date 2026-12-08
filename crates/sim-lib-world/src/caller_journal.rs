@@ -82,7 +82,7 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     let dir = operation_dir(root, kind, case, change);
     if owns_in(root, kind, case, change)
         && bind::staged_already_named(kind, case)
-        && super::native_store::journal_generation_current(root, kind, case)
+        && bind::note_verified_current(root, kind, case)
     {
         return true;
     }

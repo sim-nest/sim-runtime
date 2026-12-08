@@ -354,6 +354,13 @@ fn a_matching_seal_does_not_open_over_a_plain_delivery() {
     assert_eq!(super::value(&ready, "effects"), "0");
     let repair = dir.join("repair-deliver-native");
     let retried = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(
+        super::value(&retried, "tag"),
+        "world/deliver-v1",
+        "{retried}"
+    );
+    assert_eq!(super::value(&retried, "noop"), "false", "{retried}");
+    assert_eq!(super::value(&retried, "reason"), "-", "{retried}");
     let body = fs::read(&repair).unwrap_or_default();
     assert!(
         !body.starts_with(b"open"),
@@ -439,6 +446,46 @@ fn a_backup_repair_publishes_the_missing_marker() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_failed_head_sync_does_not_seal_without_a_backup_ledger() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_failed_head_sync_does_not_seal_without_a_backup_ledger");
+    let dir = super::scratch("unsealed-backup");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "tag"), "world/deliver-v1", "{native}");
+    assert_eq!(super::value(&native, "noop"), "false", "{native}");
+    copy_backup(&dir);
+    fs::remove_file(dir.join("seal")).expect("seal");
+    fs::remove_file(dir.join("ledger.bak")).expect("ledger.bak");
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_HEAD_SYNC", "1")],
+    ));
+    assert_eq!(
+        super::value(&failed, "reason"),
+        "native-unretained",
+        "{failed}"
+    );
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::value(&again, "reason"),
+        "native-uncommitted",
+        "{again}"
+    );
+    assert_ne!(super::value(&again, "noop"), "true", "{again}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn child_handled() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {
@@ -478,6 +525,14 @@ fn child_handled() -> bool {
         }
         Some("supersede") => {
             overlap::run_supersede();
+            true
+        }
+        Some("switch-retry") => {
+            overlap::run_switch_retry();
+            true
+        }
+        Some("note-gap") => {
+            overlap::run_note_gap();
             true
         }
         Some(other) => panic!("unexpected child {other}"),

@@ -161,23 +161,38 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
     }
 }
 
-pub(crate) fn journal_generation_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
+/// The generation checked while the shared lock was held.
+///
+/// `Some(None)` is a plain head. `Some(Some(pair))` is that generation.
+/// The lock ends when this returns, so a later head read is a different
+/// generation. Callers record `pair` and do not read the head again.
+pub(crate) fn verified_generation(
+    root: &std::path::Path,
+    kind: &str,
+    case: &str,
+) -> Option<Option<(String, String)>> {
     match crate::converge::caller_journal::bound_in(root, kind, case) {
-        crate::converge::caller_journal::Bound::Plain => true,
-        crate::converge::caller_journal::Bound::Unreadable => false,
+        crate::converge::caller_journal::Bound::Plain => Some(None),
+        crate::converge::caller_journal::Bound::Unreadable => None,
         crate::converge::caller_journal::Bound::Generation(name, digest) => {
             let Some(dir) = super::super::open_state(root, false) else {
-                return false;
+                return None;
             };
             let Some(lock) = super::super::lock_file(&dir, false) else {
-                return false;
+                return None;
             };
-            if super::staged::staged_unreadable(&dir, &name) {
-                return false;
+            if super::staged::staged_unreadable(&dir, &name)
+                || !super::staged::staged_bound(&dir, &lock, kind, case, &name, &digest)
+            {
+                return None;
             }
-            super::staged::staged_bound(&dir, &lock, kind, case, &name, &digest)
+            Some(Some((name, digest)))
         }
     }
+}
+
+pub(crate) fn journal_generation_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    verified_generation(root, kind, case).is_some()
 }
 
 pub(crate) fn generation_unreadable(root: &std::path::Path, kind: &str, case: &str) -> bool {
