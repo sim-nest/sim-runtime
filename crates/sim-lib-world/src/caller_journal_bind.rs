@@ -275,7 +275,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             pause_absent();
             flock(&dir, FlockOperation::LockExclusive).ok()?;
             if open_repair().is_some()
-                || super::super::native_store::unlocked_blocks(&dir, kind, case)
+                || super::super::native_store::unlocked_blocks(&dir, kind, case, true)
             {
                 None
             } else {
@@ -285,7 +285,18 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             }
         }
         LockLookup::Present => {
-            super::super::native_store::lock_file(&dir, true).map(NativeHold::Lock)
+            let lock = super::super::native_store::lock_file(&dir, true)?;
+            // The absent path blocks every pending done. A present lock
+            // still publishes the same-inode done so a lost confirmation
+            // can rewrite that id to open. A foreign hold, an unowned
+            // open, or a non-canonical id stays out of the append.
+            if open_repair().is_none()
+                && super::super::native_store::unlocked_blocks(&dir, kind, case, false)
+            {
+                None
+            } else {
+                Some(NativeHold::Lock(lock))
+            }
         }
         LockLookup::Failed => None,
     }

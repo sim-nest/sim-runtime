@@ -344,10 +344,19 @@ pub(super) fn mark_order() {
     let _ = std::fs::write(std::path::Path::new(&root).join("order-waiting"), b"1\n");
 }
 
-pub(crate) fn unlocked_blocks(dir: &File, kind: &str, case: &str) -> bool {
+pub(crate) fn unlocked_blocks(dir: &File, kind: &str, case: &str, same_done: bool) -> bool {
     match super::read_record(dir, kind, case) {
         super::Record::Absent => false,
-        super::Record::Done(_) => super::hold::pending(dir, kind, case),
+        // `same_done` keeps a same-inode acknowledgement blocked. A named
+        // lock passes false so that done can still be published and a lost
+        // confirmation can rewrite its own id to open.
+        super::Record::Done(_) => {
+            if same_done {
+                super::hold::pending(dir, kind, case)
+            } else {
+                super::hold::foreign_hold(dir, kind, case)
+            }
+        }
         _ => true,
     }
 }

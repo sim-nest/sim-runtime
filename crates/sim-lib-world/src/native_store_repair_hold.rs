@@ -31,6 +31,13 @@ pub(super) fn pending(dir: &File, kind: &str, case: &str) -> bool {
     !matches!(relation(dir, &super::record_name(kind, case)), Hold::Absent)
 }
 
+pub(super) fn foreign_hold(dir: &File, kind: &str, case: &str) -> bool {
+    matches!(
+        relation(dir, &super::record_name(kind, case)),
+        Hold::Different | Hold::Unreadable
+    )
+}
+
 pub(super) fn hold_absent(dir: &File, kind: &str, case: &str) -> bool {
     let hold = hold_name(&super::record_name(kind, case));
     matches!(
@@ -54,7 +61,12 @@ pub(super) fn finish_done(dir: &File, kind: &str, case: &str) -> bool {
         Hold::Absent => true,
         Hold::Same => release(dir, &name),
         Hold::Different => {
-            let _ = restore(dir, &name);
+            // A hold for another id is not this attempt. Restoring it
+            // would leave that older done unheld, and a cold reader
+            // would treat the failed retry as zero work.
+            if same_attempt(dir, &name) {
+                let _ = restore(dir, &name);
+            }
             false
         }
         Hold::Unreadable => false,
@@ -69,7 +81,7 @@ pub(super) fn pin_before_done(dir: &File, name: &str) -> bool {
     match relation(dir, name) {
         Hold::Absent => link_hold(dir, name),
         Hold::Same => super::super::sync_directory(dir),
-        Hold::Different => true,
+        Hold::Different => same_attempt(dir, name),
         Hold::Unreadable => false,
     }
 }
@@ -262,4 +274,40 @@ fn relation(dir: &File, name: &str) -> Hold {
 
 fn hold_name(name: &str) -> String {
     format!("{name}.hold")
+}
+
+fn same_attempt(dir: &File, name: &str) -> bool {
+    matches!(
+        (record_id(dir, name), record_id(dir, &hold_name(name))),
+        (Some(current), Some(saved)) if current == saved
+    )
+}
+
+fn record_id(dir: &File, name: &str) -> Option<u64> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if stat.st_size <= 0 || stat.st_size > 32 {
+        return None;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    if file.read(&mut bytes).ok()? != bytes.len() {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let rest = text
+        .strip_prefix("done ")
+        .or_else(|| text.strip_prefix("open "))?;
+    let rest = rest.strip_suffix('\n')?;
+    let id = rest.parse::<u64>().ok()?;
+    if id < 1 || rest != id.to_string() {
+        return None;
+    }
+    Some(id)
 }

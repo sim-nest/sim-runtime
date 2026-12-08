@@ -45,6 +45,7 @@ fn a_fresh_reader_uses_the_synced_head() {
     seal_space_keeps_the_delivery(name);
     unreadable_seal_is_not_zero_work(name);
     leftover_hold_blocks_the_next_writer(name);
+    a_failed_hold_does_not_settle_an_older_done(name);
     cleanup_ledger_miss_keeps_the_readable_commit(name);
     missed_first_read_does_not_finish(name);
     unreadable_primary_keeps_open(name);
@@ -403,6 +404,54 @@ fn unreadable_seal_is_not_zero_work(name: &str) {
     assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
     assert_ne!(super::value(&fresh, "noop"), "true");
     let _ = fs::set_permissions(&seal, fs::Permissions::from_mode(0o600));
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn a_failed_hold_does_not_settle_an_older_done(name: &str) {
+    let dir = super::scratch("decision-older-done");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the failed release rewrote the record"
+    );
+    assert!(hold_exists(&dir), "the hold was not put back");
+    let _ = fs::remove_file(dir.join("deliver-native"));
+    let opened = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_OPEN", "1")],
+    ));
+    assert_ne!(
+        super::value(&opened, "noop"),
+        "true",
+        "the next attempt reported zero work: {opened}"
+    );
+    let during = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&during, "reason"), "native-uncommitted");
+    assert_ne!(super::value(&during, "noop"), "true", "{during}");
+    let retry = super::fact(&super::spawn(&dir, "native", name));
+    assert_ne!(
+        super::value(&retry, "noop"),
+        "true",
+        "the intact retry reported zero work: {retry}"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fresh, "reason"), "native-uncommitted");
+    assert_ne!(
+        super::value(&fresh, "noop"),
+        "true",
+        "an older done settled: {fresh} repair {:?}",
+        read_repair(&dir)
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

@@ -49,6 +49,45 @@ fn an_open_repair_cannot_land_inside_the_held_publish() {
 }
 
 #[test]
+fn a_locked_malformed_record_does_not_change_the_journal() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_locked_malformed_record_does_not_change_the_journal");
+    let dir = super::super::scratch("malformed-locked");
+    let before = super::journal_bytes(&dir);
+    let paired = super::super::spawn_env(
+        &dir,
+        "malformed-record",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_REPAIR_TEXT", "done 01\n"),
+            ("SIM_WORLD_NATIVE_KEEP_LOCK", "1"),
+        ],
+    );
+    let lines = super::native_lines(&paired);
+    assert_eq!(lines.len(), 1, "{paired}");
+    assert_eq!(
+        super::super::value(&lines[0], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(super::journal_bytes(&dir), before, "{paired}");
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native")).expect("repair"),
+        b"done 01\n"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_malformed_repair_record_does_not_unlock_the_append() {
     if super::child_handled() {
         return;
@@ -165,7 +204,9 @@ pub(super) fn run_malformed_record() {
     let text =
         std::env::var("SIM_WORLD_NATIVE_REPAIR_TEXT").unwrap_or_else(|_| "done x\n".to_owned());
     fs::write(dir.join("repair-deliver-native"), text.as_bytes()).expect("malformed");
-    fs::remove_file(dir.join(".lock")).expect("remove lock");
+    if std::env::var_os("SIM_WORLD_NATIVE_KEEP_LOCK").is_none() {
+        fs::remove_file(dir.join(".lock")).expect("remove lock");
+    }
     fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release");
     let record = writer.join().expect("writer join");
     super::super::print_record(&record);
