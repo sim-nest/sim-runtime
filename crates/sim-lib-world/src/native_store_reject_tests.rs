@@ -303,6 +303,125 @@ fn a_second_seal_sync_failure_keeps_done() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_minted_lock_names_the_new_generation() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_minted_lock_names_the_new_generation");
+    let dir = super::scratch("minted-name");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    let staged = staged_payloads(&dir);
+    assert_eq!(staged.len(), 1);
+    let lock = dir.join(".lock");
+    fs::write(&lock, b"damaged\n").expect("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+    let minted = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&minted, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&minted, "noop"), "false");
+    assert_ne!(staged_payloads(&dir), staged);
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_swapped_mint_does_not_publish() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_swapped_mint_does_not_publish");
+    let dir = super::scratch("swapped-mint");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let lock = dir.join(".lock");
+    fs::write(&lock, b"damaged\n").expect("lock");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).expect("mode");
+    let refused = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_SWAP_MINTED_ID", "1")],
+    ));
+    assert_eq!(super::value(&refused, "tag"), "world/deliver-gap-v1");
+    assert_eq!(super::value(&refused, "reason"), "native-unretained");
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_backup_retry_keeps_the_cold_reader() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_backup_retry_keeps_the_cold_reader");
+    let dir = super::scratch("backup-retry");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    for part in ["ledger", "head", "seal"] {
+        let backup = dir.join(format!("{part}.bak"));
+        fs::copy(dir.join(part), &backup).expect(part);
+        fs::set_permissions(&backup, fs::Permissions::from_mode(0o600)).expect("mode");
+    }
+    fs::remove_file(dir.join("seal")).expect("seal");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let head = fs::read(dir.join("head")).expect("head");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let saved = fs::read(dir.join("head.bak")).expect("head.bak");
+    assert!(!dir.join("repair-deliver-native").exists());
+    let retried = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_EXIT_BEFORE_OPEN", "1")],
+    ));
+    assert_eq!(super::value(&retried, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "retry opened a repair"
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert!(!dir.join("seal").exists(), "retry published a seal");
+    assert_eq!(fs::read(dir.join("head")).expect("head"), head);
+    assert_eq!(fs::read(dir.join("head.bak")).expect("head.bak"), saved);
+    let again = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::value(&again, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_later_snapshot_miss_is_not_zero_work() {
+    if child_handled() {
+        return;
+    }
+    let name = test_name("a_later_snapshot_miss_is_not_zero_work");
+    let dir = super::scratch("later-snapshot");
+    let preserved = super::fact(&super::spawn(&dir, "preserve", &name));
+    assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
+    let native = super::fact(&super::spawn(&dir, "native", &name));
+    assert_eq!(super::value(&native, "noop"), "false");
+    assert_eq!(staged_names(&dir).len(), 1);
+    rewrite_lock_generation(&dir);
+    retarget_primary(&dir);
+    let cold = super::fact(&super::spawn(&dir, "fixed", &name));
+    assert_ne!(super::value(&cold, "noop"), "true");
+    let missed = super::fact(&super::spawn_env(
+        &dir,
+        "fixed",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_LATER_SNAPSHOT", "1")],
+    ));
+    assert_ne!(super::value(&missed, "noop"), "true");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn child_handled() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {
@@ -383,6 +502,38 @@ fn staged_payloads(dir: &Path) -> Vec<(String, Vec<u8>)> {
             (name, bytes)
         })
         .collect()
+}
+
+fn retarget_primary(dir: &Path) {
+    let generation = fs::read_to_string(dir.join(".lock")).expect("lock");
+    let generation = generation.trim_end();
+    assert_eq!(generation.len(), 64);
+    let mut out = String::new();
+    for line in fs::read_to_string(dir.join("ledger"))
+        .expect("ledger")
+        .lines()
+    {
+        if let Some(rest) = line.strip_prefix("lock ") {
+            let mut parts = rest.split(' ');
+            let dev = parts.next().expect("dev");
+            let ino = parts.next().expect("ino");
+            assert!(parts.next().is_some());
+            assert!(parts.next().is_none());
+            out.push_str(&format!("lock {dev} {ino} {generation}\n"));
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    let ledger = dir.join("ledger");
+    fs::write(&ledger, &out).expect("ledger");
+    fs::set_permissions(&ledger, fs::Permissions::from_mode(0o600)).expect("mode");
+    let receipt = format!("sha256 {}\n", super::super::head::digest_of(out.as_bytes()));
+    for name in ["head", "seal"] {
+        let path = dir.join(name);
+        fs::write(&path, &receipt).expect(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("mode");
+    }
 }
 
 fn snapshot(dir: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {

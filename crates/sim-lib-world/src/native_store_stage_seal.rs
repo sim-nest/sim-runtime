@@ -14,25 +14,89 @@ use std::fs::File;
 
 use super::Seal;
 
-thread_local! {
-    static MINTED: RefCell<Option<String>> = const { RefCell::new(None) };
+struct Minted {
+    dev: u64,
+    ino: u64,
+    id: String,
 }
 
-pub(in super::super) fn note_minted(lock: &File) -> bool {
+thread_local! {
+    static MINTED: RefCell<Option<Minted>> = const { RefCell::new(None) };
+}
+
+pub(in super::super) fn note_minted(lock: &File, written: &str) -> bool {
+    #[cfg(test)]
+    swap_minted_id(lock);
+    let Ok(stat) = rustix::fs::fstat(lock) else {
+        return false;
+    };
     let super::super::head::GenerationRead::Ready(id) = super::super::head::read_generation(lock)
     else {
         return false;
     };
-    MINTED.with(|cell| *cell.borrow_mut() = Some(id));
+    if id != written {
+        return false;
+    }
+    MINTED.with(|cell| {
+        *cell.borrow_mut() = Some(Minted {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+            id,
+        });
+    });
     true
 }
 
 fn minted_here(lock: &File) -> bool {
+    let Ok(stat) = rustix::fs::fstat(lock) else {
+        return false;
+    };
     let super::super::head::GenerationRead::Ready(id) = super::super::head::read_generation(lock)
     else {
         return false;
     };
-    MINTED.with(|cell| cell.borrow().as_deref() == Some(id.as_str()))
+    MINTED.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|minted| {
+            minted.dev == stat.st_dev && minted.ino == stat.st_ino && minted.id == id
+        })
+    })
+}
+
+#[cfg(test)]
+fn swap_minted_id(lock: &File) {
+    if std::env::var_os("SIM_WORLD_NATIVE_SWAP_MINTED_ID").is_none() {
+        return;
+    }
+    let other = format!("{}\n", "c".repeat(64));
+    let Ok(mut file) = lock.try_clone() else {
+        return;
+    };
+    use std::io::{Seek, SeekFrom, Write};
+    let _ = file.seek(SeekFrom::Start(0)).is_ok()
+        && file.set_len(0).is_ok()
+        && file.write_all(other.as_bytes()).is_ok();
+}
+
+pub(in super::super) fn name_minted(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    bytes: &[u8],
+) -> super::super::commit::LinePublish {
+    if !minted_here(lock) {
+        return super::super::commit::LinePublish::Standing;
+    }
+    let Some(saved) = super::stage_beside(dir, bytes) else {
+        return super::super::commit::LinePublish::Failed;
+    };
+    crate::converge::caller_journal::remember(
+        kind,
+        case,
+        &saved,
+        &super::super::head::digest_of(bytes),
+    );
+    super::super::commit::LinePublish::Standing
 }
 
 pub(super) fn witnessed(dir: &File, lock: &File) -> Option<Vec<u8>> {

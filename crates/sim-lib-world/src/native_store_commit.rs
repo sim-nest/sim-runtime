@@ -415,7 +415,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
         return LinePublish::Failed;
     }
     match super::head::publish_head(dir, lock, &bytes, kind, case) {
-        super::head::HeadPut::Durable => LinePublish::Standing,
+        super::head::HeadPut::Durable => super::stage::name_minted(dir, lock, kind, case, &bytes),
         super::head::HeadPut::Absent => restore_prior(dir, lock, &prior.bytes),
         super::head::HeadPut::Rejected => LinePublish::Replaced,
         super::head::HeadPut::Unconfirmed

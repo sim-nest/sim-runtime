@@ -177,7 +177,7 @@ fn named(kind: &str, case: &str) -> bool {
 
 #[path = "caller_journal_bind.rs"]
 mod bind;
-pub(crate) use bind::{binding, clear_staged, remember};
+pub(crate) use bind::{Bound, binding, clear_staged, remember};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;

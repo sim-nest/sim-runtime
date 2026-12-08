@@ -396,6 +396,10 @@ fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> 
         Ready::Unreadable => return Begin::Refuse,
         Ready::Repair | Ready::Generation => {}
     }
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_OPEN").is_some() {
+        std::process::exit(91);
+    }
     open_record(dir, kind, case, previous)
 }
 

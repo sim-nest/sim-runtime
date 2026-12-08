@@ -5,13 +5,26 @@
 
 //! The staged generation a journal head names.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use sim_kernel::{Datum, Symbol};
 use sim_lib_journal::{HostDirJournalBackend, Journal, JournalEntry, JournalObject};
 
+pub(crate) enum Bound {
+    Plain,
+    Generation(String, String),
+    Unreadable,
+}
+
+struct Seen {
+    kind: String,
+    case: String,
+    bound: Bound,
+}
+
 thread_local! {
     static STAGED: Cell<Option<Staged>> = const { Cell::new(None) };
+    static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
 }
 
 struct Staged {
@@ -40,7 +53,10 @@ pub(super) fn staged_already_named(kind: &str, case: &str) -> bool {
     let Some((name, digest)) = peek(kind, case) else {
         return true;
     };
-    binding(kind, case) == Some((name, digest))
+    matches!(
+        binding(kind, case),
+        Bound::Generation(found, seen) if found == name && seen == digest
+    )
 }
 
 pub(super) fn commit_payload(
@@ -134,22 +150,76 @@ pub(super) fn names(
         return false;
     };
     let expected = super::identity(kind, case, change);
-    actual.as_slice() == expected.as_slice() || generation_suffix(&actual, &expected).is_some()
+    let generation = generation_suffix(&actual, &expected);
+    let matched = actual.as_slice() == expected.as_slice() || generation.is_some();
+    if matched && change.is_none() {
+        note_seen(kind, case, generation);
+    }
+    matched
 }
 
-pub(crate) fn binding(kind: &str, case: &str) -> Option<(String, String)> {
+pub(crate) fn binding(kind: &str, case: &str) -> Bound {
+    match read_bound(kind, case) {
+        Bound::Unreadable => remembered(kind, case),
+        other => other,
+    }
+}
+
+fn read_bound(kind: &str, case: &str) -> Bound {
     let super::Bind::Directory(root) = super::bind() else {
-        return None;
+        return Bound::Plain;
     };
-    crate::converge::native_store::open_state(&root, false)?;
+    if crate::converge::native_store::open_state(&root, false).is_none() {
+        return Bound::Unreadable;
+    }
     let dir = super::operation_dir(&root, kind, case, None);
     if !dir.is_dir() {
-        return None;
+        return Bound::Plain;
     }
-    let journal = super::open(&dir)?;
-    let actual = payload_bytes(&journal)?;
+    let Some(journal) = super::open(&dir) else {
+        return Bound::Unreadable;
+    };
+    let Some(actual) = payload_bytes(&journal) else {
+        return Bound::Unreadable;
+    };
     let expected = super::identity(kind, case, None);
-    generation_suffix(&actual, &expected)
+    let generation = generation_suffix(&actual, &expected);
+    if actual.as_slice() != expected.as_slice() && generation.is_none() {
+        return Bound::Unreadable;
+    }
+    note_seen(kind, case, generation.clone());
+    match generation {
+        Some((name, digest)) => Bound::Generation(name, digest),
+        None => Bound::Plain,
+    }
+}
+
+fn note_seen(kind: &str, case: &str, generation: Option<(String, String)>) {
+    let bound = match generation {
+        Some((name, digest)) => Bound::Generation(name, digest),
+        None => Bound::Plain,
+    };
+    SEEN.with(|cell| {
+        *cell.borrow_mut() = Some(Seen {
+            kind: kind.to_owned(),
+            case: case.to_owned(),
+            bound,
+        });
+    });
+}
+
+fn remembered(kind: &str, case: &str) -> Bound {
+    SEEN.with(|cell| {
+        let seen = cell.borrow();
+        match seen.as_ref() {
+            Some(seen) if seen.kind == kind && seen.case == case => match &seen.bound {
+                Bound::Plain => Bound::Plain,
+                Bound::Generation(name, digest) => Bound::Generation(name.clone(), digest.clone()),
+                Bound::Unreadable => Bound::Unreadable,
+            },
+            _ => Bound::Unreadable,
+        }
+    })
 }
 
 fn peek(kind: &str, case: &str) -> Option<(String, String)> {
@@ -180,6 +250,10 @@ fn take_match(kind: &str, case: &str) -> Option<Staged> {
 }
 
 fn payload_bytes(journal: &Journal<HostDirJournalBackend>) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if drop_later_snapshot() {
+        return None;
+    }
     let snapshot = journal.verified_snapshot().ok()?;
     let entries = snapshot.entries();
     let entry = entries.last()?;
@@ -222,6 +296,14 @@ fn generation_name(name: &str) -> bool {
 
 fn digit_part(part: Option<&str>) -> bool {
     part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+#[cfg(test)]
+fn drop_later_snapshot() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static SEEN: AtomicU8 = AtomicU8::new(0);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_LATER_SNAPSHOT").is_some()
+        && SEEN.fetch_add(1, Ordering::Relaxed) == 1
 }
 
 fn digest_hex(value: &str) -> bool {

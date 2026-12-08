@@ -72,7 +72,7 @@ pub(super) fn laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
 #[path = "native_store_stage_seal.rs"]
 mod seal;
 
-pub(super) use seal::{note_minted, seal_known};
+pub(super) use seal::{name_minted, note_minted, seal_known};
 
 pub(super) enum Observed {
     Sealed(Vec<String>, String),

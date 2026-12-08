@@ -18,17 +18,26 @@ pub(crate) fn store_matches(
     entries: &[String],
 ) -> bool {
     let name = format!("{kind}-{case}");
-    if crate::converge::caller_journal::binding(kind, case).is_some() {
-        return staged_law(dir, lock, kind, case);
+    match crate::converge::caller_journal::binding(kind, case) {
+        crate::converge::caller_journal::Bound::Generation(staged, digest) => {
+            staged_named(dir, lock, kind, case, &staged, &digest)
+        }
+        crate::converge::caller_journal::Bound::Plain => entries.iter().any(|entry| entry == &name),
+        crate::converge::caller_journal::Bound::Unreadable => false,
     }
-    entries.iter().any(|entry| entry == &name)
 }
 
 pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    let Some((name, digest)) = crate::converge::caller_journal::binding(kind, case) else {
+    let crate::converge::caller_journal::Bound::Generation(name, digest) =
+        crate::converge::caller_journal::binding(kind, case)
+    else {
         return false;
     };
-    let Some(bytes) = read_staged(dir, &name) else {
+    staged_named(dir, lock, kind, case, &name, &digest)
+}
+
+fn staged_named(dir: &File, lock: &File, kind: &str, case: &str, name: &str, digest: &str) -> bool {
+    let Some(bytes) = read_staged(dir, name) else {
         return false;
     };
     if super::super::head::digest_of(&bytes) != digest {

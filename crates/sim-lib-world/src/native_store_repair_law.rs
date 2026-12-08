@@ -63,6 +63,25 @@ fn witness_absent(dir: &File, name: &str) -> bool {
     )
 }
 
+fn backup_keeps(dir: &File, lock: &File, name: &str) -> bool {
+    let (Ok(primary), Ok(backup)) = (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+    ) else {
+        return false;
+    };
+    if primary != backup {
+        return false;
+    }
+    let super::super::stage::Seal::Match(bytes) =
+        super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
+    else {
+        return false;
+    };
+    super::super::head::parse(&bytes)
+        .is_some_and(|parsed| parsed.laws.iter().any(|law| law == name))
+}
+
 fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
     let head = match named(dir, "head") {
         Named::Bytes(bytes) => bytes,
@@ -71,6 +90,7 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
     };
     let seal = match named(dir, "seal") {
         Named::Bytes(bytes) => bytes,
+        Named::Absent if backup_keeps(dir, lock, name) => return super::Ready::Intact,
         Named::Absent | Named::Foreign => return super::Ready::Repair,
         Named::Unreadable => return super::Ready::Unreadable,
     };
