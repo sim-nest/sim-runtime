@@ -531,6 +531,10 @@ fn child_handled() -> bool {
             overlap::run_note_gap();
             true
         }
+        Some("absent-lock") => {
+            overlap::run_absent_lock();
+            true
+        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }

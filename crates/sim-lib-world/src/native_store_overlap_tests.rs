@@ -452,6 +452,44 @@ fn a_switch_during_the_note_keeps_the_verified_generation() {
 }
 
 #[test]
+fn an_absent_lock_does_not_append_over_an_open_repair() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("an_absent_lock_does_not_append_over_an_open_repair");
+    let dir = super::super::scratch("absent-lock");
+    let before = super::journal_bytes(&dir);
+    let paired = super::super::spawn_env(
+        &dir,
+        "absent-lock",
+        &name,
+        &[("SIM_WORLD_NATIVE_COOPERATE", "1")],
+    );
+    let lines = super::native_lines(&paired);
+    assert_eq!(lines.len(), 2, "{paired}");
+    assert_eq!(
+        super::super::value(&lines[0], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(super::journal_bytes(&dir), before, "{paired}");
+    let repair = fs::read(dir.join("repair-deliver-native")).expect("repair");
+    assert!(repair.starts_with(b"open "), "{repair:?}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_lock_lookup_error_does_not_append() {
     if super::child_handled() {
         return;
@@ -480,6 +518,29 @@ fn a_lock_lookup_error_does_not_append() {
         "{cold}"
     );
     let _ = fs::remove_dir_all(dir);
+}
+
+pub(super) fn run_absent_lock() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let first = thread::spawn(|| crate::deliver::catalog("native").expect("first"));
+    super::wait_file(&dir.join("cooperate-arrived-0"));
+    let repair = dir.join("repair-deliver-native");
+    let early = fs::read(&repair).unwrap_or_default();
+    assert!(!early.starts_with(b"open "), "first repair {early:?}");
+    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
+    super::wait_file(&dir.join("cooperate-arrived-1"));
+    let open = fs::read(&repair).expect("open repair");
+    assert!(open.starts_with(b"open "), "second repair {open:?}");
+    assert!(dir.join(".lock").is_file(), "lock");
+    fs::remove_file(dir.join(".lock")).expect("remove lock");
+    fs::write(dir.join("cooperate-release-0"), b"1\n").expect("first release");
+    let first_record = first.join().expect("first join");
+    let still = fs::read(&repair).expect("repair remains");
+    assert!(still.starts_with(b"open "), "repair after first {still:?}");
+    fs::write(dir.join("cooperate-release-1"), b"1\n").expect("second release");
+    let second_record = second.join().expect("second join");
+    super::super::print_record(&first_record);
+    super::super::print_record(&second_record);
 }
 
 pub(super) fn run_note_gap() {

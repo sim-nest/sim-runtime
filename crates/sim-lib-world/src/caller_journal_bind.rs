@@ -186,7 +186,7 @@ pub(super) fn commit_payload(
     }
     #[cfg(test)]
     mark_publish_reached();
-    let Some(_stored) = hold_native(root) else {
+    let Some(_stored) = hold_native(root, kind, case) else {
         return false;
     };
     if let Some(id) = open_repair()
@@ -251,12 +251,29 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
     bytes.extend(digest.as_bytes());
 }
 
-fn hold_native(root: &std::path::Path) -> Option<Option<std::fs::File>> {
+fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Option<std::fs::File>> {
     let dir = super::super::native_store::open_state(root, false)?;
     match lock_lookup(&dir) {
-        LockLookup::Absent => open_repair().is_none().then_some(None),
+        LockLookup::Absent => {
+            if open_repair().is_some() || repair_blocks_unlocked(root, kind, case) {
+                None
+            } else {
+                Some(None)
+            }
+        }
         LockLookup::Present => super::super::native_store::lock_file(&dir, true).map(Some),
         LockLookup::Failed => None,
+    }
+}
+
+fn repair_blocks_unlocked(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let path = root.join(format!("repair-{kind}-{case}"));
+    match std::fs::read(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(bytes) => std::str::from_utf8(&bytes)
+            .map(|text| text.starts_with("open "))
+            .unwrap_or(true),
     }
 }
 
