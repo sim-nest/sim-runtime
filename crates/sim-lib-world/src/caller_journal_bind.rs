@@ -9,7 +9,9 @@ use std::cell::{Cell, RefCell};
 
 use rustix::fs::{FlockOperation, flock};
 use sim_kernel::{Datum, Symbol};
-use sim_lib_journal::{HostDirJournalBackend, Journal, JournalEntry, JournalObject};
+use sim_lib_journal::{HostDirJournalBackend, Journal, JournalEntry, JournalHead, JournalObject};
+
+use super::super::native_store::{self, GenerationCheck};
 
 pub(crate) enum Bound {
     Plain,
@@ -25,15 +27,11 @@ struct Seen {
 
 thread_local! {
     static STAGED: Cell<Option<Staged>> = const { Cell::new(None) };
-    static PUBLISHED: RefCell<Option<Staged>> = const { RefCell::new(None) };
+    static PUBLISHED: RefCell<Option<JournalHead>> = const { RefCell::new(None) };
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
     static OPEN_REPAIR: Cell<Option<u64>> = const { Cell::new(None) };
-    static REQUIRE_EMPTY: Cell<bool> = const { Cell::new(false) };
-    static SEAL_MISMATCH: Cell<bool> = const { Cell::new(false) };
-    static SAW_MISMATCH: Cell<bool> = const { Cell::new(false) };
 }
 
-#[derive(Clone)]
 struct Staged {
     kind: String,
     case: String,
@@ -50,38 +48,34 @@ pub(crate) fn clear_published() {
 }
 
 pub(crate) fn published_is_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    let noted = PUBLISHED.with(|cell| cell.borrow().clone());
-    match noted {
-        Some(staged) if staged.kind != kind || staged.case != case => true,
-        Some(staged) => matches!(
-            bound_in(root, kind, case),
-            Bound::Generation(name, digest) if name == staged.name && digest == staged.digest
-        ),
-        None => plain_head_names(root, kind, case),
-    }
+    let seen = checked_head(root, kind, case, None);
+    PUBLISHED.with(|published| {
+        matches!((published.borrow().as_ref(), seen), (Some(expected), Observation::Owned(head, _)) if head == *expected)
+    })
 }
 
-fn plain_head_names(root: &std::path::Path, kind: &str, case: &str) -> bool {
+fn checked_head(
+    root: &std::path::Path,
+    kind: &str,
+    case: &str,
+    change: Option<&str>,
+) -> Observation {
     #[cfg(test)]
     drop_plain_journal(root, kind, case);
     #[cfg(test)]
     if super::journal_claim::skip_plain_lookup() {
-        return false;
+        super::journal_claim::arm_lost_head();
+        super::journal_claim::drop_named_journal(kind, case);
     }
     if crate::converge::native_store::open_state(root, false).is_none() {
-        return false;
+        return Observation::Unreadable;
     }
-    let dir = super::operation_dir(root, kind, case, None);
-    if !matches!(journal_directory(&dir), JournalDir::Ready) {
-        return false;
-    }
-    let Some(journal) = super::open(&dir) else {
-        return false;
-    };
-    let Some(actual) = payload_bytes(&journal) else {
-        return false;
-    };
-    actual.as_slice() == super::identity(kind, case, None).as_slice()
+    observe_directory(
+        &super::operation_dir(root, kind, case, change),
+        kind,
+        case,
+        change,
+    )
 }
 
 #[cfg(test)]
@@ -93,43 +87,8 @@ fn drop_plain_journal(root: &std::path::Path, kind: &str, case: &str) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-pub(super) fn note_verified_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    #[cfg(test)]
-    super::journal_claim::drop_verified_journal(root, kind, case);
-    let Some(verified) = crate::converge::native_store::verified_generation(root, kind, case)
-    else {
-        return false;
-    };
-    let Some((name, digest)) = verified else {
-        #[cfg(test)]
-        pause_before_record();
-        return plain_head_names(root, kind, case);
-    };
-    pause_before_record();
-    record_generation(kind, case, &name, &digest);
-    true
-}
-
-pub(super) fn note_verified_generation(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    let Some(Some((name, digest))) =
-        crate::converge::native_store::verified_generation(root, kind, case)
-    else {
-        return false;
-    };
-    pause_before_record();
-    record_generation(kind, case, &name, &digest);
-    true
-}
-
-fn record_generation(kind: &str, case: &str, name: &str, digest: &str) {
-    PUBLISHED.with(|cell| {
-        *cell.borrow_mut() = Some(Staged {
-            kind: kind.to_owned(),
-            case: case.to_owned(),
-            name: name.to_owned(),
-            digest: digest.to_owned(),
-        });
-    });
+fn record_publication(head: JournalHead) {
+    PUBLISHED.with(|cell| *cell.borrow_mut() = Some(head));
 }
 
 fn pause_before_record() {
@@ -157,25 +116,47 @@ pub(crate) fn remember(kind: &str, case: &str, name: &str, digest: &str) {
     });
 }
 
-pub(super) fn staged_already_named(kind: &str, case: &str) -> bool {
-    let Some((name, digest)) = peek(kind, case) else {
-        return true;
-    };
-    matches!(
-        binding(kind, case),
-        Bound::Generation(found, seen) if found == name && seen == digest
-    )
-}
-
 pub(super) enum Attempt {
     Published,
-    LostAcknowledgement,
+    LostAcknowledgement(JournalHead),
     MissingHead,
     Refused,
 }
 
-pub(super) fn clear_observed_mismatch() {
-    SAW_MISMATCH.with(|cell| cell.set(false));
+enum Verification {
+    Current,
+    Stale,
+    Missing,
+    Changed,
+}
+
+fn verify_current(
+    root: &std::path::Path,
+    kind: &str,
+    case: &str,
+    change: Option<&str>,
+    expected: &JournalHead,
+    generation: Option<(String, String)>,
+) -> Verification {
+    #[cfg(test)]
+    super::journal_claim::drop_verified_journal(root, kind, case);
+    if let Some((name, digest)) = generation {
+        match native_store::verify_bound_generation(root, kind, case, &name, &digest) {
+            GenerationCheck::Current => {
+                pause_before_record();
+                return Verification::Current;
+            }
+            GenerationCheck::Stale => return Verification::Stale,
+            GenerationCheck::Unverified => return Verification::Changed,
+        }
+    }
+
+    pause_before_record();
+    match checked_head(root, kind, case, change) {
+        Observation::Owned(head, None) if head == *expected => Verification::Current,
+        Observation::Empty => Verification::Missing,
+        _ => Verification::Changed,
+    }
 }
 
 pub(super) fn commit_payload(
@@ -183,56 +164,34 @@ pub(super) fn commit_payload(
     root: &std::path::Path,
     kind: &str,
     case: &str,
-    change: Option<&str>,
     intended: &[u8],
+    first: Observation,
+    change: Option<&str>,
 ) -> Attempt {
-    let mut require_empty = REQUIRE_EMPTY.with(|cell| cell.replace(false));
-    #[cfg(test)]
-    if require_empty {
-        super::journal_claim::pause_empty();
-    }
-    let Ok(head) = journal.head() else {
-        return Attempt::Refused;
-    };
-    // A mismatch read before this call is final once the head is gone.
-    if SAW_MISMATCH.with(|cell| cell.get()) && head.is_none() {
-        return Attempt::Refused;
-    }
-    // The unlocked empty read is the parent. A head that appears later is not.
-    require_empty |= head.is_none();
-    if require_empty && head.is_some() {
-        return Attempt::Refused;
-    }
-    #[cfg(test)]
-    if head.is_some() {
-        super::journal_claim::arm_lost_head();
-    }
-    // One read decides. Bytes that do not match are final. Only a payload
-    // this read could not see is the recoverable missing head.
-    if head.is_some() {
-        SEAL_MISMATCH.with(|cell| cell.set(true));
-        let matched = names(journal, kind, case, change);
-        SEAL_MISMATCH.with(|cell| cell.set(false));
-        if !matched {
-            return if SAW_MISMATCH.with(|cell| cell.get()) {
-                Attempt::Refused
-            } else {
-                Attempt::MissingHead
-            };
+    let expected = match first {
+        Observation::Empty => None,
+        Observation::Mismatch | Observation::Unreadable => return Attempt::Refused,
+        Observation::Owned(head, generation) => {
+            let staged = peek(kind, case);
+            if staged.is_none() || staged == generation {
+                match verify_current(root, kind, case, change, &head, generation) {
+                    Verification::Current => {
+                        take_match(kind, case);
+                        record_publication(head);
+                        return Attempt::Published;
+                    }
+                    Verification::Missing => return Attempt::MissingHead,
+                    Verification::Changed => return Attempt::Refused,
+                    Verification::Stale if staged.is_none() => {}
+                    Verification::Stale => return Attempt::Refused,
+                }
+            }
+            Some(head)
         }
-    }
-    if head.is_some() && staged_already_named(kind, case) && note_verified_current(root, kind, case)
-    {
-        return Attempt::Published;
-    }
-    if head.is_some()
-        && peek(kind, case).is_none()
-        && crate::converge::native_store::generation_unreadable(root, kind, case)
-    {
-        return Attempt::Refused;
-    }
-    if head.is_some() && peek(kind, case).is_none() && note_verified_generation(root, kind, case) {
-        return Attempt::Published;
+    };
+    #[cfg(test)]
+    if expected.is_none() {
+        super::journal_claim::pause_empty();
     }
     if fail_journal_append() {
         return Attempt::Refused;
@@ -240,7 +199,7 @@ pub(super) fn commit_payload(
     #[cfg(test)]
     mark_publish_reached();
     #[cfg(test)]
-    if require_empty {
+    if expected.is_none() {
         super::journal_claim::pause_absent();
     }
     let Some(stored) = hold_native(root, kind, case) else {
@@ -252,20 +211,24 @@ pub(super) fn commit_payload(
     let Ok(head) = journal.head() else {
         return Attempt::Refused;
     };
-    // The empty observation is the expected parent. A rival head is not.
-    if require_empty && head.is_some() {
+    if head != expected {
+        return Attempt::Refused;
+    }
+    if let Some((name, digest)) = peek(kind, case)
+        && !stored.lock.as_ref().is_some_and(|lock| {
+            matches!(
+                native_store::staged_bound(&stored.dir, lock, kind, case, &name, &digest),
+                GenerationCheck::Current
+            )
+        })
+    {
         return Attempt::Refused;
     }
     // Pin refusal is precommit. The caller must not append again.
-    if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case, false) {
-        return Attempt::Refused;
-    }
     if change.is_none()
         && head.is_none()
-        && !stored.done
-        && super::journal_claim::owned_ready()
-        && open_repair().is_none()
-        && !pin_done(root, kind, case, true)
+        && (stored.done || open_repair().is_none())
+        && !native_store::pin_done(&stored.dir, kind, case, !stored.done)
     {
         return Attempt::Refused;
     }
@@ -273,7 +236,7 @@ pub(super) fn commit_payload(
         return Attempt::Refused;
     };
     let object = JournalObject::from_bytes(intended.to_vec());
-    let expected = if require_empty { None } else { head.as_ref() };
+    let expected = expected.as_ref();
     let (sequence, previous) = match expected {
         None => (0, None),
         Some(current) => {
@@ -289,32 +252,21 @@ pub(super) fn commit_payload(
         Symbol::qualified("world", "caller"),
         vec![object.id.clone()],
     );
-    let committed = journal
-        .publish(&lease, expected, vec![object], vec![entry])
-        .is_ok();
+    let committed = journal.publish(&lease, expected, vec![object], vec![entry]);
     #[cfg(test)]
-    if matches!(stored.hold, NativeHold::State(_)) {
+    if stored.lock.is_none() {
         super::journal_claim::pause_state();
     }
-    // The held file keeps the publication flock until this drop.
-    // Reading it is what stops the lock fd from looking unused.
-    match &stored.hold {
-        NativeHold::Lock(lock, dir) => {
-            let _ = (lock, dir);
-        }
-        NativeHold::State(file) => {
-            let _ = file;
-        }
-    }
     drop(stored);
-    if !committed {
+    let Ok(committed) = committed else {
         return Attempt::Refused;
-    }
+    };
     // The installed head owns the staged generation. A lost
     // acknowledgement still names that same publication.
-    note_staged(kind, case);
+    take_match(kind, case);
+    record_publication(committed.clone());
     if lost_acknowledgement() {
-        Attempt::LostAcknowledgement
+        Attempt::LostAcknowledgement(committed)
     } else {
         Attempt::Published
     }
@@ -328,15 +280,9 @@ pub(super) fn intended_payload(kind: &str, case: &str, change: Option<&str>) -> 
     bytes
 }
 
-pub(super) fn head_matches(journal: &Journal<HostDirJournalBackend>, expected: &[u8]) -> bool {
-    payload_bytes(journal).is_some_and(|actual| actual.as_slice() == expected)
-}
-
-fn note_staged(kind: &str, case: &str) {
-    let Some(staged) = take_match(kind, case) else {
-        return;
-    };
-    PUBLISHED.with(|cell| *cell.borrow_mut() = Some(staged));
+pub(super) fn head_matches(dir: &std::path::Path, expected: &JournalHead) -> bool {
+    super::open(dir)
+        .is_some_and(|journal| matches!(journal.head(), Ok(Some(head)) if head == *expected))
 }
 
 /// Appends the original payload once when the head is missing.
@@ -357,12 +303,17 @@ pub(super) fn append_missing(
     if !matches!(journal.head(), Ok(None)) {
         return false;
     }
-    REQUIRE_EMPTY.with(|cell| cell.set(true));
-    match commit_payload(&journal, root, kind, case, change, intended) {
+    match commit_payload(
+        &journal,
+        root,
+        kind,
+        case,
+        intended,
+        Observation::Empty,
+        change,
+    ) {
         Attempt::Published => true,
-        Attempt::LostAcknowledgement => {
-            super::open(dir).is_some_and(|seen| head_matches(&seen, intended))
-        }
+        Attempt::LostAcknowledgement(head) => head_matches(dir, &head),
         Attempt::MissingHead | Attempt::Refused => false,
     }
 }
@@ -374,13 +325,9 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
     bytes.extend(digest.as_bytes());
 }
 
-enum NativeHold {
-    Lock(std::fs::File, std::fs::File),
-    State(std::fs::File),
-}
-
 struct Stored {
-    hold: NativeHold,
+    dir: std::fs::File,
+    lock: Option<std::fs::File>,
     done: bool,
     open: Option<u64>,
 }
@@ -402,7 +349,8 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
                 #[cfg(test)]
                 super::journal_claim::pause_state();
                 Some(Stored {
-                    hold: NativeHold::State(dir),
+                    dir,
+                    lock: None,
                     done,
                     open,
                 })
@@ -422,7 +370,8 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
                 None
             } else {
                 Some(Stored {
-                    hold: NativeHold::Lock(lock, dir),
+                    dir,
+                    lock: Some(lock),
                     done,
                     open,
                 })
@@ -459,13 +408,6 @@ fn mark_publish_reached() {
         return;
     };
     let _ = std::fs::write(std::path::Path::new(&root).join("publish-entered"), b"1\n");
-}
-
-fn pin_done(root: &std::path::Path, kind: &str, case: &str, absent: bool) -> bool {
-    let Some(dir) = super::super::native_store::open_state(root, false) else {
-        return false;
-    };
-    super::super::native_store::pin_done(&dir, kind, case, absent)
 }
 
 #[cfg(test)]
@@ -507,36 +449,60 @@ fn lost_acknowledgement() -> bool {
     }
 }
 
-pub(super) fn names(
+pub(super) enum Observation {
+    Empty,
+    Owned(JournalHead, Option<(String, String)>),
+    Mismatch,
+    Unreadable,
+}
+
+pub(super) fn observe_directory(
+    dir: &std::path::Path,
+    kind: &str,
+    case: &str,
+    change: Option<&str>,
+) -> Observation {
+    match journal_directory(dir) {
+        JournalDir::Missing => Observation::Empty,
+        JournalDir::Unreadable => Observation::Unreadable,
+        JournalDir::Ready => super::open(dir).map_or(Observation::Unreadable, |journal| {
+            observe(&journal, kind, case, change)
+        }),
+    }
+}
+
+pub(super) fn observe(
     journal: &Journal<HostDirJournalBackend>,
     kind: &str,
     case: &str,
     change: Option<&str>,
-) -> bool {
+) -> Observation {
     #[cfg(test)]
-    if change.is_none() {
-        super::journal_claim::drop_named_journal(kind, case);
+    if drop_later_snapshot() {
+        return Observation::Unreadable;
     }
-    let Some(actual) = payload_bytes(journal) else {
-        return false;
+    let Ok(snapshot) = journal.verified_snapshot() else {
+        return Observation::Unreadable;
+    };
+    let Some(head) = snapshot.head() else {
+        return Observation::Empty;
+    };
+    let Some(actual) = payload(&snapshot) else {
+        return Observation::Mismatch;
     };
     let expected = super::identity(kind, case, change);
-    let generation = super::journal_claim::generation_suffix(&actual, &expected);
-    let matched = actual.as_slice() == expected.as_slice() || generation.is_some();
-    if matched && change.is_none() {
-        note_seen(kind, case, generation);
-    }
-    if !matched {
-        SAW_MISMATCH.with(|cell| cell.set(true));
-        if SEAL_MISMATCH.with(|cell| cell.get()) {
+    let generation = super::journal_claim::generation_suffix(actual, &expected);
+    if actual != expected && generation.is_none() {
+        #[cfg(test)]
+        if change.is_none() {
             super::journal_claim::drop_observed_mismatch(kind, case);
         }
-        #[cfg(test)]
-        if !SEAL_MISMATCH.with(|cell| cell.get()) {
-            super::journal_claim::drop_owned_mismatch(kind, case);
-        }
+        return Observation::Mismatch;
     }
-    matched
+    if change.is_none() {
+        note_seen(kind, case, generation.clone());
+    }
+    Observation::Owned(head.clone(), generation)
 }
 
 pub(crate) fn binding(kind: &str, case: &str) -> Bound {
@@ -669,13 +635,17 @@ fn payload_bytes(journal: &Journal<HostDirJournalBackend>) -> Option<Vec<u8>> {
         return None;
     }
     let snapshot = journal.verified_snapshot().ok()?;
+    payload(&snapshot).map(<[u8]>::to_vec)
+}
+
+fn payload(snapshot: &sim_lib_journal::VerifiedSnapshot) -> Option<&[u8]> {
     let entries = snapshot.entries();
     let entry = entries.last()?;
     if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
         return None;
     }
     let datum = snapshot.datum(&entry.payloads[0])?;
-    exact_bytes(datum).map(<[u8]>::to_vec)
+    exact_bytes(datum)
 }
 
 fn exact_bytes(datum: &Datum) -> Option<&[u8]> {

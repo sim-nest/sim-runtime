@@ -20,7 +20,10 @@ pub(crate) fn store_matches(
     let name = format!("{kind}-{case}");
     match crate::converge::caller_journal::binding(kind, case) {
         crate::converge::caller_journal::Bound::Generation(staged, digest) => {
-            staged_named(dir, lock, kind, case, &staged, &digest)
+            matches!(
+                staged_bound(dir, lock, kind, case, &staged, &digest),
+                GenerationCheck::Current
+            )
         }
         crate::converge::caller_journal::Bound::Plain => entries.iter().any(|entry| entry == &name),
         crate::converge::caller_journal::Bound::Unreadable => false,
@@ -33,7 +36,10 @@ pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> boo
     else {
         return false;
     };
-    staged_named(dir, lock, kind, case, &name, &digest)
+    matches!(
+        staged_bound(dir, lock, kind, case, &name, &digest),
+        GenerationCheck::Current
+    )
 }
 
 pub(crate) fn staged_unreadable(dir: &File, name: &str) -> bool {
@@ -72,6 +78,12 @@ pub(crate) fn staged_unreadable(dir: &File, name: &str) -> bool {
     file.read_exact(&mut bytes).is_err()
 }
 
+pub(crate) enum GenerationCheck {
+    Current,
+    Stale,
+    Unverified,
+}
+
 pub(crate) fn staged_bound(
     dir: &File,
     lock: &File,
@@ -79,28 +91,29 @@ pub(crate) fn staged_bound(
     case: &str,
     name: &str,
     digest: &str,
-) -> bool {
-    staged_named(dir, lock, kind, case, name, digest)
-}
-
-fn staged_named(dir: &File, lock: &File, kind: &str, case: &str, name: &str, digest: &str) -> bool {
+) -> GenerationCheck {
     let Some(bytes) = read_staged(dir, name) else {
-        return false;
+        return GenerationCheck::Unverified;
     };
     if super::super::head::digest_of(&bytes) != digest {
-        return false;
+        return GenerationCheck::Unverified;
     }
     let Some(parsed) = super::super::head::parse(&bytes) else {
-        return false;
+        return GenerationCheck::Unverified;
     };
-    parsed
+    if !parsed
         .laws
         .iter()
         .any(|entry| entry == &format!("{kind}-{case}"))
-        && matches!(
-            super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation),
-            super::super::head::LockMatch::Yes
-        )
+    {
+        return GenerationCheck::Unverified;
+    }
+    use super::super::head::LockMatch;
+    match super::super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
+        LockMatch::Yes => GenerationCheck::Current,
+        LockMatch::No | LockMatch::Different => GenerationCheck::Stale,
+        LockMatch::Unreadable => GenerationCheck::Unverified,
+    }
 }
 
 fn read_staged(dir: &File, name: &str) -> Option<Vec<u8>> {

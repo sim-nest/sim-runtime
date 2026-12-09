@@ -159,18 +159,17 @@ pub(super) fn run_held_order() {
     super::wait_file(&dir.join("order-waiting"));
     let gap = super::journal_bytes(&dir);
     assert_eq!(gap, before, "journal changed before the publish");
-    assert!(
-        !repair_body(&dir).starts_with(b"open "),
-        "open landed in the held interval"
-    );
+    assert!(repair_body(&dir).is_empty(), "a guard landed before append");
     assert!(repair_writer.try_wait().expect("repair poll").is_none());
     fs::write(dir.join("held-release-0"), b"1\n").expect("release publish");
     super::wait_file(&dir.join("held-arrived-1"));
     let after = super::journal_bytes(&dir);
     assert_ne!(after, before, "journal publication did not win");
+    let first_guard = b"open 1\n";
+    assert_eq!(repair_body(&dir), first_guard, "the first writer's guard");
     assert!(
-        !repair_body(&dir).starts_with(b"open "),
-        "open landed before the flock dropped"
+        !dir.join("order-observed").exists(),
+        "rival read through the flock"
     );
     assert!(repair_writer.try_wait().expect("repair poll").is_none());
     println!();
@@ -185,9 +184,14 @@ pub(super) fn run_held_order() {
         String::from_utf8_lossy(&finished.stdout),
         String::from_utf8_lossy(&finished.stderr)
     );
-    assert!(
-        repair_body(&dir).starts_with(b"open "),
-        "repair writer did not open after the journal won"
+    assert_eq!(
+        fs::read(dir.join("order-observed")).expect("rival first read"),
+        first_guard
+    );
+    assert_eq!(
+        repair_body(&dir),
+        first_guard,
+        "rival must leave the guard unsettled"
     );
     let record = writer.join().expect("writer join");
     super::super::print_record(&record);
@@ -452,14 +456,19 @@ pub(super) fn run_failed_finish() {
             ("SIM_WORLD_NATIVE_COOPERATE", "1"),
             ("SIM_WORLD_NATIVE_PAUSE_ABSENT", "1"),
             ("SIM_WORLD_NATIVE_PAUSE_HELD", "1"),
-            ("SIM_WORLD_NATIVE_FAIL_BOUND_STAT", "1"),
         ],
     );
     wait_marker(&dir, &mut appender, "cooperate-arrived-0", "append");
     let aside = dir.join(".lock-aside");
     fs::rename(dir.join(".lock"), &aside).expect("hide lock");
+    let journal = dir.join("caller/deliver/native");
+    let journal_aside = dir.join("journal-aside");
+    fs::rename(&journal, &journal_aside).expect("hide journal from appender");
+    fs::create_dir(&journal).expect("empty journal");
     fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release prepare");
     wait_marker(&dir, &mut appender, "absent-arrived", "append");
+    fs::remove_dir_all(&journal).expect("withdraw empty journal");
+    fs::rename(&journal_aside, &journal).expect("restore finisher journal");
     fs::rename(&aside, dir.join(".lock")).expect("restore lock");
     fs::write(dir.join("cooperate-finish-release-0"), b"1\n").expect("release finish prepare");
     wait_marker(&dir, &mut finisher, "done-visible", "finish");
@@ -537,30 +546,7 @@ fn native_child(dir: &std::path::Path, env: &[(&str, &str)]) -> NativeOutput {
 }
 
 fn spawn_native(dir: &std::path::Path, env: &[(&str, &str)]) -> std::process::Child {
-    let role = if env
-        .iter()
-        .any(|(key, _)| *key == "SIM_WORLD_NATIVE_COOPERATE_FINISH")
-    {
-        "finish"
-    } else {
-        "append"
-    };
-    let mut command = Command::new(std::env::current_exe().expect("test executable"));
-    command
-        .args(["--exact", &exact_test(), "--nocapture", "--test-threads=1"])
-        .env("SIM_WORLD_NATIVE_CHILD", "native")
-        .env("SIM_WORLD_NATIVE_DIR", dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(
-            fs::File::create(dir.join(format!("{role}-out"))).expect("out"),
-        ))
-        .stderr(Stdio::from(
-            fs::File::create(dir.join(format!("{role}-err"))).expect("err"),
-        ));
-    for (key, value) in env {
-        command.env(key, value);
-    }
-    command.spawn().expect(role)
+    spawn_named(dir, &exact_test(), env)
 }
 
 fn wait_marker(dir: &std::path::Path, child: &mut std::process::Child, name: &str, role: &str) {

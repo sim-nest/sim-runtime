@@ -166,6 +166,7 @@ fn sealed_name(dir: &File, lock: &File, name: &str) -> super::Ready {
 /// `Some(None)` is a plain head. `Some(Some(pair))` is that generation.
 /// The lock ends when this returns, so a later head read is a different
 /// generation. Callers record `pair` and do not read the head again.
+#[cfg(test)]
 pub(crate) fn verified_generation(
     root: &std::path::Path,
     kind: &str,
@@ -174,20 +175,31 @@ pub(crate) fn verified_generation(
     match crate::converge::caller_journal::bound_in(root, kind, case) {
         crate::converge::caller_journal::Bound::Plain => Some(None),
         crate::converge::caller_journal::Bound::Unreadable => None,
-        crate::converge::caller_journal::Bound::Generation(name, digest) => {
-            let dir = super::super::open_state(root, false)?;
-            let lock = super::super::lock_file(&dir, false)?;
-            if super::staged::staged_unreadable(&dir, &name)
-                || !super::staged::staged_bound(&dir, &lock, kind, case, &name, &digest)
-            {
-                return None;
-            }
-            Some(Some((name, digest)))
-        }
+        crate::converge::caller_journal::Bound::Generation(name, digest) => matches!(
+            verify_bound_generation(root, kind, case, &name, &digest),
+            super::GenerationCheck::Current
+        )
+        .then_some(Some((name, digest))),
     }
 }
 
-pub(crate) fn generation_unreadable(root: &std::path::Path, kind: &str, case: &str) -> bool {
+pub(crate) fn verify_bound_generation(
+    root: &std::path::Path,
+    kind: &str,
+    case: &str,
+    name: &str,
+    digest: &str,
+) -> super::GenerationCheck {
+    let Some(dir) = super::super::open_state(root, false) else {
+        return super::GenerationCheck::Unverified;
+    };
+    let Some(lock) = super::super::lock_file(&dir, false) else {
+        return super::GenerationCheck::Unverified;
+    };
+    super::staged::staged_bound(&dir, &lock, kind, case, name, digest)
+}
+
+pub(super) fn generation_unreadable(root: &std::path::Path, kind: &str, case: &str) -> bool {
     let crate::converge::caller_journal::Bound::Generation(name, _) =
         crate::converge::caller_journal::bound_in(root, kind, case)
     else {
@@ -344,6 +356,29 @@ pub(super) fn mark_order() {
     let _ = std::fs::write(std::path::Path::new(&root).join("order-waiting"), b"1\n");
 }
 
+#[cfg(test)]
+pub(super) fn mark_order_observed(record: &super::Record) {
+    if std::env::var_os("SIM_WORLD_NATIVE_MARK_ORDER").is_none() {
+        return;
+    }
+    let (Some(root), super::Record::Open(id)) = (std::env::var_os("SIM_WORLD_NATIVE_DIR"), record)
+    else {
+        return;
+    };
+    std::fs::write(
+        std::path::Path::new(&root).join("order-observed"),
+        format!("open {id}\n"),
+    )
+    .expect("record the rival's first read under the directory flock");
+}
+
+#[cfg(test)]
+pub(super) fn rival_repair(dir: &File, kind: &str, case: &str) {
+    if std::env::var_os("SIM_WORLD_NATIVE_RIVAL_REPAIR").is_some() {
+        let _ = super::store(dir, &super::record_name(kind, case), "open 9\n");
+    }
+}
+
 pub(crate) fn unlocked_blocks(
     dir: &File,
     kind: &str,
@@ -429,9 +464,15 @@ pub(crate) fn pin_done(dir: &File, kind: &str, case: &str, absent: bool) -> bool
         // as zero work.
         return super::hold::pin_same(dir, kind, case);
     }
-    // An empty unscoped republish has no done to pin. Record open
-    // before the append. A failed finish leaves that open, so a cold
-    // reader cannot treat the new journal as zero work.
+    let owned = crate::converge::caller_journal::owned_ready();
+    let first = !owned
+        && kind == "deliver"
+        && case == "native"
+        && super::PREPARED.with(|cell| matches!(cell.get(), super::Prepared::Ready));
+    if !owned && !first {
+        return true;
+    }
+    // Both first publication and recovery remain open until finish.
     let Some(id) = super::hold::next_id(dir, kind, case, 0) else {
         return false;
     };
@@ -443,8 +484,22 @@ pub(crate) fn pin_done(dir: &File, kind: &str, case: &str, absent: bool) -> bool
     if !wrote {
         return false;
     }
-    super::set_prepared(super::Prepared::Open(id));
+    super::set_prepared(if first {
+        super::Prepared::First(id)
+    } else {
+        super::Prepared::Open(id)
+    });
     crate::converge::caller_journal::note_open_repair(Some(id));
+    true
+}
+
+pub(super) fn finish_first(dir: &File, kind: &str, case: &str) -> bool {
+    // The verified first publication can settle to the plain store layout.
+    // The caller holds both locks and has already synced the directory.
+    if rustix::fs::unlinkat(dir, super::record_name(kind, case), AtFlags::empty()).is_err() {
+        return false;
+    }
+    let _ = super::super::sync_directory(dir);
     true
 }
 

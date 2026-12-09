@@ -25,6 +25,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_wit
 mod decision;
 #[path = "native_store_repair_stage.rs"]
 mod staged;
+pub(crate) use staged::{GenerationCheck, staged_bound};
 pub(super) use staged::{staged_law, store_matches};
 
 pub(super) fn staged_held(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
@@ -40,7 +41,9 @@ mod hold;
 #[path = "native_store_repair_law.rs"]
 mod law;
 pub(super) use law::absent_seal_keeps_staged;
-pub(crate) use law::{generation_unreadable, pin_done, unlocked_blocks, verified_generation};
+#[cfg(test)]
+pub(crate) use law::verified_generation;
+pub(crate) use law::{pin_done, unlocked_blocks, verify_bound_generation};
 use rustix::io::Errno;
 
 pub(super) enum Record {
@@ -67,6 +70,7 @@ enum Ready {
 enum Prepared {
     Idle,
     Ready,
+    First(u64),
     Open(u64),
 }
 
@@ -112,6 +116,8 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         return false;
     }
     let first = read_record(&dir, kind, case);
+    #[cfg(test)]
+    law::mark_order_observed(&first);
     if matches!(first, Record::Unreadable) {
         return false;
     }
@@ -178,12 +184,12 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
         return false;
     }
     #[cfg(test)]
-    if finish_sync_blocked() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC").is_some() {
         return false;
     }
     let prepared = take_prepared();
     #[cfg(test)]
-    rival_repair(&dir, kind, case);
+    law::rival_repair(&dir, kind, case);
     #[cfg(test)]
     drop_primary(&dir);
     if !crate::converge::caller_journal::published_is_current(root, kind, case) {
@@ -192,6 +198,9 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     #[cfg(test)]
     decision::hold_finish();
     match (prepared, read_record(&dir, kind, case)) {
+        (Prepared::First(id), Record::Open(found)) if id == found => {
+            primaries_sealed(&dir, &lock) && law::finish_first(&dir, kind, case)
+        }
         (Prepared::Open(id), Record::Open(found)) if id == found => {
             primaries_sealed(&dir, &lock) && close_repair(&dir, kind, case, id)
         }
@@ -346,14 +355,6 @@ fn same_stat_blocked() -> bool {
 }
 
 #[cfg(test)]
-fn rival_repair(dir: &File, kind: &str, case: &str) {
-    if std::env::var_os("SIM_WORLD_NATIVE_RIVAL_REPAIR").is_none() {
-        return;
-    }
-    let _ = store(dir, &record_name(kind, case), "open 9\n");
-}
-
-#[cfg(test)]
 fn drop_primary(dir: &File) {
     use rustix::fs::unlinkat;
     if std::env::var_os("SIM_WORLD_NATIVE_DROP_PRIMARY").is_none() {
@@ -361,11 +362,6 @@ fn drop_primary(dir: &File) {
     }
     let _ = unlinkat(dir, "head", AtFlags::empty());
     let _ = unlinkat(dir, "seal", AtFlags::empty());
-}
-
-#[cfg(test)]
-fn finish_sync_blocked() -> bool {
-    std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC").is_some()
 }
 
 fn own_spoiled_marker(dir: &File, name: &str) -> bool {

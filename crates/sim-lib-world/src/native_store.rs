@@ -11,15 +11,11 @@
 //! publishes `head` and `seal` with the SHA-256 of those bytes. A later
 //! process accepts a law only when the seal matches that head, the lock
 //! generation still matches, and the marker is the committed bytes. A
-//! ledger without that seal is not a commit. A missing ledger is a first write. An empty,
-//! malformed, or unreadable ledger is not. Readers open the ledger and the
-//! head without blocking and accept only regular files. The private directory
-//! is opened
-//! before its parent is synced. A different inode published under the final
-//! name is moved aside. The owner of the private directory is the trusted
-//! writer. An early native case writes nothing. Tests without
-//! `SIM_WORLD_NATIVE_DIR` keep process memory. A production process with no
-//! home directory does not report retention.
+//! ledger without that seal cannot qualify. Only a missing ledger permits
+//! first write. Readers accept regular files and open them without blocking.
+//! The trusted writer opens the private directory before syncing its parent
+//! and moves a substituted inode aside. Tests without `SIM_WORLD_NATIVE_DIR`
+//! use process memory. Production without a home directory refuses retention.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -689,7 +685,11 @@ mod spoil;
 
 #[path = "native_store_repair.rs"]
 mod repair;
-pub(super) use repair::{generation_unreadable, pin_done, unlocked_blocks, verified_generation};
+#[cfg(test)]
+pub(super) use repair::verified_generation;
+pub(super) use repair::{
+    GenerationCheck, pin_done, staged_bound, unlocked_blocks, verify_bound_generation,
+};
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

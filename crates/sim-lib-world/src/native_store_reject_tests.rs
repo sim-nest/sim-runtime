@@ -479,7 +479,7 @@ fn a_bound_stat_miss_is_not_zero_work() {
     let ready = super::fact(&super::spawn(&dir, "fixed", &name));
     assert_eq!(super::value(&ready, "noop"), "true");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
-    let _ = super::spawn(&dir, "rebind", &name);
+    plant_unverified_binding(&dir);
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
     let cold = super::fact(&super::spawn(&dir, "fixed", &name));
     assert_ne!(super::value(&cold, "noop"), "true");
@@ -511,22 +511,33 @@ fn child_handled() -> bool {
             super::print_record(&crate::recover::run("admit").expect("admit"));
             true
         }
-        Some("rebind") => {
-            crate::converge::caller_journal::remember(
-                "deliver",
-                "native",
-                ".n.9.9",
-                "abababababababababababababababababababababababababababababababab",
-            );
-            assert!(
-                crate::converge::caller_journal::publish("deliver", "native", None),
-                "rebind"
-            );
-            true
-        }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
+}
+
+fn plant_unverified_binding(root: &Path) {
+    use sim_kernel::Symbol;
+    use sim_lib_journal::{JournalEntry, JournalObject};
+
+    // Plant the invalid binding at the journal boundary. The World publisher
+    // itself verifies the staged generation before it can switch the head.
+    let journal = crate::converge::caller_journal::open(&root.join("caller/deliver/native"))
+        .expect("journal");
+    let previous = journal.head().expect("read head").expect("plain head");
+    let lease = journal.acquire_lease().expect("lease");
+    let object = JournalObject::from_bytes(
+        b"deliver/native\n.n.9.9\nabababababababababababababababababababababababababababababababab",
+    );
+    let entry = JournalEntry::new(
+        previous.sequence + 1,
+        Some(previous.entry.clone()),
+        Symbol::qualified("world", "caller"),
+        vec![object.id.clone()],
+    );
+    journal
+        .publish(&lease, Some(&previous), vec![object], vec![entry])
+        .expect("plant the unverified binding");
 }
 
 fn test_name(name: &str) -> String {

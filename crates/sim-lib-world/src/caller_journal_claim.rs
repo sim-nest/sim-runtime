@@ -53,27 +53,14 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_JOURNAL_SNAPSHOT").is_some() {
         return JournalState::Unreadable;
     }
-    let Ok(snapshot) = journal.verified_snapshot() else {
-        return JournalState::Unreadable;
-    };
-    let entries = snapshot.entries();
-    // An empty snapshot is a directory that exists and has no head. The
-    // parent of a change-scoped journal has this shape. It is not a missing
-    // directory: a later repair records open before it publishes. A
-    // generation this operation staged is the same head. A rival payload
-    // is not, and it refuses below.
-    if entries.is_empty() {
-        return JournalState::Empty;
-    }
-    let entry = &entries[entries.len() - 1];
-    if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
-        return JournalState::Unreadable;
-    }
-    if super::bind::names(&journal, kind, case, None) {
-        CARRIED_OWNED.with(|cell| cell.set(true));
-        JournalState::Owned
-    } else {
-        JournalState::Unreadable
+    use super::bind::Observation;
+    match super::bind::observe(&journal, kind, case, None) {
+        Observation::Owned(..) => {
+            CARRIED_OWNED.with(|cell| cell.set(true));
+            JournalState::Owned
+        }
+        Observation::Empty => JournalState::Empty,
+        Observation::Mismatch | Observation::Unreadable => JournalState::Unreadable,
     }
 }
 
@@ -137,7 +124,7 @@ pub(super) fn drop_verified_journal(root: &std::path::Path, kind: &str, case: &s
     let _ = std::fs::remove_dir_all(super::operation_dir(root, kind, case, None));
 }
 
-pub(super) fn owned_ready() -> bool {
+pub(crate) fn owned_ready() -> bool {
     OWNED_READY.with(|cell| cell.get())
 }
 
@@ -275,37 +262,12 @@ fn mark_locked_open() {
 }
 
 /// Removes a journal after its payload was read and did not match.
-pub(super) fn drop_observed_mismatch(kind: &str, case: &str) {
-    #[cfg(test)]
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static ONCE: AtomicBool = AtomicBool::new(false);
-        if std::env::var_os("SIM_WORLD_NATIVE_DROP_MISMATCH").is_none()
-            || ONCE.swap(true, Ordering::Relaxed)
-        {
-            return;
-        }
-        let super::Bind::Directory(root) = super::bind() else {
-            return;
-        };
-        let dir = super::operation_dir(&root, kind, case, None);
-        let _ = std::fs::remove_dir_all(&dir);
-        if !dir.exists() {
-            let _ = std::fs::write(root.join("mismatch-removed"), b"1\n");
-        }
-    }
-    #[cfg(not(test))]
-    {
-        let _ = (kind, case);
-    }
-}
-
-/// Removes a mismatch after ownership saw it and before publication.
 #[cfg(test)]
-pub(super) fn drop_owned_mismatch(kind: &str, case: &str) {
+pub(super) fn drop_observed_mismatch(kind: &str, case: &str) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ONCE: AtomicBool = AtomicBool::new(false);
-    if std::env::var_os("SIM_WORLD_NATIVE_DROP_OWNED_MISMATCH").is_none()
+    if (std::env::var_os("SIM_WORLD_NATIVE_DROP_MISMATCH").is_none()
+        && std::env::var_os("SIM_WORLD_NATIVE_DROP_OWNED_MISMATCH").is_none())
         || ONCE.swap(true, Ordering::Relaxed)
     {
         return;
@@ -313,26 +275,44 @@ pub(super) fn drop_owned_mismatch(kind: &str, case: &str) {
     let super::Bind::Directory(root) = super::bind() else {
         return;
     };
-    let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+    let dir = super::operation_dir(&root, kind, case, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    if !dir.exists() {
+        let _ = std::fs::write(root.join("mismatch-removed"), b"1\n");
+    }
 }
 
 #[cfg(test)]
 pub(super) fn pause_empty() {
-    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_EMPTY").is_none() {
+    pause_publication("SIM_WORLD_NATIVE_PAUSE_EMPTY", "empty");
+}
+
+#[cfg(test)]
+pub(super) fn pause_first_observation() {
+    pause_publication(
+        "SIM_WORLD_NATIVE_PAUSE_FIRST_OBSERVATION",
+        "first-observation",
+    );
+}
+
+#[cfg(test)]
+fn pause_publication(flag: &str, marker: &str) {
+    if std::env::var_os(flag).is_none() {
         return;
     }
     let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
         return;
     };
     let root = std::path::PathBuf::from(root);
-    let _ = std::fs::write(root.join("empty-arrived"), b"1\n");
+    let _ = std::fs::write(root.join(format!("{marker}-arrived")), b"1\n");
+    let release = root.join(format!("{marker}-release"));
     let started = std::time::Instant::now();
     loop {
-        if root.join("empty-release").exists() {
+        if release.exists() {
             break;
         }
         if started.elapsed() > std::time::Duration::from_secs(20) {
-            panic!("empty release timed out");
+            panic!("{marker} release timed out");
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }

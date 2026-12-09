@@ -66,7 +66,10 @@ fn owns_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
         return false;
     }
     let dir = operation_dir(root, kind, case, change);
-    dir.is_dir() && open(&dir).is_some_and(|journal| one_match(&journal, kind, case, change))
+    matches!(
+        bind::observe_directory(&dir, kind, case, change),
+        bind::Observation::Owned(..)
+    )
 }
 
 fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
@@ -81,39 +84,30 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     let dir = operation_dir(root, kind, case, change);
     #[cfg(test)]
     bind::drop_owned_journal(&dir);
-    bind::clear_observed_mismatch();
-    if owns_in(root, kind, case, change)
-        && bind::staged_already_named(kind, case)
-        && bind::note_verified_current(root, kind, case)
-    {
-        return true;
-    }
     if super::native_store::open_state(root, false).is_none() {
+        return false;
+    }
+    let first = bind::observe_directory(&dir, kind, case, change);
+    #[cfg(test)]
+    journal_claim::pause_first_observation();
+    if matches!(
+        first,
+        bind::Observation::Mismatch | bind::Observation::Unreadable
+    ) {
         return false;
     }
     let Some(journal) = open(&dir) else {
         return false;
     };
     let intended = bind::intended_payload(kind, case, change);
-    match bind::commit_payload(&journal, root, kind, case, change, &intended) {
+    match bind::commit_payload(&journal, root, kind, case, &intended, first, change) {
         bind::Attempt::Published => true,
-        bind::Attempt::LostAcknowledgement => {
-            open(&dir).is_some_and(|seen| bind::head_matches(&seen, &intended))
-        }
+        bind::Attempt::LostAcknowledgement(head) => bind::head_matches(&dir, &head),
         bind::Attempt::MissingHead => {
             bind::append_missing(&dir, root, kind, case, change, &intended)
         }
         bind::Attempt::Refused => false,
     }
-}
-
-fn one_match(
-    journal: &Journal<HostDirJournalBackend>,
-    kind: &str,
-    case: &str,
-    change: Option<&str>,
-) -> bool {
-    bind::names(journal, kind, case, change)
 }
 
 fn identity(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -203,7 +197,7 @@ pub(crate) use bind::{
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
 pub(crate) use journal_claim::{
-    JournalState, clear_carried_owned, journal_state, note_owned_journal,
+    JournalState, clear_carried_owned, journal_state, note_owned_journal, owned_ready,
 };
 
 #[cfg(test)]
@@ -216,9 +210,7 @@ mod tests {
     use sim_kernel::{Datum, Symbol};
     use sim_lib_journal::{JournalEntry, JournalError, JournalObject};
 
-    use super::{
-        change_id, entry_count, named, one_match, open, operation_dir, owns_in, publish_in,
-    };
+    use super::{bind, change_id, entry_count, named, open, operation_dir, owns_in, publish_in};
 
     #[test]
     fn a_retry_reads_the_original_and_a_rival_does_not_replace_it() {
@@ -243,7 +235,10 @@ mod tests {
         let refused = journal.publish(&lease, None, vec![object], vec![entry]);
         assert!(matches!(refused, Err(JournalError::ConflictingDelivery)));
         let reopened = open(&dir).expect("reopen");
-        assert!(one_match(&reopened, "converge", "preserve", None));
+        assert!(matches!(
+            bind::observe(&reopened, "converge", "preserve", None),
+            bind::Observation::Owned(..)
+        ));
         assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
         assert!(publish_in(&root, "converge", "honest", None));
         assert!(owns_in(&root, "converge", "honest", None));

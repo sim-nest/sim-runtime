@@ -12,6 +12,42 @@ use std::fs;
 use std::path::Path;
 
 #[test]
+fn a_failed_first_finish_never_credits_a_cold_reader() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = test_name("a_failed_first_finish_never_credits_a_cold_reader");
+    let dir = super::super::scratch("first-finish");
+    let failed = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_open_retry(&dir, &failed);
+    assert_cold_refuses(&dir, &name);
+    let repaired = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert_eq!(
+        super::super::value(&repaired, "tag"),
+        "world/deliver-v1",
+        "{repaired}"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
 fn a_vanished_second_journal_is_not_zero_work() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {

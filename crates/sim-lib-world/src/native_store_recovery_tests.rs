@@ -89,7 +89,14 @@ fn assert_rival_kept(
 ) {
     let dir = super::super::scratch(label);
     assert_plain_delivery(&dir, name);
-    let mut retry = PauseChild::spawn(&dir, name, pause, arrived, lose_head, drop_journal);
+    let mut extra = vec![(pause, "1")];
+    if lose_head {
+        extra.push(("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD", "1"));
+    }
+    if drop_journal {
+        extra.push(("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"));
+    }
+    let mut retry = PauseChild::spawn(&dir, name, arrived, &extra);
     retry.wait_arrived();
     let rival = super::super::fact(&super::super::spawn(&dir, "native", name));
     assert_eq!(
@@ -124,6 +131,90 @@ fn assert_rival_kept(
     assert_eq!(super::super::value(&cold, "noop"), "true", "{label} {cold}");
     assert_eq!(super::super::value(&cold, "effects"), "0", "{label} {cold}");
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_matching_rival_cannot_replace_the_first_observation() {
+    if child_delivery() {
+        return;
+    }
+    let name = test_name("a_matching_rival_cannot_replace_the_first_observation");
+    for foreign in [false, true] {
+        let label = if foreign {
+            "first-foreign"
+        } else {
+            "first-empty"
+        };
+        let dir = super::super::scratch(label);
+        assert_plain_delivery(&dir, &name);
+        let mut writer = PauseChild::spawn(
+            &dir,
+            &name,
+            "cooperate-arrived-0",
+            &[
+                ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+                ("SIM_WORLD_NATIVE_PAUSE_FIRST_OBSERVATION", "1"),
+            ],
+        );
+        writer.wait_arrived();
+        let journal = dir.join("caller/deliver/native");
+        fs::remove_dir_all(&journal).expect("withdraw the original");
+        fs::create_dir(&journal).expect("empty journal");
+        if foreign {
+            plant_mismatch(&dir);
+        }
+        fs::write(dir.join("cooperate-release"), b"1\n").expect("release preparation");
+        writer.wait_marker("first-observation-arrived");
+        if foreign {
+            fs::remove_dir_all(&journal).expect("withdraw the foreign journal");
+        }
+        let rival = super::super::fact(&super::super::spawn(&dir, "native", &name));
+        assert_eq!(
+            super::super::value(&rival, "tag"),
+            "world/deliver-v1",
+            "{rival}"
+        );
+        let committed = plain_head(&dir);
+        fs::write(dir.join("first-observation-release"), b"1\n").expect("release observer");
+        assert_unretained(&super::super::fact(&writer.finish()), label);
+        assert_eq!(plain_head(&dir), committed, "{label}");
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+        assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+        assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+}
+
+#[test]
+fn a_plain_recheck_refuses_a_foreign_head_that_disappears() {
+    if child_delivery() {
+        return;
+    }
+    let name = test_name("a_plain_recheck_refuses_a_foreign_head_that_disappears");
+    let dir = super::super::scratch("foreign-plain-recheck");
+    assert_plain_delivery(&dir, &name);
+    let mut writer = PauseChild::spawn(
+        &dir,
+        &name,
+        "note-arrived-0",
+        &[
+            ("SIM_WORLD_NATIVE_PAUSE_NOTE", "1"),
+            ("SIM_WORLD_NATIVE_DROP_MISMATCH", "1"),
+        ],
+    );
+    writer.wait_arrived();
+    let journal = dir.join("caller/deliver/native");
+    fs::remove_dir_all(&journal).expect("withdraw the original");
+    plant_mismatch(&dir);
+    fs::write(dir.join("note-release-0"), b"1\n").expect("release plain recheck");
+    assert_unretained(
+        &super::super::fact(&writer.finish()),
+        "foreign plain recheck",
+    );
+    assert!(dir.join("mismatch-removed").is_file());
+    assert!(!journal.exists());
+    assert_cold_uncommitted(&dir, &name, "foreign plain recheck");
+    fs::remove_dir_all(dir).expect("scratch");
 }
 
 #[test]
@@ -317,29 +408,16 @@ struct PauseChild {
 }
 
 impl PauseChild {
-    fn spawn(
-        dir: &Path,
-        test: &str,
-        pause: &str,
-        arrived: &str,
-        lose_head: bool,
-        drop_journal: bool,
-    ) -> Self {
+    fn spawn(dir: &Path, test: &str, arrived: &str, extra: &[(&str, &str)]) -> Self {
         let mut command = Command::new(std::env::current_exe().expect("exe"));
         command
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env("SIM_WORLD_NATIVE_CHILD", "native")
             .env("SIM_WORLD_NATIVE_DIR", dir)
-            .env(pause, "1")
+            .envs(extra.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if lose_head {
-            command.env("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD", "1");
-        }
-        if drop_journal {
-            command.env("SIM_WORLD_NATIVE_DROP_JOURNAL", "1");
-        }
         let child = command.spawn().expect("retry");
         Self {
             child: Some(child),
@@ -349,7 +427,11 @@ impl PauseChild {
     }
 
     fn wait_arrived(&mut self) {
-        let marker = self.dir.join(&self.arrived);
+        self.wait_marker(&self.arrived.clone());
+    }
+
+    fn wait_marker(&mut self, marker: &str) {
+        let marker = self.dir.join(marker);
         let started = std::time::Instant::now();
         loop {
             if marker.exists() {
