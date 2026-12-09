@@ -31,6 +31,78 @@ fn restored_bytes_survive_a_failed_release() {
     same_inode_rename_drops_the_public_name(name);
     mode_zero_hold_cannot_authorize_done(name);
     missing_plain_journal_keeps_the_hold(name);
+    zero_byte_read_failure_drops_the_public_name(name);
+    reused_pid_probes_belong_to_the_new_attempt(name);
+}
+
+fn zero_byte_read_failure_drops_the_public_name(name: &str) {
+    let dir = super::scratch("zero-read");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_ZERO", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_READ_ONCE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "a zero-byte write left the public done: {:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"done "),
+        "the hold lost the done: {:?}",
+        hold_bytes(&dir)
+    );
+    assert_unsettled(&dir, name);
+    let retry = super::fact(&super::spawn(&dir, "native", name));
+    assert_ne!(super::value(&retry, "noop"), "true", "{retry}");
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn reused_pid_probes_belong_to_the_new_attempt(name: &str) {
+    let dir = super::scratch("probe-mark");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_PLANT_PID_PROBES", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let mut planted = 0usize;
+    let mut fresh = 0usize;
+    for entry in fs::read_dir(&dir).expect("dir") {
+        let entry = entry.expect("entry");
+        let file_name = entry.file_name();
+        let text = file_name.to_string_lossy();
+        if text.contains(".link-probe-x") {
+            fresh += 1;
+        } else if text.contains(".link-probe-") {
+            planted += 1;
+        }
+    }
+    assert_eq!(planted, 32, "the pid leftovers were reused");
+    assert_eq!(fresh, 1, "the new attempt did not keep its own probe");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "{:?}",
+        read_repair(&dir)
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn failed_open_write_drops_the_public_name(name: &str) {

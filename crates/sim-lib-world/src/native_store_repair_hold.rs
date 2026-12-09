@@ -40,6 +40,9 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+#[path = "native_store_repair_hold_probe.rs"]
+mod probe;
+
 #[cfg(test)]
 #[path = "native_store_repair_hold_hooks.rs"]
 mod hooks;
@@ -216,8 +219,10 @@ enum LinkProbe {
 fn hard_link_works(dir: &File, name: &str) -> LinkProbe {
     // EEXIST tries a fresh name. Exhausting the names is not a
     // link and not a refusal, so the hold stays.
+    #[cfg(test)]
+    hooks::plant_pid_probes(dir, name);
     for _ in 0..32 {
-        let probe = fresh_probe_name(name);
+        let probe = probe::fresh_probe_name(name);
         match probe_link(dir, name, &probe) {
             Ok(()) => {
                 let _ = unlink_probe(dir, &probe);
@@ -233,13 +238,6 @@ fn hard_link_works(dir: &File, name: &str) -> LinkProbe {
         }
     }
     LinkProbe::Unresolved
-}
-
-fn fresh_probe_name(name: &str) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    format!("{name}.link-probe-{}-{n}", std::process::id())
 }
 
 fn unlink_probe(dir: &File, probe: &str) -> bool {
@@ -371,14 +369,39 @@ fn captured_open(file: &mut File) -> Option<String> {
     Some(format!("open {rest}"))
 }
 
-fn replace_bytes(file: &mut File, bytes: &str) -> bool {
+enum OpenWrite {
+    Complete,
+    None,
+    Partial,
+}
+
+fn replace_bytes(file: &mut File, bytes: &str) -> OpenWrite {
     #[cfg(test)]
     if hooks::refuse_replace(bytes) {
-        return false;
+        return OpenWrite::None;
     }
-    file.seek(SeekFrom::Start(0)).is_ok()
-        && file.write_all(bytes.as_bytes()).is_ok()
-        && file.set_len(bytes.len() as u64).is_ok()
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return OpenWrite::None;
+    }
+    let data = bytes.as_bytes();
+    let mut landed = 0usize;
+    while landed < data.len() {
+        #[cfg(test)]
+        if hooks::open_write_zero_once(bytes) {
+            break;
+        }
+        match file.write(&data[landed..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => landed += n,
+        }
+    }
+    if landed == 0 {
+        OpenWrite::None
+    } else if landed == data.len() && file.set_len(data.len() as u64).is_ok() {
+        OpenWrite::Complete
+    } else {
+        OpenWrite::Partial
+    }
 }
 
 enum OpenBody {
@@ -400,22 +423,24 @@ fn ends_release(body: OpenBody, dir: &File, hold: &str) -> bool {
 }
 
 fn commit_replacement(file: &mut File, next: &str, done: &str) -> OpenBody {
-    if !replace_bytes(file, next) {
-        return if reads_as(file, done) {
-            OpenBody::Untouched
-        } else {
-            restore_done(file, done)
-        };
-    }
-    if replacement_synced(file) {
-        OpenBody::Open
-    } else {
-        restore_done(file, done)
+    // No open byte landed. That is not a restored body, even when
+    // the following read fails. Release continues and can drop the
+    // public name. A partial body is restored instead.
+    match replace_bytes(file, next) {
+        OpenWrite::None => OpenBody::Untouched,
+        OpenWrite::Partial => restore_done(file, done),
+        OpenWrite::Complete => {
+            if replacement_synced(file) {
+                OpenBody::Open
+            } else {
+                restore_done(file, done)
+            }
+        }
     }
 }
 
 fn restore_done(file: &mut File, done: &str) -> OpenBody {
-    if !replace_bytes(file, done) {
+    if !matches!(replace_bytes(file, done), OpenWrite::Complete) {
         let _ = replace_bytes(file, done);
     }
     let _ = super::super::sync_file(file);
@@ -481,6 +506,10 @@ fn rewrite_kept(file: &mut File) -> OpenBody {
 }
 
 fn read_small(file: &mut File) -> Option<String> {
+    #[cfg(test)]
+    if hooks::fail_read_once() {
+        return None;
+    }
     let stat = fstat(&*file).ok()?;
     if stat.st_size <= 0 || stat.st_size > 32 {
         return None;

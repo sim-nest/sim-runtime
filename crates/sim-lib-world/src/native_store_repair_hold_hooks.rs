@@ -53,6 +53,37 @@ pub(super) fn refuse_replace(bytes: &str) -> bool {
     armed && !flag.swap(true, Ordering::Relaxed)
 }
 
+pub(super) fn open_write_zero_once(bytes: &str) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    bytes.starts_with("open ")
+        && std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_ZERO").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+pub(super) fn fail_read_once() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_READ_ONCE").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+pub(super) fn plant_pid_probes(dir: &File, name: &str) {
+    if std::env::var_os("SIM_WORLD_NATIVE_PLANT_PID_PROBES").is_none() {
+        return;
+    }
+    let pid = std::process::id();
+    for n in 0..32 {
+        let probe = format!("{name}.link-probe-{pid}-{n}");
+        let _ = openat(
+            dir,
+            probe.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        );
+    }
+}
+
 pub(super) fn fail_write_sync_once() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ONCE: AtomicBool = AtomicBool::new(false);
