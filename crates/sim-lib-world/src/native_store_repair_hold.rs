@@ -22,7 +22,13 @@
 //! That restored done is not rewritten in the same release.
 //! A failed lookup does not clear the only body. A probe
 //! name is not reused. EEXIST tries another name, and a
-//! later refusal is still a refusal.
+//! later refusal is still a refusal. Kept is a read-back of
+//! done. An open write that fails before any byte lands is
+//! not kept, so a same-inode release can drop that public
+//! name. One failed rollback is retried. A restored done
+//! ends the release, including a pathname fallback. Running
+//! out of probe names is not success. A rename that leaves
+//! the public name is unlinked.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -32,6 +38,10 @@ use rustix::fs::{
     unlinkat,
 };
 use rustix::io::Errno;
+
+#[cfg(test)]
+#[path = "native_store_repair_hold_hooks.rs"]
+mod hooks;
 
 enum Hold {
     Absent,
@@ -88,7 +98,7 @@ pub(super) fn finish_done(dir: &File, kind: &str, case: &str) -> bool {
 
 pub(super) fn pin_before_done(dir: &File, name: &str) -> bool {
     #[cfg(test)]
-    if fail_pin_before_done() {
+    if hooks::fail_pin_before_done() {
         return false;
     }
     match relation(dir, name) {
@@ -139,18 +149,11 @@ fn release(dir: &File, name: &str) -> bool {
     if hard_link_works(dir, name) {
         return false;
     }
-    match write_open(&mut kept, &next) {
-        // A failed sync already put the done body back. A later
-        // successful sync must not replace that saved done.
-        OpenBody::Kept => return false,
-        OpenBody::Open => {
-            let _ = unlink_name(dir, &hold);
-            return false;
-        }
-        OpenBody::Untouched => {}
-    }
-    if path_reopen(dir, name) {
-        let _ = unlink_name(dir, &hold);
+    // Kept is a read-back of done. That saved body ends the release
+    // before a later rewrite or clear can drop it.
+    if ends_release(write_open(&mut kept, &next), dir, &hold)
+        || ends_release(path_reopen(dir, name), dir, &hold)
+    {
         return false;
     }
     if rename_onto_hold(dir, name, &hold) {
@@ -169,7 +172,7 @@ fn release(dir: &File, name: &str) -> bool {
 
 fn directory_durable(dir: &File) -> bool {
     #[cfg(test)]
-    if fail_hold_release() {
+    if hooks::fail_hold_release() {
         return false;
     }
     super::super::sync_directory(dir)
@@ -203,9 +206,9 @@ fn unlink_name(dir: &File, name: &str) -> bool {
 }
 
 fn hard_link_works(dir: &File, name: &str) -> bool {
-    // A leftover probe must not make the next attempt skip linkat.
-    // EEXIST tries a fresh name. A refusal is still a refusal.
-    for _ in 0..4 {
+    // EEXIST tries a fresh name. Exhausting the names is not success,
+    // or a later refusal on the next name would never be seen.
+    for _ in 0..32 {
         let probe = fresh_probe_name(name);
         match probe_link(dir, name, &probe) {
             Ok(()) => {
@@ -221,7 +224,7 @@ fn hard_link_works(dir: &File, name: &str) -> bool {
             Err(_) => return true,
         }
     }
-    true
+    false
 }
 
 fn fresh_probe_name(name: &str) -> String {
@@ -241,7 +244,11 @@ fn unlink_probe(dir: &File, probe: &str) -> bool {
 
 fn probe_link(dir: &File, from: &str, to: &str) -> Result<(), Errno> {
     #[cfg(test)]
-    if probe_exist_once() {
+    if hooks::probe_exist_four() {
+        return Err(Errno::EXIST);
+    }
+    #[cfg(test)]
+    if hooks::probe_exist_once() {
         return Err(Errno::EXIST);
     }
     #[cfg(test)]
@@ -249,14 +256,6 @@ fn probe_link(dir: &File, from: &str, to: &str) -> Result<(), Errno> {
         return Err(Errno::OPNOTSUPP);
     }
     linkat(dir, from, dir, to, AtFlags::empty())
-}
-
-#[cfg(test)]
-fn probe_exist_once() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static ONCE: AtomicBool = AtomicBool::new(false);
-    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_EXIST").is_some()
-        && !ONCE.swap(true, Ordering::Relaxed)
 }
 
 fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
@@ -276,8 +275,11 @@ fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
     if renameat_with(dir, name, dir, hold, RenameFlags::empty()).is_err() {
         return false;
     }
-    // The done now has the hold's name. A failed directory sync is
-    // not a failed rename, and truncating afterwards would erase it.
+    // A same inode renames without removing the public name. Drop
+    // that name. A failed directory sync is not a failed rename.
+    if !super::super::name_absent(dir, name) && !unlink_name(dir, name) {
+        return false;
+    }
     let _ = sync_after_rename(dir);
     true
 }
@@ -358,6 +360,10 @@ fn captured_open(file: &mut File) -> Option<String> {
 }
 
 fn replace_bytes(file: &mut File, bytes: &str) -> bool {
+    #[cfg(test)]
+    if hooks::refuse_replace(bytes) {
+        return false;
+    }
     file.seek(SeekFrom::Start(0)).is_ok()
         && file.write_all(bytes.as_bytes()).is_ok()
         && file.set_len(bytes.len() as u64).is_ok()
@@ -367,37 +373,59 @@ enum OpenBody {
     Open,
     Kept,
     Untouched,
+    Blocked,
+}
+
+fn ends_release(body: OpenBody, dir: &File, hold: &str) -> bool {
+    match body {
+        OpenBody::Untouched => false,
+        OpenBody::Open => {
+            let _ = unlink_name(dir, hold);
+            true
+        }
+        OpenBody::Kept | OpenBody::Blocked => true,
+    }
 }
 
 fn commit_replacement(file: &mut File, next: &str, done: &str) -> OpenBody {
     if !replace_bytes(file, next) {
-        let _ = replace_bytes(file, done);
-        return OpenBody::Kept;
+        return if reads_as(file, done) {
+            OpenBody::Untouched
+        } else {
+            restore_done(file, done)
+        };
     }
     if replacement_synced(file) {
-        return OpenBody::Open;
+        OpenBody::Open
+    } else {
+        restore_done(file, done)
     }
-    // The open bytes landed and the sync failed. Put the done body
-    // back. The caller must not try another sync that would keep open.
-    let _ = replace_bytes(file, done) && super::super::sync_file(file);
-    OpenBody::Kept
+}
+
+fn restore_done(file: &mut File, done: &str) -> OpenBody {
+    if !replace_bytes(file, done) {
+        let _ = replace_bytes(file, done);
+    }
+    let _ = super::super::sync_file(file);
+    if reads_as(file, done) {
+        OpenBody::Kept
+    } else {
+        OpenBody::Blocked
+    }
+}
+
+fn reads_as(file: &mut File, text: &str) -> bool {
+    read_small(file).is_some_and(|found| found == text)
 }
 
 fn replacement_synced(file: &File) -> bool {
     #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC").is_some() || fail_write_sync_once()
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC").is_some()
+        || hooks::fail_write_sync_once()
     {
         return false;
     }
     super::super::sync_file(file)
-}
-
-#[cfg(test)]
-fn fail_write_sync_once() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static ONCE: AtomicBool = AtomicBool::new(false);
-    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC_ONCE").is_some()
-        && !ONCE.swap(true, Ordering::Relaxed)
 }
 
 fn write_open(file: &mut File, next: &str) -> OpenBody {
@@ -426,21 +454,18 @@ fn open_kept(dir: &File, name: &str) -> Option<File> {
     Some(File::from(fd))
 }
 
-fn rewrite_kept(file: &mut File) -> bool {
+fn rewrite_kept(file: &mut File) -> OpenBody {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_READ").is_some() {
-        return false;
+        return OpenBody::Untouched;
     }
     let Some(original) = read_small(file) else {
-        return false;
+        return OpenBody::Untouched;
     };
     let Some(rest) = original.strip_prefix("done ") else {
-        return false;
+        return OpenBody::Untouched;
     };
-    matches!(
-        commit_replacement(file, &format!("open {rest}"), &original),
-        OpenBody::Open
-    )
+    commit_replacement(file, &format!("open {rest}"), &original)
 }
 
 fn read_small(file: &mut File) -> Option<String> {
@@ -456,39 +481,15 @@ fn read_small(file: &mut File) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-fn path_reopen(dir: &File, name: &str) -> bool {
+fn path_reopen(dir: &File, name: &str) -> OpenBody {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN").is_some() {
-        return false;
+        return OpenBody::Untouched;
     }
     let Some(mut file) = open_kept(dir, name) else {
-        return false;
+        return OpenBody::Untouched;
     };
     rewrite_kept(&mut file)
-}
-
-#[cfg(test)]
-fn fail_hold_release() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static ONCE: AtomicBool = AtomicBool::new(false);
-    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE").is_some()
-        && !ONCE.swap(true, Ordering::Relaxed)
-}
-
-#[cfg(test)]
-fn fail_hold_id_read() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static ONCE: AtomicBool = AtomicBool::new(false);
-    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_ID_READ").is_some()
-        && !ONCE.swap(true, Ordering::Relaxed)
-}
-
-#[cfg(test)]
-fn fail_pin_before_done() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static ONCE: AtomicBool = AtomicBool::new(false);
-    std::env::var_os("SIM_WORLD_NATIVE_FAIL_PIN_BEFORE_DONE").is_some()
-        && !ONCE.swap(true, Ordering::Relaxed)
 }
 
 fn restore(dir: &File, name: &str) -> bool {
@@ -554,7 +555,7 @@ fn read_hold_id(dir: &File, name: &str) -> HoldRead {
 
 pub(super) fn open_named(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
     #[cfg(test)]
-    if fail_visible_done(dir, name) {
+    if hooks::fail_visible_done(dir, name) {
         return Err(Errno::IO);
     }
     let fd = openat(
@@ -578,28 +579,9 @@ fn record_stat(fd: &rustix::fd::OwnedFd) -> Result<rustix::fs::Stat, Errno> {
     fstat(fd)
 }
 
-// A readable done is reported as an IO failure, so close_repair
-// classifies the relinked name as unreadable.
-#[cfg(test)]
-fn fail_visible_done(dir: &File, name: &str) -> bool {
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HELD_DONE_READ").is_none() {
-        return false;
-    }
-    let Ok(fd) = openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return false;
-    };
-    let mut bytes = [0_u8; 5];
-    File::from(fd).read(&mut bytes).ok() == Some(5) && &bytes == b"done "
-}
-
 fn open_hold(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
     #[cfg(test)]
-    if fail_hold_id_read() {
+    if hooks::fail_hold_id_read() {
         return Err(Errno::IO);
     }
     let fd = openat(

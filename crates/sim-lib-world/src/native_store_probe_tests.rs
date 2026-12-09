@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+#[test]
+fn restored_bytes_survive_a_failed_release() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::probe_tests::restored_bytes_survive_a_failed_release";
+    failed_open_write_drops_the_public_name(name);
+    failed_restore_retries_the_done(name);
+    path_reopen_keeps_the_restored_done(name);
+    four_collisions_still_see_the_refusal(name);
+    same_inode_rename_drops_the_public_name(name);
+}
+
+fn failed_open_write_drops_the_public_name(name: &str) {
+    let dir = super::scratch("replace-open");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_REPLACE_OPEN", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !read_repair(&dir).starts_with(b"done "),
+        "a failed open write left the public done: {:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"done "),
+        "the hold lost the done: {:?}",
+        hold_bytes(&dir)
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn failed_restore_retries_the_done(name: &str) {
+    let dir = super::scratch("replace-done");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC_ONCE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_REPLACE_DONE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let public = read_repair(&dir);
+    let hold = hold_bytes(&dir);
+    assert!(
+        !public.starts_with(b"open ") && !hold.starts_with(b"open "),
+        "a failed rollback left open: public={public:?} hold={hold:?}"
+    );
+    assert!(
+        hold.starts_with(b"done "),
+        "the retried restore lost done: public={public:?} hold={hold:?}"
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn path_reopen_keeps_the_restored_done(name: &str) {
+    let dir = super::scratch("path-kept");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let opened = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&opened, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "{:?}",
+        read_repair(&dir)
+    );
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_REPLACE_OPEN", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC_ONCE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RENAME", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let public = read_repair(&dir);
+    let hold = hold_bytes(&dir);
+    assert!(
+        public.starts_with(b"done "),
+        "path reopen cleared the restored done: public={public:?} hold={hold:?}"
+    );
+    assert!(
+        hold.starts_with(b"open "),
+        "the prior open hold was replaced: public={public:?} hold={hold:?}"
+    );
+    let public_meta = fs::metadata(dir.join("repair-deliver-native")).expect("public");
+    let hold_meta = fs::metadata(dir.join("repair-deliver-native.hold")).expect("hold");
+    assert_ne!(
+        (public_meta.dev(), public_meta.ino()),
+        (hold_meta.dev(), hold_meta.ino()),
+        "the restored done and the prior open share an inode"
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn four_collisions_still_see_the_refusal(name: &str) {
+    let dir = super::scratch("probe-four");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_EXIST_FOUR", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "four collisions hid the refusal: {:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "the refusal left the hold"
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn same_inode_rename_drops_the_public_name(name: &str) {
+    let dir = super::scratch("rename-same");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_BODY_STAT", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "a same-inode rename left the public done"
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"done "),
+        "the hold lost the done: {:?}",
+        hold_bytes(&dir)
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn finished_done(dir: &Path, name: &str) {
+    deliver(dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        read_repair(dir).starts_with(b"done "),
+        "{:?}",
+        read_repair(dir)
+    );
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+}
+
+fn deliver(dir: &Path, name: &str) {
+    let first = super::fact(&super::spawn(dir, "native", name));
+    assert_eq!(super::value(&first, "tag"), "world/deliver-v1");
+    assert_eq!(super::value(&first, "noop"), "false");
+}
+
+fn read_repair(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("repair-deliver-native")).unwrap_or_default()
+}
+
+fn hold_bytes(dir: &Path) -> Vec<u8> {
+    fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default()
+}
+
+fn assert_unsettled(dir: &Path, name: &str) {
+    let fresh = super::fact(&super::spawn(dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+}
