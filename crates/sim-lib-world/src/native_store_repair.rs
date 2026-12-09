@@ -88,6 +88,7 @@ fn take_prepared() -> Prepared {
 }
 
 pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
+    crate::converge::caller_journal::clear_carried_owned();
     crate::converge::caller_journal::clear_staged();
     crate::converge::caller_journal::clear_published();
     crate::converge::caller_journal::note_open_repair(None);

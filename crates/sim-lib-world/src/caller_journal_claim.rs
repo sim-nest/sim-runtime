@@ -19,6 +19,14 @@ pub(crate) enum JournalState {
 }
 
 pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_JOURNAL").is_some() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        if CALLS.fetch_add(1, Ordering::Relaxed) > 0 {
+            return JournalState::Unreadable;
+        }
+    }
     let root = match super::bind() {
         super::Bind::Directory(root) => root,
         super::Bind::Memory | super::Bind::Unavailable => return JournalState::Absent,
@@ -60,6 +68,7 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
         return JournalState::Unreadable;
     }
     if super::bind::names(&journal, kind, case, None) {
+        CARRIED_OWNED.with(|cell| cell.set(true));
         JournalState::Owned
     } else {
         JournalState::Unreadable
@@ -68,6 +77,15 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
 
 thread_local! {
     static OWNED_READY: Cell<bool> = const { Cell::new(false) };
+    static CARRIED_OWNED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn clear_carried_owned() {
+    CARRIED_OWNED.with(|cell| cell.set(false));
+}
+
+fn carried_owned() -> bool {
+    CARRIED_OWNED.with(|cell| cell.get())
 }
 
 pub(super) fn clear_owned_ready() {
@@ -79,7 +97,12 @@ pub(super) fn clear_owned_ready() {
 /// A first install is absent here and may publish directly. An empty
 /// republish of that owned journal records open before the append.
 pub(crate) fn note_owned_journal(ready: bool, kind: &str, case: &str) {
-    let owned = ready && matches!(journal_state(kind, case), JournalState::Owned);
+    let owned = ready
+        && match journal_state(kind, case) {
+            JournalState::Owned => true,
+            JournalState::Unreadable => carried_owned(),
+            JournalState::Absent | JournalState::Empty => false,
+        };
     OWNED_READY.with(|cell| cell.set(owned));
 }
 

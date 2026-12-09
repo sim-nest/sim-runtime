@@ -189,7 +189,9 @@ pub(crate) use bind::{
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
-pub(crate) use journal_claim::{JournalState, journal_state, note_owned_journal};
+pub(crate) use journal_claim::{
+    JournalState, clear_carried_owned, journal_state, note_owned_journal,
+};
 
 #[cfg(test)]
 mod tests {

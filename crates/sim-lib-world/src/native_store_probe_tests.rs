@@ -592,6 +592,80 @@ fn a_lost_plain_journal_is_not_zero_work() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn an_unreadable_second_journal_is_not_zero_work() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name =
+        "converge::native_store::tests::probe_tests::an_unreadable_second_journal_is_not_zero_work";
+    let dir = super::scratch("lost-second");
+    let wrote = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&wrote, "tag"), "world/deliver-v1", "{wrote}");
+    assert_eq!(super::value(&wrote, "noop"), "false", "{wrote}");
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "plain delivery left a repair"
+    );
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "plain delivery left a hold"
+    );
+    let replay = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&replay, "tag"), "world/deliver-v1", "{replay}");
+    assert_eq!(super::value(&replay, "noop"), "true", "{replay}");
+    assert_eq!(super::value(&replay, "reason"), "-", "{replay}");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_SECOND_JOURNAL", "1"),
+            ("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(
+        super::value(&failed, "tag"),
+        "world/deliver-gap-v1",
+        "{failed}"
+    );
+    assert_eq!(
+        super::value(&failed, "reason"),
+        "native-unretained",
+        "{failed}"
+    );
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "the unreadable sample did not record open: {:?}",
+        read_repair(&dir)
+    );
+    let journal = dir.join("caller").join("deliver").join("native");
+    assert!(journal.is_dir(), "the retry did not publish the journal");
+    assert!(
+        fs::read_dir(&journal).expect("journal").next().is_some(),
+        "the republished journal is empty"
+    );
+    let cold = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&cold, "tag"), "world/deliver-gap-v1", "{cold}");
+    assert_eq!(
+        super::value(&cold, "reason"),
+        "native-uncommitted",
+        "{cold}"
+    );
+    assert_eq!(super::value(&cold, "noop"), "-", "{cold}");
+    let _ = fs::remove_dir_all(dir);
+}
+
 fn assert_unsettled(dir: &Path, name: &str) {
     let fresh = super::fact(&super::spawn(dir, "fixed", name));
     assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");

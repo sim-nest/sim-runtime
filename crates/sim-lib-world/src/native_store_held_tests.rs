@@ -350,6 +350,70 @@ fn a_provisional_done_does_not_refuse_before_the_lock() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_held_directory_blocks_the_publication_open() {
+    if std::env::var_os("SIM_WORLD_NATIVE_CHANGE").is_some() {
+        let change = std::env::var("SIM_WORLD_NATIVE_CHANGE").expect("change");
+        super::super::print_record(
+            &crate::deliver::command(&["native".to_owned(), change]).expect("scoped"),
+        );
+        return;
+    }
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_held_directory_blocks_the_publication_open");
+    let dir = super::super::scratch("held-directory");
+    let prime = run_native(&dir, &name, &[]);
+    let prime_line = super::native_lines(&prime).pop().expect("prime");
+    assert_eq!(super::super::value(&prime_line, "noop"), "false");
+    assert!(!dir.join("repair-deliver-native").exists());
+    let mut writer = spawn_named(
+        &dir,
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_MARK_PUBLISH", "1"),
+        ],
+    );
+    wait_marker(&dir, &mut writer, "cooperate-arrived-0", "append");
+    assert!(repair_body(&dir).is_empty());
+    let aside = dir.join(".lock-aside");
+    fs::rename(dir.join(".lock"), &aside).expect("hide lock");
+    let change = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut named = spawn_scoped(&dir, &name, change);
+    wait_marker(&dir, &mut named, "held-arrived-0", "scoped");
+    fs::rename(&aside, dir.join(".lock")).expect("restore lock");
+    fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release writer");
+    wait_marker(&dir, &mut writer, "publish-entered", "append");
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(1) {
+        assert!(writer.try_wait().expect("poll").is_none());
+        assert!(repair_body(&dir).is_empty());
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    fs::write(dir.join("held-release-0"), b"1\n").expect("release flock");
+    assert!(
+        named.wait().expect("named").success(),
+        "{}",
+        text(&dir.join("scoped-err"))
+    );
+    assert!(
+        writer.wait().expect("writer").success(),
+        "{}",
+        text(&dir.join("append-err"))
+    );
+    let writer_line = result_of(&dir.join("append-out"));
+    assert_eq!(
+        super::super::value(&writer_line, "reason"),
+        "native-unretained"
+    );
+    assert!(repair_body(&dir).starts_with(b"open "));
+    let _ = fs::remove_dir_all(dir);
+}
+
 pub(super) fn run_failed_finish() {
     let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
     let prime = native_child(&dir, &[]);
@@ -607,4 +671,22 @@ fn spawn_named(dir: &std::path::Path, test: &str, env: &[(&str, &str)]) -> std::
         command.env(key, value);
     }
     command.spawn().expect(role)
+}
+
+fn spawn_scoped(dir: &std::path::Path, test: &str, change: &str) -> std::process::Child {
+    Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "native")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .env("SIM_WORLD_NATIVE_CHANGE", change)
+        .env("SIM_WORLD_NATIVE_PAUSE_HELD", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            fs::File::create(dir.join("scoped-out")).expect("out"),
+        ))
+        .stderr(Stdio::from(
+            fs::File::create(dir.join("scoped-err")).expect("err"),
+        ))
+        .spawn()
+        .expect("scoped")
 }

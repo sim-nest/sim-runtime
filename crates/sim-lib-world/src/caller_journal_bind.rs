@@ -270,7 +270,10 @@ pub(super) fn commit_payload(
     // The held file keeps the publication flock until this drop.
     // Reading it is what stops the lock fd from looking unused.
     match &stored.hold {
-        NativeHold::Lock(file) | NativeHold::State(file) => {
+        NativeHold::Lock(lock, dir) => {
+            let _ = (lock, dir);
+        }
+        NativeHold::State(file) => {
             let _ = file;
         }
     }
@@ -308,7 +311,7 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
 }
 
 enum NativeHold {
-    Lock(std::fs::File),
+    Lock(std::fs::File, std::fs::File),
     State(std::fs::File),
 }
 
@@ -343,10 +346,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
         }
         LockLookup::Present => {
             let lock = super::super::native_store::lock_file(&dir, true)?;
-            // The absent path blocks every pending done. A present lock
-            // still publishes the same-inode done so a lost confirmation
-            // can rewrite that id to open. A prepared open does not
-            // publish while another attempt's hold keeps the body.
+            flock(&dir, FlockOperation::LockExclusive).ok()?;
             let (blocks, done, open) = super::super::native_store::unlocked_blocks(
                 &dir,
                 kind,
@@ -358,7 +358,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
                 None
             } else {
                 Some(Stored {
-                    hold: NativeHold::Lock(lock),
+                    hold: NativeHold::Lock(lock, dir),
                     done,
                     open,
                 })
