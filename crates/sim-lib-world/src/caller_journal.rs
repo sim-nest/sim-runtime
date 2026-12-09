@@ -94,8 +94,17 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         return false;
     };
     let intended = bind::intended_payload(kind, case, change);
-    bind::commit_payload(&journal, root, kind, case, change)
-        || open(&dir).is_some_and(|reopened| bind::head_matches(&reopened, &intended))
+    if bind::commit_payload(&journal, root, kind, case, change) {
+        return true;
+    }
+    let Some(reopened) = open(&dir) else {
+        return false;
+    };
+    // A present head was refused. An empty head is classified again
+    // under the publication lock and can record open before it appends.
+    bind::head_matches(&reopened, &intended)
+        || (matches!(reopened.head(), Ok(None))
+            && bind::commit_payload(&reopened, root, kind, case, change))
 }
 
 fn one_match(

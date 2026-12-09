@@ -75,6 +75,54 @@ fn a_lost_verified_journal_is_not_zero_work() {
 }
 
 #[test]
+fn a_lost_plain_head_is_recovered_under_the_lock() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = test_name("a_lost_plain_head_is_recovered_under_the_lock");
+    let dir = super::super::scratch("lost-plain-head");
+    assert_plain_delivery(&dir, &name);
+    let wrote = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD", "1")],
+    ));
+    assert_eq!(
+        super::super::value(&wrote, "tag"),
+        "world/deliver-v1",
+        "{wrote}"
+    );
+    let repair = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
+    assert!(
+        repair.starts_with(b"done "),
+        "the recovery did not close open: {repair:?}"
+    );
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Plain => {}
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            panic!("generation {found} is not the recovered plain head");
+        }
+        crate::converge::caller_journal::Bound::Unreadable => {
+            panic!("the recovered directory is not the plain head");
+        }
+    }
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_fresh_change_does_not_inherit_an_open_repair() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {
@@ -311,12 +359,17 @@ fn run_note_rebuild() {
     super::wait_file(&dir.join("note-arrived-0"));
     let journal = dir.join("caller").join("deliver").join("native");
     fs::remove_dir_all(&journal).expect("drop verified journal");
-    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
-    assert!(journal.is_dir(), "the second writer did not republish");
+    assert!(!journal.exists(), "the lookup directory is still present");
     fs::write(dir.join("note-release-0"), b"1\n").expect("note release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
+    assert!(
+        !journal.exists(),
+        "the retry reached finish only after the directory returned"
+    );
+    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
     super::wait_file(&dir.join("cooperate-finish-arrived-2"));
-    fs::write(dir.join("cooperate-finish-release-2"), b"1\n").expect("retry finish");
+    assert!(journal.is_dir(), "the second writer did not republish");
+    fs::write(dir.join("cooperate-finish-release-1"), b"1\n").expect("retry finish");
     let retry_record = retry.join().expect("retry join");
     fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
     let first_record = first.join().expect("first join");

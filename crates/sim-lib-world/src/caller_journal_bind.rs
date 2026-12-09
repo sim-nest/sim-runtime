@@ -61,6 +61,10 @@ pub(crate) fn published_is_current(root: &std::path::Path, kind: &str, case: &st
 fn plain_head_names(root: &std::path::Path, kind: &str, case: &str) -> bool {
     #[cfg(test)]
     drop_plain_journal(root, kind, case);
+    #[cfg(test)]
+    if super::journal_claim::skip_plain_lookup() {
+        return false;
+    }
     if crate::converge::native_store::open_state(root, false).is_none() {
         return false;
     }
@@ -200,6 +204,10 @@ pub(super) fn commit_payload(
     let Ok(head) = journal.head() else {
         return false;
     };
+    #[cfg(test)]
+    if head.is_some() {
+        super::journal_claim::arm_lost_head();
+    }
     if head.is_some() && !names(journal, kind, case, change) {
         return false;
     }
@@ -327,7 +335,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
     match lock_lookup(&dir) {
         LockLookup::Absent => {
             #[cfg(test)]
-            pause_absent();
+            super::journal_claim::pause_absent();
             flock(&dir, FlockOperation::LockExclusive).ok()?;
             // The record parser classifies under this flock. A
             // remembered id is not that classification.
@@ -385,29 +393,6 @@ fn lock_lookup(dir: &std::fs::File) -> LockLookup {
         Err(rustix::io::Errno::NOENT) => LockLookup::Absent,
         Err(_) => LockLookup::Failed,
     }
-}
-
-#[cfg(test)]
-fn pause_absent() {
-    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_ABSENT").is_none() {
-        return;
-    }
-    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
-        return;
-    };
-    let root = std::path::PathBuf::from(root);
-    let _ = std::fs::write(root.join("absent-arrived"), b"1\n");
-    let started = std::time::Instant::now();
-    loop {
-        if root.join("absent-release").exists() {
-            break;
-        }
-        if started.elapsed() > std::time::Duration::from_secs(20) {
-            panic!("absent release timed out");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    let _ = std::fs::write(root.join("absent-blocking"), b"1\n");
 }
 
 #[cfg(test)]
@@ -498,6 +483,10 @@ pub(super) fn names(
     case: &str,
     change: Option<&str>,
 ) -> bool {
+    #[cfg(test)]
+    if change.is_none() {
+        super::journal_claim::drop_named_journal(kind, case);
+    }
     let Some(actual) = payload_bytes(journal) else {
         return false;
     };

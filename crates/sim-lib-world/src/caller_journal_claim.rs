@@ -141,6 +141,63 @@ pub(super) fn owned_ready() -> bool {
     OWNED_READY.with(|cell| cell.get())
 }
 
+/// The first plain lookup of a lost-head retry is not the publication.
+#[cfg(test)]
+pub(super) fn skip_plain_lookup() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOSE_AFTER_HEAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Arms the next plain payload read to remove the journal.
+#[cfg(test)]
+pub(super) fn arm_lost_head() {
+    if std::env::var_os("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD").is_some() {
+        LOSE_AFTER_HEAD.with(|cell| cell.set(true));
+    }
+}
+
+/// Removes the plain journal after the writer has already seen its head.
+#[cfg(test)]
+pub(super) fn drop_named_journal(kind: &str, case: &str) {
+    if !LOSE_AFTER_HEAD.with(|cell| cell.replace(false)) {
+        return;
+    }
+    let super::Bind::Directory(root) = super::bind() else {
+        return;
+    };
+    let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+}
+
+#[cfg(test)]
+pub(super) fn pause_absent() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_ABSENT").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("absent-arrived"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("absent-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("absent release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = std::fs::write(root.join("absent-blocking"), b"1\n");
+}
+
 /// The locked classification agrees with the id prepared before the lock.
 pub(super) fn locked_open_matches(prepared: Option<u64>, classified: Option<u64>) -> bool {
     let same = prepared.is_none_or(|id| classified == Some(id));
