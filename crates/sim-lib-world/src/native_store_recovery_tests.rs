@@ -12,120 +12,257 @@ use std::sync::Arc;
 
 use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal, JournalHead};
 
-#[test]
-fn a_rival_plain_head_survives_the_empty_retry() {
+fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {
             super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
-            return;
+            true
         }
         Some("fixed") => {
             super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
-            return;
+            true
         }
         Some(other) => panic!("unexpected child {other}"),
-        None => {}
+        None => false,
+    }
+}
+
+#[test]
+fn a_rival_plain_head_survives_the_empty_retry() {
+    if child_delivery() {
+        return;
     }
     let name = test_name("a_rival_plain_head_survives_the_empty_retry");
-    let dir = super::super::scratch("rival-plain-head");
-    assert_plain_delivery(&dir, &name);
-    let mut retry = PauseChild::spawn(&dir, &name);
+    assert_rival_kept(
+        &name,
+        "rival-plain-head",
+        "SIM_WORLD_NATIVE_PAUSE_ABSENT",
+        "absent-arrived",
+        "absent-release",
+        true,
+        false,
+    );
+}
+
+#[test]
+fn a_rival_before_the_empty_read_is_not_success() {
+    if child_delivery() {
+        return;
+    }
+    let name = test_name("a_rival_before_the_empty_read_is_not_success");
+    assert_rival_kept(
+        &name,
+        "rival-before-read",
+        "SIM_WORLD_NATIVE_PAUSE_EMPTY",
+        "empty-arrived",
+        "empty-release",
+        true,
+        false,
+    );
+}
+
+#[test]
+fn an_empty_observation_does_not_adopt_a_later_head() {
+    if child_delivery() {
+        return;
+    }
+    let name = test_name("an_empty_observation_does_not_adopt_a_later_head");
+    assert_rival_kept(
+        &name,
+        "empty-observation",
+        "SIM_WORLD_NATIVE_PAUSE_ABSENT",
+        "absent-arrived",
+        "absent-release",
+        false,
+        true,
+    );
+}
+
+fn assert_rival_kept(
+    name: &str,
+    label: &str,
+    pause: &str,
+    arrived: &str,
+    release: &str,
+    lose_head: bool,
+    drop_journal: bool,
+) {
+    let dir = super::super::scratch(label);
+    assert_plain_delivery(&dir, name);
+    let mut retry = PauseChild::spawn(&dir, name, pause, arrived, lose_head, drop_journal);
     retry.wait_arrived();
-    let rival = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    let rival = super::super::fact(&super::super::spawn(&dir, "native", name));
     assert_eq!(
         super::super::value(&rival, "tag"),
         "world/deliver-v1",
-        "{rival}"
+        "{label} {rival}"
     );
-    assert_eq!(super::super::value(&rival, "noop"), "false", "{rival}");
+    assert_eq!(
+        super::super::value(&rival, "noop"),
+        "false",
+        "{label} {rival}"
+    );
     let before = plain_head(&dir);
-    fs::write(dir.join("absent-release"), b"1\n").expect("release");
+    fs::write(dir.join(release), b"1\n").expect("release");
     let wrote = super::super::fact(&retry.finish());
     assert_eq!(
         super::super::value(&wrote, "tag"),
         "world/deliver-gap-v1",
-        "{wrote}"
+        "{label} {wrote}"
     );
     assert_eq!(
         super::super::value(&wrote, "reason"),
         "native-unretained",
-        "{wrote}"
+        "{label} {wrote}"
     );
-    let after = plain_head(&dir);
-    assert_eq!(after, before, "retry appended over the rival head");
-    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
-    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
-    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert_eq!(
+        plain_head(&dir),
+        before,
+        "{label} appended over the rival head"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", name));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{label} {cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{label} {cold}");
     let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn a_observed_mismatch_is_not_a_missing_head() {
-    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("native") => {
-            super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
-            return;
-        }
-        Some("fixed") => {
-            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
-            return;
-        }
-        Some(other) => panic!("unexpected child {other}"),
-        None => {}
+    if child_delivery() {
+        return;
     }
     let name = test_name("a_observed_mismatch_is_not_a_missing_head");
     let healthy = super::super::scratch("mismatch-healthy");
     assert_plain_delivery(&healthy, &name);
     let _ = fs::remove_dir_all(healthy);
-    assert_mismatch_refuses(&name, false);
-    assert_mismatch_refuses(&name, true);
+    assert_readable_mismatch(&name);
+    assert_decision_removes_mismatch(&name);
+    assert_owned_mismatch_stays_refused(&name);
 }
 
-fn assert_mismatch_refuses(name: &str, drop_after_read: bool) {
-    let label = if drop_after_read {
-        "mismatch-dropped"
-    } else {
-        "mismatch-readable"
-    };
-    let dir = super::super::scratch(label);
+fn assert_readable_mismatch(name: &str) {
+    let dir = super::super::scratch("mismatch-readable");
     plant_mismatch(&dir);
     let before = plain_head(&dir);
-    let wrote = if drop_after_read {
-        super::super::fact(&super::super::spawn_env(
-            &dir,
-            "native",
-            name,
-            &[("SIM_WORLD_NATIVE_DROP_MISMATCH", "1")],
-        ))
-    } else {
-        super::super::fact(&super::super::spawn(&dir, "native", name))
-    };
+    let wrote = super::super::fact(&super::super::spawn(&dir, "native", name));
+    assert_unretained(&wrote, "mismatch-readable");
+    assert!(
+        dir.join("caller").join("deliver").join("native").is_dir(),
+        "the readable mismatch lost its journal"
+    );
     assert_eq!(
-        super::super::value(&wrote, "tag"),
+        plain_head(&dir),
+        before,
+        "readable mismatch replaced the head"
+    );
+    assert_cold_uncommitted(&dir, name, "mismatch-readable");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn assert_decision_removes_mismatch(name: &str) {
+    let dir = super::super::scratch("mismatch-dropped");
+    let wrote = planted_at_publication(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DROP_MISMATCH", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+        ],
+    );
+    assert_unretained(&wrote, "mismatch-dropped");
+    assert!(
+        dir.join("mismatch-removed").is_file(),
+        "the publication decision did not remove the journal"
+    );
+    assert!(
+        !dir.join("caller").join("deliver").join("native").exists(),
+        "the mismatched journal survived the decision"
+    );
+    assert_cold_uncommitted(&dir, name, "mismatch-dropped");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn assert_owned_mismatch_stays_refused(name: &str) {
+    let dir = super::super::scratch("mismatch-owned");
+    let wrote = planted_at_publication(
+        &dir,
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DROP_OWNED_MISMATCH", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+        ],
+    );
+    assert_unretained(&wrote, "mismatch-owned");
+    let journal = dir.join("caller").join("deliver").join("native");
+    if journal.is_dir() {
+        assert!(
+            open_journal(&journal).head().expect("head").is_none(),
+            "publication continued after the owned mismatch"
+        );
+    }
+    assert_cold_uncommitted(&dir, name, "mismatch-owned");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn assert_unretained(wrote: &str, label: &str) {
+    assert_eq!(
+        super::super::value(wrote, "tag"),
         "world/deliver-gap-v1",
         "{label} {wrote}"
     );
     assert_eq!(
-        super::super::value(&wrote, "reason"),
+        super::super::value(wrote, "reason"),
         "native-unretained",
         "{label} {wrote}"
     );
-    let journal = dir.join("caller").join("deliver").join("native");
-    if journal.is_dir() {
-        assert_eq!(
-            plain_head(&dir),
-            before,
-            "{label} replaced the mismatched head"
-        );
-    }
-    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", name));
+}
+
+fn assert_cold_uncommitted(dir: &Path, name: &str, label: &str) {
+    let cold = super::super::fact(&super::super::spawn(dir, "fixed", name));
     assert_eq!(
         super::super::value(&cold, "reason"),
         "native-uncommitted",
         "{label} {cold}"
     );
     assert_ne!(super::super::value(&cold, "noop"), "true", "{label} {cold}");
-    let _ = fs::remove_dir_all(dir);
+}
+
+fn planted_at_publication(dir: &Path, name: &str, extra: &[(&str, &str)]) -> String {
+    let mut command = Command::new(std::env::current_exe().expect("exe"));
+    command
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "native")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    let mut writer = command.spawn().expect("writer");
+    let arrived = dir.join("cooperate-arrived-0");
+    let started = std::time::Instant::now();
+    loop {
+        if arrived.exists() {
+            break;
+        }
+        if writer.try_wait().expect("poll").is_some() {
+            let output = writer.wait_with_output().expect("output");
+            panic!("writer exited before publication: {output:?}");
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = writer.kill();
+            panic!("writer did not reach publication");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    plant_mismatch(dir);
+    fs::write(dir.join("cooperate-release"), b"1\n").expect("release");
+    let output = writer.wait_with_output().expect("wait");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "writer failed\n{stdout}\n{stderr}");
+    stdout
 }
 
 fn plant_mismatch(root: &Path) {
@@ -176,29 +313,43 @@ fn open_journal(dir: &Path) -> Journal<HostDirJournalBackend> {
 struct PauseChild {
     child: Option<Child>,
     dir: std::path::PathBuf,
+    arrived: String,
 }
 
 impl PauseChild {
-    fn spawn(dir: &Path, test: &str) -> Self {
-        let child = Command::new(std::env::current_exe().expect("exe"))
+    fn spawn(
+        dir: &Path,
+        test: &str,
+        pause: &str,
+        arrived: &str,
+        lose_head: bool,
+        drop_journal: bool,
+    ) -> Self {
+        let mut command = Command::new(std::env::current_exe().expect("exe"));
+        command
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env("SIM_WORLD_NATIVE_CHILD", "native")
             .env("SIM_WORLD_NATIVE_DIR", dir)
-            .env("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD", "1")
-            .env("SIM_WORLD_NATIVE_PAUSE_ABSENT", "1")
+            .env(pause, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("retry");
+            .stderr(Stdio::piped());
+        if lose_head {
+            command.env("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD", "1");
+        }
+        if drop_journal {
+            command.env("SIM_WORLD_NATIVE_DROP_JOURNAL", "1");
+        }
+        let child = command.spawn().expect("retry");
         Self {
             child: Some(child),
             dir: dir.to_path_buf(),
+            arrived: arrived.to_owned(),
         }
     }
 
     fn wait_arrived(&mut self) {
-        let marker = self.dir.join("absent-arrived");
+        let marker = self.dir.join(&self.arrived);
         let started = std::time::Instant::now();
         loop {
             if marker.exists() {

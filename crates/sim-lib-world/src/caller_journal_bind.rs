@@ -174,6 +174,10 @@ pub(super) enum Attempt {
     Refused,
 }
 
+pub(super) fn clear_observed_mismatch() {
+    SAW_MISMATCH.with(|cell| cell.set(false));
+}
+
 pub(super) fn commit_payload(
     journal: &Journal<HostDirJournalBackend>,
     root: &std::path::Path,
@@ -182,10 +186,23 @@ pub(super) fn commit_payload(
     change: Option<&str>,
     intended: &[u8],
 ) -> Attempt {
-    let require_empty = REQUIRE_EMPTY.with(|cell| cell.replace(false));
+    let mut require_empty = REQUIRE_EMPTY.with(|cell| cell.replace(false));
+    #[cfg(test)]
+    if require_empty {
+        super::journal_claim::pause_empty();
+    }
     let Ok(head) = journal.head() else {
         return Attempt::Refused;
     };
+    // A mismatch read before this call is final once the head is gone.
+    if SAW_MISMATCH.with(|cell| cell.get()) && head.is_none() {
+        return Attempt::Refused;
+    }
+    // The unlocked empty read is the parent. A head that appears later is not.
+    require_empty |= head.is_none();
+    if require_empty && head.is_some() {
+        return Attempt::Refused;
+    }
     #[cfg(test)]
     if head.is_some() {
         super::journal_claim::arm_lost_head();
@@ -501,7 +518,6 @@ pub(super) fn names(
         super::journal_claim::drop_named_journal(kind, case);
     }
     let Some(actual) = payload_bytes(journal) else {
-        SAW_MISMATCH.with(|cell| cell.set(false));
         return false;
     };
     let expected = super::identity(kind, case, change);
@@ -514,6 +530,10 @@ pub(super) fn names(
         SAW_MISMATCH.with(|cell| cell.set(true));
         if SEAL_MISMATCH.with(|cell| cell.get()) {
             super::journal_claim::drop_observed_mismatch(kind, case);
+        }
+        #[cfg(test)]
+        if !SEAL_MISMATCH.with(|cell| cell.get()) {
+            super::journal_claim::drop_owned_mismatch(kind, case);
         }
     }
     matched

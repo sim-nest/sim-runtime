@@ -288,11 +288,53 @@ pub(super) fn drop_observed_mismatch(kind: &str, case: &str) {
         let super::Bind::Directory(root) = super::bind() else {
             return;
         };
-        let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+        let dir = super::operation_dir(&root, kind, case, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        if !dir.exists() {
+            let _ = std::fs::write(root.join("mismatch-removed"), b"1\n");
+        }
     }
     #[cfg(not(test))]
     {
         let _ = (kind, case);
+    }
+}
+
+/// Removes a mismatch after ownership saw it and before publication.
+#[cfg(test)]
+pub(super) fn drop_owned_mismatch(kind: &str, case: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_OWNED_MISMATCH").is_none()
+        || ONCE.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let super::Bind::Directory(root) = super::bind() else {
+        return;
+    };
+    let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+}
+
+#[cfg(test)]
+pub(super) fn pause_empty() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_EMPTY").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("empty-arrived"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("empty-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("empty release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
