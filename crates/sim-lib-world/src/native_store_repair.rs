@@ -161,6 +161,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
             None => Prepared::Ready,
         });
         crate::converge::caller_journal::note_open_repair(repair.map(|(id, _)| id));
+        crate::converge::caller_journal::note_owned_journal(repair.is_none(), kind, case);
     }
     closed
 }

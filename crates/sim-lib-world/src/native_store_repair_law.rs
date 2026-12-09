@@ -350,11 +350,11 @@ pub(crate) fn unlocked_blocks(
     case: &str,
     same_done: bool,
     prepared: bool,
-) -> (bool, bool) {
-    // The pair is whether the append is blocked, and whether the
-    // admitted record is an existing done. The caller pins that
-    // classification. A later read is not a second chance.
-    // Unreadable refuses the append.
+) -> (bool, bool, Option<u64>) {
+    // The triple is whether the append is blocked, whether the
+    // admitted record is an existing done, and the open id when
+    // that record is open. The caller uses this classification.
+    // A later read is not a second chance. Unreadable refuses.
     let mut classified = None;
     // A repair this process prepared may reach the journal only when no
     // other hold still keeps a body. The same-inode done is not that
@@ -365,7 +365,7 @@ pub(crate) fn unlocked_blocks(
         let recoverable =
             matches!(record, super::Record::Done(_)) && !super::hold::foreign_hold(dir, kind, case);
         if !recoverable {
-            return (true, false);
+            return (true, false, None);
         }
         classified = Some(record);
     }
@@ -388,7 +388,15 @@ pub(crate) fn unlocked_blocks(
         _ if prepared && !same_done => false,
         _ => true,
     };
-    (blocks, !blocks && matches!(record, super::Record::Done(_)))
+    let open_id = match &record {
+        super::Record::Open(id) if !blocks => Some(*id),
+        _ => None,
+    };
+    (
+        blocks,
+        !blocks && matches!(record, super::Record::Done(_)),
+        open_id,
+    )
 }
 
 #[cfg(test)]
@@ -413,12 +421,31 @@ pub(super) fn pause_done(visible: bool) {
     }
 }
 
-pub(crate) fn pin_done(dir: &File, kind: &str, case: &str) -> bool {
-    // The caller already classified this record as done under the
-    // publication lock. There is no second read. A failed link
-    // refuses the append, so a cold reader cannot treat that done
-    // as zero work.
-    super::hold::pin_same(dir, kind, case)
+pub(crate) fn pin_done(dir: &File, kind: &str, case: &str, absent: bool) -> bool {
+    if !absent {
+        // The caller already classified this record as done under the
+        // publication lock. There is no second read. A failed link
+        // refuses the append, so a cold reader cannot treat that done
+        // as zero work.
+        return super::hold::pin_same(dir, kind, case);
+    }
+    // An empty unscoped republish has no done to pin. Record open
+    // before the append. A failed finish leaves that open, so a cold
+    // reader cannot treat the new journal as zero work.
+    let Some(id) = super::hold::next_id(dir, kind, case, 0) else {
+        return false;
+    };
+    let wrote = super::store(
+        dir,
+        &super::record_name(kind, case),
+        &format!("open {id}\n"),
+    );
+    if !wrote {
+        return false;
+    }
+    super::set_prepared(super::Prepared::Open(id));
+    crate::converge::caller_journal::note_open_repair(Some(id));
+    true
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {

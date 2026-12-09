@@ -9,6 +9,8 @@
 //! Repair tracking refuses that call instead of treating it as a first
 //! install.
 
+use std::cell::Cell;
+
 pub(crate) enum JournalState {
     Owned,
     Absent,
@@ -62,4 +64,46 @@ pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
     } else {
         JournalState::Unreadable
     }
+}
+
+thread_local! {
+    static OWNED_READY: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn clear_owned_ready() {
+    OWNED_READY.with(|cell| cell.set(false));
+}
+
+/// Remembers that preparation already owned this journal.
+///
+/// A first install is absent here and may publish directly. An empty
+/// republish of that owned journal records open before the append.
+pub(crate) fn note_owned_journal(ready: bool, kind: &str, case: &str) {
+    let owned = ready && matches!(journal_state(kind, case), JournalState::Owned);
+    OWNED_READY.with(|cell| cell.set(owned));
+}
+
+pub(super) fn owned_ready() -> bool {
+    OWNED_READY.with(|cell| cell.get())
+}
+
+/// The locked classification agrees with the id prepared before the lock.
+pub(super) fn locked_open_matches(prepared: Option<u64>, classified: Option<u64>) -> bool {
+    let same = prepared.is_none_or(|id| classified == Some(id));
+    #[cfg(test)]
+    if same && prepared.is_some() {
+        mark_locked_open();
+    }
+    same
+}
+
+#[cfg(test)]
+fn mark_locked_open() {
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let _ = std::fs::write(
+        std::path::Path::new(&root).join("locked-open-matched"),
+        b"1\n",
+    );
 }

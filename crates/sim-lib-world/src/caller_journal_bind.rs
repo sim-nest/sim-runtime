@@ -159,6 +159,7 @@ fn pause_note() {
 
 pub(crate) fn note_open_repair(id: Option<u64>) {
     OPEN_REPAIR.with(|cell| cell.set(id));
+    super::journal_claim::clear_owned_ready();
 }
 
 pub(super) fn open_repair() -> Option<u64> {
@@ -220,19 +221,24 @@ pub(super) fn commit_payload(
     let Some(stored) = hold_native(root, kind, case) else {
         return false;
     };
-    if let Some(id) = open_repair()
-        && !super::repair_is_open(root, kind, case, id)
-    {
+    if !super::journal_claim::locked_open_matches(open_repair(), stored.open) {
         return false;
     }
     let Ok(head) = journal.head() else {
         return false;
     };
-    // The pin uses this head, the same one the append publishes.
-    // An empty unscoped head pins the done classified under the
-    // lock. A named change must not pin that done. A failed read
-    // never reaches this point.
-    if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case) {
+    // Empty unscoped head pins a locked done, or records open when
+    // this attempt already owned the journal and no repair is open.
+    if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case, false) {
+        return false;
+    }
+    if change.is_none()
+        && head.is_none()
+        && !stored.done
+        && super::journal_claim::owned_ready()
+        && open_repair().is_none()
+        && !pin_done(root, kind, case, true)
+    {
         return false;
     }
     let Ok(lease) = journal.acquire_lease() else {
@@ -309,6 +315,7 @@ enum NativeHold {
 struct Stored {
     hold: NativeHold,
     done: bool,
+    open: Option<u64>,
 }
 
 fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored> {
@@ -320,7 +327,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
             flock(&dir, FlockOperation::LockExclusive).ok()?;
             // The record parser classifies under this flock. A
             // remembered id is not that classification.
-            let (blocks, done) =
+            let (blocks, done, open) =
                 super::super::native_store::unlocked_blocks(&dir, kind, case, true, false);
             if blocks {
                 None
@@ -330,6 +337,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
                 Some(Stored {
                     hold: NativeHold::State(dir),
                     done,
+                    open,
                 })
             }
         }
@@ -339,7 +347,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
             // still publishes the same-inode done so a lost confirmation
             // can rewrite that id to open. A prepared open does not
             // publish while another attempt's hold keeps the body.
-            let (blocks, done) = super::super::native_store::unlocked_blocks(
+            let (blocks, done, open) = super::super::native_store::unlocked_blocks(
                 &dir,
                 kind,
                 case,
@@ -352,6 +360,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
                 Some(Stored {
                     hold: NativeHold::Lock(lock),
                     done,
+                    open,
                 })
             }
         }
@@ -436,11 +445,11 @@ fn mark_publish_reached() {
     let _ = std::fs::write(std::path::Path::new(&root).join("publish-entered"), b"1\n");
 }
 
-fn pin_done(root: &std::path::Path, kind: &str, case: &str) -> bool {
+fn pin_done(root: &std::path::Path, kind: &str, case: &str, absent: bool) -> bool {
     let Some(dir) = super::super::native_store::open_state(root, false) else {
         return false;
     };
-    super::super::native_store::pin_done(&dir, kind, case)
+    super::super::native_store::pin_done(&dir, kind, case, absent)
 }
 
 #[cfg(test)]

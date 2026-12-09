@@ -242,6 +242,114 @@ fn a_failed_finish_does_not_authorize_the_append() {
     let _ = fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_provisional_done_does_not_refuse_before_the_lock() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("a_provisional_done_does_not_refuse_before_the_lock");
+    let dir = super::super::scratch("restored-open");
+    let prime = run_native(&dir, &name, &[]);
+    let prime_line = super::native_lines(&prime).pop().expect("prime");
+    assert_eq!(
+        super::super::value(&prime_line, "noop"),
+        "false",
+        "{prime_line}"
+    );
+    assert!(
+        !dir.join("repair-deliver-native").exists(),
+        "prime left a repair"
+    );
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "prime left a hold"
+    );
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let mut finisher = spawn_named(
+        &dir,
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_DONE", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+        ],
+    );
+    wait_marker(&dir, &mut finisher, "cooperate-finish-arrived-0", "finish");
+    let open_body = repair_body(&dir);
+    assert!(open_body.starts_with(b"open "), "{open_body:?}");
+    let id = record_id(&open_body, "open ");
+    let mut writer = spawn_named(
+        &dir,
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"),
+        ],
+    );
+    wait_marker(&dir, &mut writer, "cooperate-arrived-0", "append");
+    fs::write(dir.join("cooperate-finish-release-0"), b"1\n").expect("release finish");
+    wait_marker(&dir, &mut finisher, "done-visible", "finish");
+    let done_body = format!("done {id}\n").into_bytes();
+    assert_eq!(
+        repair_body(&dir),
+        done_body,
+        "provisional done changed the id"
+    );
+    assert!(dir.join(".lock").exists(), "named lock missing");
+    fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release writer");
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(1) {
+        assert!(
+            writer.try_wait().expect("writer poll").is_none(),
+            "writer refused before the restore\n{}",
+            text(&dir.join("append-out"))
+        );
+        assert!(
+            !dir.join("locked-open-matched").exists(),
+            "writer decided before the finisher released the lock"
+        );
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    fs::write(dir.join("done-release"), b"1\n").expect("release done");
+    let finish_status = finisher.wait().expect("finisher");
+    assert!(
+        finish_status.success(),
+        "finisher panicked\n{}",
+        text(&dir.join("finish-err"))
+    );
+    wait_marker(&dir, &mut writer, "locked-open-matched", "append");
+    let append_status = writer.wait().expect("writer");
+    assert!(
+        append_status.success(),
+        "writer panicked\n{}",
+        text(&dir.join("append-err"))
+    );
+    let finish_line = result_of(&dir.join("finish-out"));
+    let writer_line = result_of(&dir.join("append-out"));
+    assert_eq!(
+        super::super::value(&finish_line, "reason"),
+        "native-unretained",
+        "{finish_line}"
+    );
+    assert_eq!(
+        super::super::value(&writer_line, "tag"),
+        "world/deliver-v1",
+        "{writer_line}"
+    );
+    assert_eq!(
+        super::super::value(&writer_line, "noop"),
+        "false",
+        "{writer_line}"
+    );
+    assert_eq!(
+        repair_body(&dir),
+        done_body,
+        "writer did not keep the restored id"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
 pub(super) fn run_failed_finish() {
     let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
     let prime = native_child(&dir, &[]);
@@ -439,4 +547,64 @@ fn exact_test() -> String {
 
 fn test_name(name: &str) -> String {
     format!("converge::native_store::tests::generation_tests::held::{name}")
+}
+
+fn record_id(body: &[u8], prefix: &str) -> u64 {
+    let text = std::str::from_utf8(body).unwrap_or("");
+    text.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .and_then(|rest| rest.parse().ok())
+        .expect("record id")
+}
+
+fn result_of(path: &std::path::Path) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    super::native_lines(&text).pop().unwrap_or_default()
+}
+
+fn run_native(dir: &std::path::Path, test: &str, env: &[(&str, &str)]) -> String {
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "native")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(Stdio::null());
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("native child");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "native child failed\n{stdout}\n{stderr}"
+    );
+    stdout
+}
+
+fn spawn_named(dir: &std::path::Path, test: &str, env: &[(&str, &str)]) -> std::process::Child {
+    let role = if env
+        .iter()
+        .any(|(key, _)| *key == "SIM_WORLD_NATIVE_COOPERATE_FINISH")
+    {
+        "finish"
+    } else {
+        "append"
+    };
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", "native")
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            fs::File::create(dir.join(format!("{role}-out"))).expect("out"),
+        ))
+        .stderr(Stdio::from(
+            fs::File::create(dir.join(format!("{role}-err"))).expect("err"),
+        ));
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command.spawn().expect(role)
 }

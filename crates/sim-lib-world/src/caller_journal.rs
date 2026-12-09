@@ -74,11 +74,6 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
     }
-    if let Some(id) = bind::open_repair()
-        && !repair_is_open(root, kind, case, id)
-    {
-        return false;
-    }
     let dir = operation_dir(root, kind, case, change);
     #[cfg(test)]
     bind::drop_owned_journal(&dir);
@@ -138,11 +133,6 @@ fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
     Some(Journal::new(backend))
 }
 
-fn repair_is_open(root: &Path, kind: &str, case: &str, id: u64) -> bool {
-    let path = root.join(format!("repair-{kind}-{case}"));
-    std::fs::read(&path).is_ok_and(|bytes| bytes == format!("open {id}\n").into_bytes())
-}
-
 fn operation_dir(root: &Path, kind: &str, case: &str, change: Option<&str>) -> PathBuf {
     let mut path = root.join("caller").join(kind).join(case);
     if let Some(id) = change {
@@ -199,7 +189,7 @@ pub(crate) use bind::{
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
-pub(crate) use journal_claim::{JournalState, journal_state};
+pub(crate) use journal_claim::{JournalState, journal_state, note_owned_journal};
 
 #[cfg(test)]
 mod tests {
