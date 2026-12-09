@@ -94,17 +94,16 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         return false;
     };
     let intended = bind::intended_payload(kind, case, change);
-    if bind::commit_payload(&journal, root, kind, case, change) {
-        return true;
+    match bind::commit_payload(&journal, root, kind, case, change, &intended) {
+        bind::Attempt::Published => true,
+        bind::Attempt::LostAcknowledgement => {
+            open(&dir).is_some_and(|seen| bind::head_matches(&seen, &intended))
+        }
+        bind::Attempt::MissingHead => {
+            bind::append_missing(&dir, root, kind, case, change, &intended)
+        }
+        bind::Attempt::Refused => false,
     }
-    let Some(reopened) = open(&dir) else {
-        return false;
-    };
-    // A present head was refused. An empty head is classified again
-    // under the publication lock and can record open before it appends.
-    bind::head_matches(&reopened, &intended)
-        || (matches!(reopened.head(), Ok(None))
-            && bind::commit_payload(&reopened, root, kind, case, change))
 }
 
 fn one_match(
@@ -132,7 +131,7 @@ fn entry_count(root: &Path, kind: &str, case: &str, change: Option<&str>) -> usi
         .unwrap_or(0)
 }
 
-fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
+pub(super) fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
     let port = UbuntuHostDirPort::open(dir.to_path_buf()).ok()?;
     let backend = HostDirJournalBackend::open(
         Arc::new(port),

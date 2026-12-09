@@ -123,6 +123,57 @@ fn a_lost_plain_head_is_recovered_under_the_lock() {
 }
 
 #[test]
+fn a_lost_ack_on_the_recovered_head_keeps_that_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = test_name("a_lost_ack_on_the_recovered_head_keeps_that_head");
+    let dir = super::super::scratch("lost-plain-ack");
+    assert_plain_delivery(&dir, &name);
+    let wrote = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD", "1"),
+            ("SIM_WORLD_NATIVE_LOSE_JOURNAL_ACK", "1"),
+        ],
+    ));
+    assert_eq!(
+        super::super::value(&wrote, "tag"),
+        "world/deliver-v1",
+        "{wrote}"
+    );
+    let repair = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
+    assert!(
+        repair.starts_with(b"done "),
+        "the lost acknowledgement left the repair open: {repair:?}"
+    );
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Plain => {}
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            panic!("generation {found} replaced the recovered plain head");
+        }
+        crate::converge::caller_journal::Bound::Unreadable => {
+            panic!("the recovered directory is not the plain head");
+        }
+    }
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_fresh_change_does_not_inherit_an_open_repair() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some("native") => {

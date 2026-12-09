@@ -176,6 +176,61 @@ pub(super) fn drop_named_journal(kind: &str, case: &str) {
 }
 
 #[cfg(test)]
+pub(super) fn pause_note() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_NOTE").is_none() {
+        return;
+    }
+    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TICKET: AtomicUsize = AtomicUsize::new(0);
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("note-arrived-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        let release = std::fs::read_to_string(root.join("note-release"))
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let named = root.join(format!("note-release-{ticket}")).exists();
+        if release > ticket || named {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("note release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pause_state() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_HELD").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TICKET: AtomicUsize = AtomicUsize::new(0);
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("held-arrived-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join(format!("held-release-{ticket}")).exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("held release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
 pub(super) fn pause_absent() {
     if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_ABSENT").is_none() {
         return;

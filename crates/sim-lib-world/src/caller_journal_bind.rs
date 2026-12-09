@@ -131,37 +131,7 @@ fn record_generation(kind: &str, case: &str, name: &str, digest: &str) {
 
 fn pause_before_record() {
     #[cfg(test)]
-    pause_note();
-}
-
-#[cfg(test)]
-fn pause_note() {
-    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_NOTE").is_none() {
-        return;
-    }
-    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
-        return;
-    };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static TICKET: AtomicUsize = AtomicUsize::new(0);
-    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
-    let root = std::path::PathBuf::from(root);
-    let _ = std::fs::write(root.join(format!("note-arrived-{ticket}")), b"1\n");
-    let started = std::time::Instant::now();
-    loop {
-        let release = std::fs::read_to_string(root.join("note-release"))
-            .ok()
-            .and_then(|text| text.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        let named = root.join(format!("note-release-{ticket}")).exists();
-        if release > ticket || named {
-            break;
-        }
-        if started.elapsed() > std::time::Duration::from_secs(20) {
-            panic!("note release timed out");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    super::journal_claim::pause_note();
 }
 
 pub(crate) fn note_open_repair(id: Option<u64>) {
@@ -194,52 +164,66 @@ pub(super) fn staged_already_named(kind: &str, case: &str) -> bool {
     )
 }
 
+pub(super) enum Attempt {
+    Published,
+    LostAcknowledgement,
+    MissingHead,
+    Refused,
+}
+
 pub(super) fn commit_payload(
     journal: &Journal<HostDirJournalBackend>,
     root: &std::path::Path,
     kind: &str,
     case: &str,
     change: Option<&str>,
-) -> bool {
+    intended: &[u8],
+) -> Attempt {
     let Ok(head) = journal.head() else {
-        return false;
+        return Attempt::Refused;
     };
     #[cfg(test)]
     if head.is_some() {
         super::journal_claim::arm_lost_head();
     }
+    // A readable mismatch is a refusal. A head that disappears before
+    // this attempt appends is the one recoverable missing head.
     if head.is_some() && !names(journal, kind, case, change) {
-        return false;
+        if payload_bytes(journal).is_none() {
+            return Attempt::MissingHead;
+        }
+        return Attempt::Refused;
     }
     if head.is_some() && staged_already_named(kind, case) && note_verified_current(root, kind, case)
     {
-        return true;
+        return Attempt::Published;
     }
     if head.is_some()
         && peek(kind, case).is_none()
         && crate::converge::native_store::generation_unreadable(root, kind, case)
     {
-        return false;
+        return Attempt::Refused;
     }
     if head.is_some() && peek(kind, case).is_none() && note_verified_generation(root, kind, case) {
-        return true;
+        return Attempt::Published;
     }
     if fail_journal_append() {
-        return false;
+        return Attempt::Refused;
     }
     #[cfg(test)]
     mark_publish_reached();
     let Some(stored) = hold_native(root, kind, case) else {
-        return false;
+        return Attempt::Refused;
     };
     if !super::journal_claim::locked_open_matches(open_repair(), stored.open) {
-        return false;
+        return Attempt::Refused;
     }
     let Ok(head) = journal.head() else {
-        return false;
+        return Attempt::Refused;
     };
+    // Pin refusal is precommit. The caller must not append again.
     if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case, false) {
-        return false;
+        return Attempt::Refused;
     }
     if change.is_none()
         && head.is_none()
@@ -248,17 +232,17 @@ pub(super) fn commit_payload(
         && open_repair().is_none()
         && !pin_done(root, kind, case, true)
     {
-        return false;
+        return Attempt::Refused;
     }
     let Ok(lease) = journal.acquire_lease() else {
-        return false;
+        return Attempt::Refused;
     };
-    let object = JournalObject::from_bytes(payload(kind, case, change));
+    let object = JournalObject::from_bytes(intended.to_vec());
     let (sequence, previous) = match &head {
         None => (0, None),
         Some(current) => {
             let Some(sequence) = current.sequence.checked_add(1) else {
-                return false;
+                return Attempt::Refused;
             };
             (sequence, Some(current.entry.clone()))
         }
@@ -274,7 +258,7 @@ pub(super) fn commit_payload(
         .is_ok();
     #[cfg(test)]
     if matches!(stored.hold, NativeHold::State(_)) {
-        pause_state();
+        super::journal_claim::pause_state();
     }
     // The held file keeps the publication flock until this drop.
     // Reading it is what stops the lock fd from looking unused.
@@ -287,7 +271,17 @@ pub(super) fn commit_payload(
         }
     }
     drop(stored);
-    committed && !lost_acknowledgement()
+    if !committed {
+        return Attempt::Refused;
+    }
+    // The installed head owns the staged generation. A lost
+    // acknowledgement still names that same publication.
+    note_staged(kind, case);
+    if lost_acknowledgement() {
+        Attempt::LostAcknowledgement
+    } else {
+        Attempt::Published
+    }
 }
 
 pub(super) fn intended_payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -302,14 +296,38 @@ pub(super) fn head_matches(journal: &Journal<HostDirJournalBackend>, expected: &
     payload_bytes(journal).is_some_and(|actual| actual.as_slice() == expected)
 }
 
-pub(super) fn payload(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
-    let mut bytes = super::identity(kind, case, change);
+fn note_staged(kind: &str, case: &str) {
     let Some(staged) = take_match(kind, case) else {
-        return bytes;
+        return;
     };
-    PUBLISHED.with(|cell| *cell.borrow_mut() = Some(staged.clone()));
-    extend_generation(&mut bytes, &staged.name, &staged.digest);
-    bytes
+    PUBLISHED.with(|cell| *cell.borrow_mut() = Some(staged));
+}
+
+/// Appends the original payload once when the head is missing.
+///
+/// A pin refusal and a second missing head do not append. A durable
+/// commit that loses its acknowledgement resolves against `intended`.
+pub(super) fn append_missing(
+    dir: &std::path::Path,
+    root: &std::path::Path,
+    kind: &str,
+    case: &str,
+    change: Option<&str>,
+    intended: &[u8],
+) -> bool {
+    let Some(journal) = super::open(dir) else {
+        return false;
+    };
+    if !matches!(journal.head(), Ok(None)) {
+        return false;
+    }
+    match commit_payload(&journal, root, kind, case, change, intended) {
+        Attempt::Published => true,
+        Attempt::LostAcknowledgement => {
+            super::open(dir).is_some_and(|seen| head_matches(&seen, intended))
+        }
+        Attempt::MissingHead | Attempt::Refused => false,
+    }
 }
 
 fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
@@ -345,7 +363,7 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored>
                 None
             } else {
                 #[cfg(test)]
-                pause_state();
+                super::journal_claim::pause_state();
                 Some(Stored {
                     hold: NativeHold::State(dir),
                     done,
@@ -392,31 +410,6 @@ fn lock_lookup(dir: &std::fs::File) -> LockLookup {
         Ok(_) => LockLookup::Present,
         Err(rustix::io::Errno::NOENT) => LockLookup::Absent,
         Err(_) => LockLookup::Failed,
-    }
-}
-
-#[cfg(test)]
-fn pause_state() {
-    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_HELD").is_none() {
-        return;
-    }
-    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
-        return;
-    };
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static TICKET: AtomicUsize = AtomicUsize::new(0);
-    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
-    let root = std::path::PathBuf::from(root);
-    let _ = std::fs::write(root.join(format!("held-arrived-{ticket}")), b"1\n");
-    let started = std::time::Instant::now();
-    loop {
-        if root.join(format!("held-release-{ticket}")).exists() {
-            break;
-        }
-        if started.elapsed() > std::time::Duration::from_secs(20) {
-            panic!("held release timed out");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
