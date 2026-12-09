@@ -350,19 +350,27 @@ pub(crate) fn unlocked_blocks(
     case: &str,
     same_done: bool,
     prepared: bool,
-) -> bool {
+) -> (bool, bool) {
+    // The pair is whether the append is blocked, and whether the
+    // admitted record is an existing done. The caller pins that
+    // classification. A later read is not a second chance.
+    // Unreadable refuses the append.
+    let mut classified = None;
     // A repair this process prepared may reach the journal only when no
     // other hold still keeps a body. The same-inode done is not that
     // prepared open. Its named lock still publishes it so a lost
     // acknowledgement can rewrite that id.
     if prepared && !same_done && !super::hold::hold_absent(dir, kind, case) {
-        let recoverable = matches!(super::read_record(dir, kind, case), super::Record::Done(_))
-            && !super::hold::foreign_hold(dir, kind, case);
+        let record = super::read_record(dir, kind, case);
+        let recoverable =
+            matches!(record, super::Record::Done(_)) && !super::hold::foreign_hold(dir, kind, case);
         if !recoverable {
-            return true;
+            return (true, false);
         }
+        classified = Some(record);
     }
-    match super::read_record(dir, kind, case) {
+    let record = classified.unwrap_or_else(|| super::read_record(dir, kind, case));
+    let blocks = match &record {
         // A missing name is a first publication only when the hold is
         // missing too. A held done must not reach the journal.
         super::Record::Absent => !super::hold::hold_absent(dir, kind, case),
@@ -376,9 +384,11 @@ pub(crate) fn unlocked_blocks(
                 super::hold::foreign_hold(dir, kind, case)
             }
         }
+        super::Record::Unreadable => true,
         _ if prepared && !same_done => false,
         _ => true,
-    }
+    };
+    (blocks, !blocks && matches!(record, super::Record::Done(_)))
 }
 
 #[cfg(test)]
@@ -404,13 +414,10 @@ pub(super) fn pause_done(visible: bool) {
 }
 
 pub(crate) fn pin_done(dir: &File, kind: &str, case: &str) -> bool {
-    // An empty journal must not land beside an unheld done. The
-    // caller holds the publication lock. A failed link refuses
-    // the append, so a cold reader cannot treat that done as
-    // zero work.
-    if !matches!(super::read_record(dir, kind, case), super::Record::Done(_)) {
-        return true;
-    }
+    // The caller already classified this record as done under the
+    // publication lock. There is no second read. A failed link
+    // refuses the append, so a cold reader cannot treat that done
+    // as zero work.
     super::hold::pin_same(dir, kind, case)
 }
 

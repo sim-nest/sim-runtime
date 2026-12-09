@@ -225,14 +225,16 @@ pub(super) fn commit_payload(
     {
         return false;
     }
-    // An empty unscoped head pins an existing done. A named
-    // change has its own journal and must not pin that done.
-    if change.is_none() && head.is_none() && !pin_done(root, kind, case) {
-        return false;
-    }
     let Ok(head) = journal.head() else {
         return false;
     };
+    // The pin uses this head, the same one the append publishes.
+    // An empty unscoped head pins the done classified under the
+    // lock. A named change must not pin that done. A failed read
+    // never reaches this point.
+    if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case) {
+        return false;
+    }
     let Ok(lease) = journal.acquire_lease() else {
         return false;
     };
@@ -256,10 +258,12 @@ pub(super) fn commit_payload(
         .publish(&lease, head.as_ref(), vec![object], vec![entry])
         .is_ok();
     #[cfg(test)]
-    if matches!(stored, NativeHold::State(_)) {
+    if matches!(stored.hold, NativeHold::State(_)) {
         pause_state();
     }
-    match &stored {
+    // The held file keeps the publication flock until this drop.
+    // Reading it is what stops the lock fd from looking unused.
+    match &stored.hold {
         NativeHold::Lock(file) | NativeHold::State(file) => {
             let _ = file;
         }
@@ -302,7 +306,12 @@ enum NativeHold {
     State(std::fs::File),
 }
 
-fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeHold> {
+struct Stored {
+    hold: NativeHold,
+    done: bool,
+}
+
+fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<Stored> {
     let dir = super::super::native_store::open_state(root, false)?;
     match lock_lookup(&dir) {
         LockLookup::Absent => {
@@ -311,12 +320,17 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             flock(&dir, FlockOperation::LockExclusive).ok()?;
             // The record parser classifies under this flock. A
             // remembered id is not that classification.
-            if super::super::native_store::unlocked_blocks(&dir, kind, case, true, false) {
+            let (blocks, done) =
+                super::super::native_store::unlocked_blocks(&dir, kind, case, true, false);
+            if blocks {
                 None
             } else {
                 #[cfg(test)]
                 pause_state();
-                Some(NativeHold::State(dir))
+                Some(Stored {
+                    hold: NativeHold::State(dir),
+                    done,
+                })
             }
         }
         LockLookup::Present => {
@@ -325,16 +339,20 @@ fn hold_native(root: &std::path::Path, kind: &str, case: &str) -> Option<NativeH
             // still publishes the same-inode done so a lost confirmation
             // can rewrite that id to open. A prepared open does not
             // publish while another attempt's hold keeps the body.
-            if super::super::native_store::unlocked_blocks(
+            let (blocks, done) = super::super::native_store::unlocked_blocks(
                 &dir,
                 kind,
                 case,
                 false,
                 open_repair().is_some(),
-            ) {
+            );
+            if blocks {
                 None
             } else {
-                Some(NativeHold::Lock(lock))
+                Some(Stored {
+                    hold: NativeHold::Lock(lock),
+                    done,
+                })
             }
         }
         LockLookup::Failed => None,
