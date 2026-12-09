@@ -22,6 +22,10 @@ pub(super) fn probe_exist_four() -> bool {
     true
 }
 
+pub(super) fn probe_exist_exhausted() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_EXIST_EXHAUST").is_some()
+}
+
 pub(super) fn probe_exist_once() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ONCE: AtomicBool = AtomicBool::new(false);

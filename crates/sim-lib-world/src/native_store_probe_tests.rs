@@ -27,6 +27,7 @@ fn restored_bytes_survive_a_failed_release() {
     failed_restore_retries_the_done(name);
     path_reopen_keeps_the_restored_done(name);
     four_collisions_still_see_the_refusal(name);
+    exhausted_probes_keep_the_hold(name);
     same_inode_rename_drops_the_public_name(name);
 }
 
@@ -161,6 +162,56 @@ fn four_collisions_still_see_the_refusal(name: &str) {
         !dir.join("repair-deliver-native.hold").exists(),
         "the refusal left the hold"
     );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn exhausted_probes_keep_the_hold(name: &str) {
+    let dir = super::scratch("probe-exhaust");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let opened = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_eq!(super::value(&opened, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "{:?}",
+        read_repair(&dir)
+    );
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_EXIST_EXHAUST", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "exhaustion rewrote the done: {:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"open "),
+        "exhaustion dropped the held open: {:?}",
+        hold_bytes(&dir)
+    );
+    let public_meta = fs::metadata(dir.join("repair-deliver-native")).expect("public");
+    let hold_meta = fs::metadata(dir.join("repair-deliver-native.hold")).expect("hold");
+    assert_ne!(
+        (public_meta.dev(), public_meta.ino()),
+        (hold_meta.dev(), hold_meta.ino()),
+        "the published done and the held open share an inode"
+    );
+    assert_unsettled(&dir, name);
+    let retry = super::fact(&super::spawn(&dir, "native", name));
+    assert_ne!(super::value(&retry, "noop"), "true", "{retry}");
     assert_unsettled(&dir, name);
     let _ = fs::remove_dir_all(dir);
 }

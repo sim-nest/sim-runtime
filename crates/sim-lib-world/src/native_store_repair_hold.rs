@@ -27,8 +27,9 @@
 //! not kept, so a same-inode release can drop that public
 //! name. One failed rollback is retried. A restored done
 //! ends the release, including a pathname fallback. Running
-//! out of probe names is not success. A rename that leaves
-//! the public name is unlinked.
+//! out of probe names is not success and not a refusal.
+//! That unresolved probe keeps the done and the hold.
+//! A rename that leaves the public name is unlinked.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -143,10 +144,11 @@ fn release(dir: &File, name: &str) -> bool {
         return drop_confirmed(dir, &hold);
     }
     // The directory is not durable and the hold is still linked.
-    // Keep that done when this filesystem can hard-link. A refusal
-    // is the link error itself. Only then may the record become
-    // open before the hold name disappears.
-    if hard_link_works(dir, name) {
+    // A refusal is the link error itself. Only that refusal may
+    // rewrite the record before the hold name disappears. A link,
+    // another link error, or an unresolved probe keeps the done
+    // and the hold.
+    if !matches!(hard_link_works(dir, name), LinkProbe::Refused) {
         return false;
     }
     // Kept is a read-back of done. That saved body ends the release
@@ -205,26 +207,32 @@ fn unlink_name(dir: &File, name: &str) -> bool {
     }
 }
 
-fn hard_link_works(dir: &File, name: &str) -> bool {
-    // EEXIST tries a fresh name. Exhausting the names is not success,
-    // or a later refusal on the next name would never be seen.
+enum LinkProbe {
+    Linked,
+    Refused,
+    Unresolved,
+}
+
+fn hard_link_works(dir: &File, name: &str) -> LinkProbe {
+    // EEXIST tries a fresh name. Exhausting the names is not a
+    // link and not a refusal, so the hold stays.
     for _ in 0..32 {
         let probe = fresh_probe_name(name);
         match probe_link(dir, name, &probe) {
             Ok(()) => {
                 let _ = unlink_probe(dir, &probe);
-                return true;
+                return LinkProbe::Linked;
             }
             Err(Errno::EXIST) => {}
             Err(Errno::OPNOTSUPP)
             | Err(Errno::NOSYS)
             | Err(Errno::PERM)
             | Err(Errno::XDEV)
-            | Err(Errno::MLINK) => return false,
-            Err(_) => return true,
+            | Err(Errno::MLINK) => return LinkProbe::Refused,
+            Err(_) => return LinkProbe::Linked,
         }
     }
-    false
+    LinkProbe::Unresolved
 }
 
 fn fresh_probe_name(name: &str) -> String {
@@ -249,6 +257,10 @@ fn probe_link(dir: &File, from: &str, to: &str) -> Result<(), Errno> {
     }
     #[cfg(test)]
     if hooks::probe_exist_once() {
+        return Err(Errno::EXIST);
+    }
+    #[cfg(test)]
+    if hooks::probe_exist_exhausted() {
         return Err(Errno::EXIST);
     }
     #[cfg(test)]
