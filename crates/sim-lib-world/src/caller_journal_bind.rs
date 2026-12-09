@@ -225,8 +225,9 @@ pub(super) fn commit_payload(
     {
         return false;
     }
-    // An empty head pins an existing done before the append.
-    if head.is_none() && !pin_done(root, kind, case) {
+    // An empty unscoped head pins an existing done. A named
+    // change has its own journal and must not pin that done.
+    if change.is_none() && head.is_none() && !pin_done(root, kind, case) {
         return false;
     }
     let Ok(head) = journal.head() else {
