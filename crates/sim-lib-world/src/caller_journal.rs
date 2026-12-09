@@ -80,6 +80,8 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
         return false;
     }
     let dir = operation_dir(root, kind, case, change);
+    #[cfg(test)]
+    bind::drop_owned_journal(&dir);
     if owns_in(root, kind, case, change)
         && bind::staged_already_named(kind, case)
         && bind::note_verified_current(root, kind, case)

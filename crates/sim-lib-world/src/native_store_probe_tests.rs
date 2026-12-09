@@ -34,6 +34,7 @@ fn restored_bytes_survive_a_failed_release() {
     zero_byte_read_failure_drops_the_public_name(name);
     reused_pid_probes_belong_to_the_new_attempt(name);
     missing_entropy_leaves_the_marked_leftover(name);
+    empty_head_pins_the_existing_done(name);
 }
 
 fn missing_entropy_leaves_the_marked_leftover(name: &str) {
@@ -480,6 +481,43 @@ fn read_repair(dir: &Path) -> Vec<u8> {
 
 fn hold_bytes(dir: &Path) -> Vec<u8> {
     fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default()
+}
+
+fn empty_head_pins_the_existing_done(name: &str) {
+    let dir = super::scratch("empty-head");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(read_repair(&dir).starts_with(b"done "));
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "the finished delivery left a hold"
+    );
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "the empty head rewrote the done"
+    );
+    assert!(
+        dir.join("repair-deliver-native.hold").exists(),
+        "the empty head published without a hold"
+    );
+    assert_unsettled(&dir, name);
+    let recovered = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&recovered, "noop"), "false");
+    let fixed = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_eq!(super::value(&fixed, "noop"), "true");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 fn assert_unsettled(dir: &Path, name: &str) {

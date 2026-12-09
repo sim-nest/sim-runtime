@@ -403,6 +403,17 @@ pub(super) fn pause_done(visible: bool) {
     }
 }
 
+pub(crate) fn pin_done(dir: &File, kind: &str, case: &str) -> bool {
+    // An empty journal must not land beside an unheld done. The
+    // caller holds the publication lock. A failed link refuses
+    // the append, so a cold reader cannot treat that done as
+    // zero work.
+    if !matches!(super::read_record(dir, kind, case), super::Record::Done(_)) {
+        return true;
+    }
+    super::hold::pin_same(dir, kind, case)
+}
+
 fn seal_id(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?;
     let id = text

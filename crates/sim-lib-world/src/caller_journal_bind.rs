@@ -225,6 +225,10 @@ pub(super) fn commit_payload(
     {
         return false;
     }
+    // An empty head pins an existing done before the append.
+    if head.is_none() && !pin_done(root, kind, case) {
+        return false;
+    }
     let Ok(head) = journal.head() else {
         return false;
     };
@@ -411,6 +415,25 @@ fn mark_publish_reached() {
         return;
     };
     let _ = std::fs::write(std::path::Path::new(&root).join("publish-entered"), b"1\n");
+}
+
+fn pin_done(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let Some(dir) = super::super::native_store::open_state(root, false) else {
+        return false;
+    };
+    super::super::native_store::pin_done(&dir, kind, case)
+}
+
+#[cfg(test)]
+pub(super) fn drop_owned_journal(dir: &std::path::Path) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_JOURNAL").is_none()
+        || ONCE.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn fail_journal_append() -> bool {

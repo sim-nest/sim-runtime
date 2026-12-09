@@ -40,7 +40,7 @@ mod hold;
 #[path = "native_store_repair_law.rs"]
 mod law;
 pub(super) use law::absent_seal_keeps_staged;
-pub(crate) use law::{generation_unreadable, unlocked_blocks, verified_generation};
+pub(crate) use law::{generation_unreadable, pin_done, unlocked_blocks, verified_generation};
 use rustix::io::Errno;
 
 pub(super) enum Record {
