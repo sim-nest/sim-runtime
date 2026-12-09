@@ -54,8 +54,38 @@ pub(crate) fn published_is_current(root: &std::path::Path, kind: &str, case: &st
             bound_in(root, kind, case),
             Bound::Generation(name, digest) if name == staged.name && digest == staged.digest
         ),
-        None => matches!(bound_in(root, kind, case), Bound::Plain),
+        // A missing directory is not a plain head. Finish may release
+        // the hold only when the head exists and names this delivery.
+        None => plain_head_names(root, kind, case),
     }
+}
+
+fn plain_head_names(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    #[cfg(test)]
+    drop_plain_journal(root, kind, case);
+    if crate::converge::native_store::open_state(root, false).is_none() {
+        return false;
+    }
+    let dir = super::operation_dir(root, kind, case, None);
+    if !matches!(journal_directory(&dir), JournalDir::Ready) {
+        return false;
+    }
+    let Some(journal) = super::open(&dir) else {
+        return false;
+    };
+    let Some(actual) = payload_bytes(&journal) else {
+        return false;
+    };
+    actual.as_slice() == super::identity(kind, case, None).as_slice()
+}
+
+#[cfg(test)]
+fn drop_plain_journal(root: &std::path::Path, kind: &str, case: &str) {
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_PLAIN_JOURNAL").is_none() {
+        return;
+    }
+    let dir = super::operation_dir(root, kind, case, None);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 pub(super) fn note_verified_current(root: &std::path::Path, kind: &str, case: &str) -> bool {

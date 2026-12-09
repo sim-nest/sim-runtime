@@ -633,6 +633,12 @@ fn record_id(dir: &File, name: &str) -> Option<u64> {
         Mode::empty(),
     )
     .ok()?;
+    // Mode zero is not an id, even when the bytes can still be read.
+    // A same-attempt check must not publish from it.
+    let mode = hold_mode(&fd).ok()?;
+    if mode & 0o777 == 0 {
+        return None;
+    }
     id_bytes(File::from(fd))
 }
 

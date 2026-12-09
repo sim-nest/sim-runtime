@@ -29,6 +29,8 @@ fn restored_bytes_survive_a_failed_release() {
     four_collisions_still_see_the_refusal(name);
     exhausted_probes_keep_the_hold(name);
     same_inode_rename_drops_the_public_name(name);
+    mode_zero_hold_cannot_authorize_done(name);
+    missing_plain_journal_keeps_the_hold(name);
 }
 
 fn failed_open_write_drops_the_public_name(name: &str) {
@@ -212,6 +214,99 @@ fn exhausted_probes_keep_the_hold(name: &str) {
     assert_unsettled(&dir, name);
     let retry = super::fact(&super::spawn(&dir, "native", name));
     assert_ne!(super::value(&retry, "noop"), "true", "{retry}");
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn mode_zero_hold_cannot_authorize_done(name: &str) {
+    let dir = super::scratch("mode-zero-same");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let opened = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_RESTORE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REOPEN", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&opened, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "{:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"open "),
+        "the held copy is not open: {:?}",
+        hold_bytes(&dir)
+    );
+    let public_meta = fs::metadata(dir.join("repair-deliver-native")).expect("public");
+    let hold_meta = fs::metadata(dir.join("repair-deliver-native.hold")).expect("hold");
+    assert_ne!(
+        (public_meta.dev(), public_meta.ino()),
+        (hold_meta.dev(), hold_meta.ino()),
+        "the two open records share an inode"
+    );
+    // The file stays readable. The mode check is what must refuse it.
+    let retry = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_HOLD_MODE_ZERO", "1")],
+    ));
+    assert_eq!(super::value(&retry, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "mode zero published the done: {:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"open "),
+        "mode zero dropped the hold: {:?}",
+        hold_bytes(&dir)
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn missing_plain_journal_keeps_the_hold(name: &str) {
+    let dir = super::scratch("plain-missing");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "{:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "the finished repair left a hold"
+    );
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[("SIM_WORLD_NATIVE_DROP_PLAIN_JOURNAL", "1")],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "a missing journal rewrote the done: {:?}",
+        read_repair(&dir)
+    );
+    let public_meta = fs::metadata(dir.join("repair-deliver-native")).expect("public");
+    let hold_meta = fs::metadata(dir.join("repair-deliver-native.hold")).expect("hold");
+    assert_eq!(
+        (public_meta.dev(), public_meta.ino()),
+        (hold_meta.dev(), hold_meta.ino()),
+        "finish split the same-inode hold"
+    );
     assert_unsettled(&dir, name);
     let _ = fs::remove_dir_all(dir);
 }
