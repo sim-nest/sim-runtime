@@ -110,15 +110,6 @@ pub(crate) fn note_owned_journal(ready: bool, kind: &str, case: &str) {
     OWNED_READY.with(|cell| cell.set(owned));
 }
 
-/// The operation directory still exists.
-///
-/// A missing directory is not a plain head. Verification must not treat
-/// that absence as the journal `owns_in` just matched.
-pub(super) fn journal_directory_ready(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    let dir = super::operation_dir(root, kind, case, None);
-    std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
-}
-
 #[cfg(test)]
 fn drop_second_journal(kind: &str, case: &str) {
     use std::sync::atomic::{AtomicUsize, Ordering};

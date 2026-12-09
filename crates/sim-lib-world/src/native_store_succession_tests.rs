@@ -137,11 +137,11 @@ fn run_inherit() {
     let failed = crate::deliver::catalog("native").expect("retry");
     super::super::print_record(&failed);
     println!("INHERIT_LOCK {}", dir.join(".lock").is_file());
-    let repair = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
-    println!("INHERIT_REPAIR {}", String::from_utf8_lossy(&repair).trim());
     let change = "b".repeat(64);
     let record = crate::deliver::command(&["native".to_owned(), change.clone()]).expect("change");
     super::super::print_record(&record);
+    let repair = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
+    println!("INHERIT_REPAIR {}", String::from_utf8_lossy(&repair).trim());
     let state = dir
         .join("caller")
         .join("deliver")
@@ -149,6 +149,187 @@ fn run_inherit() {
         .join(change)
         .join("state");
     println!("INHERIT_GREW {}", state.is_file());
+}
+
+#[test]
+fn a_recreated_directory_is_not_a_matching_plain_head() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("native") => {
+            super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+            return;
+        }
+        Some("fixed") => {
+            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some("recreate") => {
+            run_recreate();
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = test_name("a_recreated_directory_is_not_a_matching_plain_head");
+    let dir = super::super::scratch("recreated-dir");
+    assert_plain_delivery(&dir, &name);
+    let out = super::super::spawn_env(
+        &dir,
+        "recreate",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_DROP_VERIFIED_JOURNAL", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_NOTE", "1"),
+        ],
+    );
+    assert_open_retry(&dir, &super::super::fact(&out));
+    assert_eq!(labeled(&out, "RECREATED_NAMED "), "ran", "{out}");
+    assert_cold_refuses(&dir, &name);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn run_recreate() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let retry = std::thread::spawn(|| crate::deliver::catalog("native").expect("retry"));
+    super::wait_file(&dir.join("note-arrived-0"));
+    let journal = dir.join("caller").join("deliver").join("native");
+    assert!(!journal.exists(), "the verified journal was not dropped");
+    let change = "c".repeat(64);
+    let named = crate::deliver::command(&["native".to_owned(), change]).expect("named");
+    assert!(
+        journal.is_dir(),
+        "the named writer did not recreate the directory"
+    );
+    fs::write(dir.join("note-release-0"), b"1\n").expect("note release");
+    let record = retry.join().expect("retry join");
+    super::super::print_record(&record);
+    super::super::print_record(&named);
+    println!("RECREATED_NAMED ran");
+}
+
+#[test]
+fn a_lookup_miss_during_the_note_keeps_the_verified_generation() {
+    match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
+        Some("preserve") => {
+            super::super::print_record(&crate::converge::run("preserve").expect("preserve"));
+            return;
+        }
+        Some("note-rebuild") => {
+            run_note_rebuild();
+            return;
+        }
+        Some("fixed") => {
+            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+            return;
+        }
+        Some(other) => panic!("unexpected child {other}"),
+        None => {}
+    }
+    let name = test_name("a_lookup_miss_during_the_note_keeps_the_verified_generation");
+    let dir = super::super::scratch("note-rebuild");
+    let preserved = super::super::fact(&super::super::spawn(&dir, "preserve", &name));
+    assert_eq!(
+        super::super::value(&preserved, "tag"),
+        "world/converge-v1",
+        "{preserved}"
+    );
+    let paired = super::super::spawn_env(
+        &dir,
+        "note-rebuild",
+        &name,
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+            ("SIM_WORLD_NATIVE_PAUSE_NOTE", "1"),
+        ],
+    );
+    let lines: Vec<_> = paired
+        .lines()
+        .filter(|line| line.contains("NATIVE_RESULT"))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines.len(), 3, "{paired}");
+    assert_eq!(
+        labeled(&paired, "SWITCH_HEAD "),
+        labeled(&paired, "SWITCH_SECOND "),
+        "{paired}"
+    );
+    assert_eq!(
+        super::super::value(&lines[1], "tag"),
+        "world/deliver-gap-v1",
+        "{paired}"
+    );
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(
+        super::super::value(&lines[2], "tag"),
+        "world/deliver-v1",
+        "{paired}"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
+    assert_eq!(
+        super::super::value(&cold, "tag"),
+        "world/deliver-v1",
+        "{cold}"
+    );
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn run_note_rebuild() {
+    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+    let base = super::staged_names(&dir);
+    let first = std::thread::spawn(|| crate::deliver::catalog("native").expect("first"));
+    super::wait_file(&dir.join("cooperate-arrived-0"));
+    let mid = super::staged_names(&dir);
+    let _first_name = one_added(&mid, &base);
+    let second = std::thread::spawn(|| crate::deliver::catalog("native").expect("second"));
+    super::wait_file(&dir.join("cooperate-arrived-1"));
+    let staged = super::staged_names(&dir);
+    let second_name = one_added(&staged, &mid);
+    fs::write(dir.join("cooperate-release"), b"1\n").expect("first release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-0"));
+    let retry = std::thread::spawn(|| crate::deliver::catalog("native").expect("retry"));
+    super::wait_file(&dir.join("cooperate-arrived-2"));
+    fs::write(dir.join("cooperate-release-2"), b"1\n").expect("retry release");
+    super::wait_file(&dir.join("note-arrived-0"));
+    let journal = dir.join("caller").join("deliver").join("native");
+    fs::remove_dir_all(&journal).expect("drop verified journal");
+    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
+    assert!(journal.is_dir(), "the second writer did not republish");
+    fs::write(dir.join("note-release-0"), b"1\n").expect("note release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-2"));
+    fs::write(dir.join("cooperate-finish-release-2"), b"1\n").expect("retry finish");
+    let retry_record = retry.join().expect("retry join");
+    fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
+    let first_record = first.join().expect("first join");
+    let second_record = second.join().expect("second join");
+    super::super::print_record(&first_record);
+    super::super::print_record(&retry_record);
+    super::super::print_record(&second_record);
+    println!("SWITCH_SECOND {second_name}");
+    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Generation(found, _) => {
+            println!("SWITCH_HEAD {found}");
+        }
+        crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
+        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
+    }
+}
+
+fn one_added(after: &[String], before: &[String]) -> String {
+    let mut names = after
+        .iter()
+        .filter(|name| !before.contains(name))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 1, "before {before:?} after {after:?}");
+    names.pop().expect("name")
 }
 
 fn assert_plain_delivery(dir: &Path, name: &str) {

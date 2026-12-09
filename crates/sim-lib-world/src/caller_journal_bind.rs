@@ -93,15 +93,14 @@ pub(super) fn note_verified_current(root: &std::path::Path, kind: &str, case: &s
     else {
         return false;
     };
-    if let Some((name, digest)) = verified {
+    let Some((name, digest)) = verified else {
+        #[cfg(test)]
         pause_before_record();
-        if !super::journal_claim::journal_directory_ready(root, kind, case) {
-            return false;
-        }
-        record_generation(kind, case, &name, &digest);
-        return true;
-    }
-    super::journal_claim::journal_directory_ready(root, kind, case)
+        return plain_head_names(root, kind, case);
+    };
+    pause_before_record();
+    record_generation(kind, case, &name, &digest);
+    true
 }
 
 pub(super) fn note_verified_generation(root: &std::path::Path, kind: &str, case: &str) -> bool {
