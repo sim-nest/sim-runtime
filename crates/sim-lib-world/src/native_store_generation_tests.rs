@@ -670,6 +670,9 @@ mod overlap;
 #[path = "native_store_held_tests.rs"]
 mod held;
 
+#[path = "native_store_succession_tests.rs"]
+mod succession;
+
 fn clear_cooperate(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;

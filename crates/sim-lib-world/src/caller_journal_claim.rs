@@ -20,6 +20,8 @@ pub(crate) enum JournalState {
 
 pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
     #[cfg(test)]
+    drop_second_journal(kind, case);
+    #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_JOURNAL").is_some() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -94,16 +96,54 @@ pub(super) fn clear_owned_ready() {
 
 /// Remembers that preparation already owned this journal.
 ///
-/// A first install is absent here and may publish directly. An empty
-/// republish of that owned journal records open before the append.
+/// A first install has no carried ownership and may publish directly.
+/// A later absent, empty, or unreadable sample of that owned journal
+/// records open before the append.
 pub(crate) fn note_owned_journal(ready: bool, kind: &str, case: &str) {
     let owned = ready
         && match journal_state(kind, case) {
             JournalState::Owned => true,
-            JournalState::Unreadable => carried_owned(),
-            JournalState::Absent | JournalState::Empty => false,
+            JournalState::Unreadable | JournalState::Absent | JournalState::Empty => {
+                carried_owned()
+            }
         };
     OWNED_READY.with(|cell| cell.set(owned));
+}
+
+/// The operation directory still exists.
+///
+/// A missing directory is not a plain head. Verification must not treat
+/// that absence as the journal `owns_in` just matched.
+pub(super) fn journal_directory_ready(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    let dir = super::operation_dir(root, kind, case, None);
+    std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
+}
+
+#[cfg(test)]
+fn drop_second_journal(kind: &str, case: &str) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_SECOND_JOURNAL").is_none()
+        || CALLS.fetch_add(1, Ordering::Relaxed) == 0
+    {
+        return;
+    }
+    let super::Bind::Directory(root) = super::bind() else {
+        return;
+    };
+    let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+}
+
+#[cfg(test)]
+pub(super) fn drop_verified_journal(root: &std::path::Path, kind: &str, case: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_VERIFIED_JOURNAL").is_none()
+        || ONCE.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(super::operation_dir(root, kind, case, None));
 }
 
 pub(super) fn owned_ready() -> bool {

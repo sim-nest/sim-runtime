@@ -54,8 +54,6 @@ pub(crate) fn published_is_current(root: &std::path::Path, kind: &str, case: &st
             bound_in(root, kind, case),
             Bound::Generation(name, digest) if name == staged.name && digest == staged.digest
         ),
-        // A missing directory is not a plain head. Finish may release
-        // the hold only when the head exists and names this delivery.
         None => plain_head_names(root, kind, case),
     }
 }
@@ -89,15 +87,21 @@ fn drop_plain_journal(root: &std::path::Path, kind: &str, case: &str) {
 }
 
 pub(super) fn note_verified_current(root: &std::path::Path, kind: &str, case: &str) -> bool {
+    #[cfg(test)]
+    super::journal_claim::drop_verified_journal(root, kind, case);
     let Some(verified) = crate::converge::native_store::verified_generation(root, kind, case)
     else {
         return false;
     };
     if let Some((name, digest)) = verified {
         pause_before_record();
+        if !super::journal_claim::journal_directory_ready(root, kind, case) {
+            return false;
+        }
         record_generation(kind, case, &name, &digest);
+        return true;
     }
-    true
+    super::journal_claim::journal_directory_ready(root, kind, case)
 }
 
 pub(super) fn note_verified_generation(root: &std::path::Path, kind: &str, case: &str) -> bool {
@@ -227,8 +231,6 @@ pub(super) fn commit_payload(
     let Ok(head) = journal.head() else {
         return false;
     };
-    // Empty unscoped head pins a locked done, or records open when
-    // this attempt already owned the journal and no repair is open.
     if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case, false) {
         return false;
     }

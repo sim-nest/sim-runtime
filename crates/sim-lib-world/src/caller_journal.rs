@@ -47,6 +47,10 @@ pub(crate) fn publish(kind: &str, case: &str, change: Option<&str>) -> bool {
     if !operation_name(kind, case, change) {
         return false;
     }
+    // A change publication did not prepare the previous attempt's open id.
+    if change.is_some() {
+        bind::note_open_repair(None);
+    }
     match bind() {
         Bind::Memory => true,
         Bind::Unavailable => false,

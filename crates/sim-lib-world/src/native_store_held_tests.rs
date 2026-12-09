@@ -385,6 +385,8 @@ fn a_held_directory_blocks_the_publication_open() {
     let change = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let mut named = spawn_scoped(&dir, &name, change);
     wait_marker(&dir, &mut named, "held-arrived-0", "scoped");
+    fs::write(dir.join("held-release-0"), b"1\n").expect("release classify");
+    wait_marker(&dir, &mut named, "held-arrived-1", "scoped");
     fs::rename(&aside, dir.join(".lock")).expect("restore lock");
     fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release writer");
     wait_marker(&dir, &mut writer, "publish-entered", "append");
@@ -394,11 +396,18 @@ fn a_held_directory_blocks_the_publication_open() {
         assert!(repair_body(&dir).is_empty());
         thread::sleep(std::time::Duration::from_millis(20));
     }
-    fs::write(dir.join("held-release-0"), b"1\n").expect("release flock");
-    assert!(
-        named.wait().expect("named").success(),
-        "{}",
-        text(&dir.join("scoped-err"))
+    fs::write(dir.join("held-release-1"), b"1\n").expect("release flock");
+    named.wait().expect("named");
+    let named_line = result_of(&dir.join("scoped-out"));
+    assert_eq!(
+        super::super::value(&named_line, "tag"),
+        "world/deliver-v1",
+        "{named_line}"
+    );
+    assert_eq!(
+        super::super::value(&named_line, "noop"),
+        "false",
+        "{named_line}"
     );
     assert!(
         writer.wait().expect("writer").success(),
@@ -447,8 +456,6 @@ pub(super) fn run_failed_finish() {
         ],
     );
     wait_marker(&dir, &mut appender, "cooperate-arrived-0", "append");
-    // The original lock inode stays alive under another name so the
-    // finisher still seals it. The writer observes the public name absent.
     let aside = dir.join(".lock-aside");
     fs::rename(dir.join(".lock"), &aside).expect("hide lock");
     fs::write(dir.join("cooperate-release-0"), b"1\n").expect("release prepare");
