@@ -125,8 +125,11 @@ fn a_fresh_change_does_not_inherit_an_open_repair() {
         "native-unretained",
         "{out}"
     );
+    let before = labeled(&out, "INHERIT_BEFORE ");
     let repair = labeled(&out, "INHERIT_REPAIR ");
-    assert!(repair.starts_with("open "), "{out}");
+    assert!(before.starts_with("open "), "{out}");
+    assert_eq!(before, repair, "{out}");
+    assert_eq!(labeled(&out, "INHERIT_SAME "), "true", "{out}");
     assert_eq!(labeled(&out, "INHERIT_LOCK "), "true", "{out}");
     assert_eq!(labeled(&out, "INHERIT_GREW "), "false", "{out}");
     let _ = fs::remove_dir_all(dir);
@@ -137,11 +140,20 @@ fn run_inherit() {
     let failed = crate::deliver::catalog("native").expect("retry");
     super::super::print_record(&failed);
     println!("INHERIT_LOCK {}", dir.join(".lock").is_file());
+    let before = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
+    println!(
+        "INHERIT_BEFORE {}",
+        String::from_utf8_lossy(&before).trim_end()
+    );
     let change = "b".repeat(64);
     let record = crate::deliver::command(&["native".to_owned(), change.clone()]).expect("change");
     super::super::print_record(&record);
-    let repair = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
-    println!("INHERIT_REPAIR {}", String::from_utf8_lossy(&repair).trim());
+    let after = fs::read(dir.join("repair-deliver-native")).unwrap_or_default();
+    println!(
+        "INHERIT_REPAIR {}",
+        String::from_utf8_lossy(&after).trim_end()
+    );
+    println!("INHERIT_SAME {}", before == after);
     let state = dir
         .join("caller")
         .join("deliver")
@@ -362,10 +374,15 @@ fn assert_open_retry(dir: &Path, failed: &str) {
     assert!(repair.starts_with(b"open "), "missing open: {repair:?}");
     let journal = dir.join("caller").join("deliver").join("native");
     assert!(journal.is_dir(), "the retry did not publish the journal");
-    assert!(
-        fs::read_dir(&journal).expect("journal").next().is_some(),
-        "the republished journal is empty"
-    );
+    match crate::converge::caller_journal::bound_in(dir, "deliver", "native") {
+        crate::converge::caller_journal::Bound::Plain => {}
+        crate::converge::caller_journal::Bound::Generation(name, _) => {
+            panic!("generation {name} is not the unscoped plain payload");
+        }
+        crate::converge::caller_journal::Bound::Unreadable => {
+            panic!("the directory is not the unscoped plain payload");
+        }
+    }
 }
 
 fn assert_cold_refuses(dir: &Path, name: &str) {
