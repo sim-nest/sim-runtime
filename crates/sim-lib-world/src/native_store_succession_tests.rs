@@ -513,3 +513,5 @@ fn labeled<'a>(text: &'a str, prefix: &str) -> &'a str {
 fn test_name(name: &str) -> String {
     format!("converge::native_store::tests::generation_tests::succession::{name}")
 }
+
+include!("native_store_recovery_tests.rs");

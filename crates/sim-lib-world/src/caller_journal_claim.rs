@@ -273,3 +273,53 @@ fn mark_locked_open() {
         b"1\n",
     );
 }
+
+/// Removes a journal after its payload was read and did not match.
+pub(super) fn drop_observed_mismatch(kind: &str, case: &str) {
+    #[cfg(test)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ONCE: AtomicBool = AtomicBool::new(false);
+        if std::env::var_os("SIM_WORLD_NATIVE_DROP_MISMATCH").is_none()
+            || ONCE.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let super::Bind::Directory(root) = super::bind() else {
+            return;
+        };
+        let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (kind, case);
+    }
+}
+
+pub(super) fn generation_suffix(payload: &[u8], identity: &[u8]) -> Option<(String, String)> {
+    let rest = payload.strip_prefix(identity)?.strip_prefix(b"\n")?;
+    let split = rest.iter().position(|byte| *byte == b'\n')?;
+    let name = std::str::from_utf8(&rest[..split]).ok()?;
+    let digest = std::str::from_utf8(&rest[split + 1..]).ok()?;
+    (generation_name(name) && digest_hex(digest)).then(|| (name.to_owned(), digest.to_owned()))
+}
+
+fn generation_name(name: &str) -> bool {
+    let mut parts = name.split('.');
+    parts.next() == Some("")
+        && parts.next() == Some("n")
+        && digit_part(parts.next())
+        && digit_part(parts.next())
+        && parts.next().is_none()
+}
+
+fn digit_part(part: Option<&str>) -> bool {
+    part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn digest_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}

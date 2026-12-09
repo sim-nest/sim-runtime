@@ -28,6 +28,9 @@ thread_local! {
     static PUBLISHED: RefCell<Option<Staged>> = const { RefCell::new(None) };
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
     static OPEN_REPAIR: Cell<Option<u64>> = const { Cell::new(None) };
+    static REQUIRE_EMPTY: Cell<bool> = const { Cell::new(false) };
+    static SEAL_MISMATCH: Cell<bool> = const { Cell::new(false) };
+    static SAW_MISMATCH: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone)]
@@ -179,6 +182,7 @@ pub(super) fn commit_payload(
     change: Option<&str>,
     intended: &[u8],
 ) -> Attempt {
+    let require_empty = REQUIRE_EMPTY.with(|cell| cell.replace(false));
     let Ok(head) = journal.head() else {
         return Attempt::Refused;
     };
@@ -186,13 +190,19 @@ pub(super) fn commit_payload(
     if head.is_some() {
         super::journal_claim::arm_lost_head();
     }
-    // A readable mismatch is a refusal. A head that disappears before
-    // this attempt appends is the one recoverable missing head.
-    if head.is_some() && !names(journal, kind, case, change) {
-        if payload_bytes(journal).is_none() {
-            return Attempt::MissingHead;
+    // One read decides. Bytes that do not match are final. Only a payload
+    // this read could not see is the recoverable missing head.
+    if head.is_some() {
+        SEAL_MISMATCH.with(|cell| cell.set(true));
+        let matched = names(journal, kind, case, change);
+        SEAL_MISMATCH.with(|cell| cell.set(false));
+        if !matched {
+            return if SAW_MISMATCH.with(|cell| cell.get()) {
+                Attempt::Refused
+            } else {
+                Attempt::MissingHead
+            };
         }
-        return Attempt::Refused;
     }
     if head.is_some() && staged_already_named(kind, case) && note_verified_current(root, kind, case)
     {
@@ -212,6 +222,10 @@ pub(super) fn commit_payload(
     }
     #[cfg(test)]
     mark_publish_reached();
+    #[cfg(test)]
+    if require_empty {
+        super::journal_claim::pause_absent();
+    }
     let Some(stored) = hold_native(root, kind, case) else {
         return Attempt::Refused;
     };
@@ -221,6 +235,10 @@ pub(super) fn commit_payload(
     let Ok(head) = journal.head() else {
         return Attempt::Refused;
     };
+    // The empty observation is the expected parent. A rival head is not.
+    if require_empty && head.is_some() {
+        return Attempt::Refused;
+    }
     // Pin refusal is precommit. The caller must not append again.
     if change.is_none() && head.is_none() && stored.done && !pin_done(root, kind, case, false) {
         return Attempt::Refused;
@@ -238,7 +256,8 @@ pub(super) fn commit_payload(
         return Attempt::Refused;
     };
     let object = JournalObject::from_bytes(intended.to_vec());
-    let (sequence, previous) = match &head {
+    let expected = if require_empty { None } else { head.as_ref() };
+    let (sequence, previous) = match expected {
         None => (0, None),
         Some(current) => {
             let Some(sequence) = current.sequence.checked_add(1) else {
@@ -254,7 +273,7 @@ pub(super) fn commit_payload(
         vec![object.id.clone()],
     );
     let committed = journal
-        .publish(&lease, head.as_ref(), vec![object], vec![entry])
+        .publish(&lease, expected, vec![object], vec![entry])
         .is_ok();
     #[cfg(test)]
     if matches!(stored.hold, NativeHold::State(_)) {
@@ -321,6 +340,7 @@ pub(super) fn append_missing(
     if !matches!(journal.head(), Ok(None)) {
         return false;
     }
+    REQUIRE_EMPTY.with(|cell| cell.set(true));
     match commit_payload(&journal, root, kind, case, change, intended) {
         Attempt::Published => true,
         Attempt::LostAcknowledgement => {
@@ -481,13 +501,20 @@ pub(super) fn names(
         super::journal_claim::drop_named_journal(kind, case);
     }
     let Some(actual) = payload_bytes(journal) else {
+        SAW_MISMATCH.with(|cell| cell.set(false));
         return false;
     };
     let expected = super::identity(kind, case, change);
-    let generation = generation_suffix(&actual, &expected);
+    let generation = super::journal_claim::generation_suffix(&actual, &expected);
     let matched = actual.as_slice() == expected.as_slice() || generation.is_some();
     if matched && change.is_none() {
         note_seen(kind, case, generation);
+    }
+    if !matched {
+        SAW_MISMATCH.with(|cell| cell.set(true));
+        if SEAL_MISMATCH.with(|cell| cell.get()) {
+            super::journal_claim::drop_observed_mismatch(kind, case);
+        }
     }
     matched
 }
@@ -527,7 +554,7 @@ fn read_root(root: &std::path::Path, kind: &str, case: &str) -> Bound {
         return Bound::Unreadable;
     };
     let expected = super::identity(kind, case, None);
-    let generation = generation_suffix(&actual, &expected);
+    let generation = super::journal_claim::generation_suffix(&actual, &expected);
     if actual.as_slice() != expected.as_slice() && generation.is_none() {
         return Bound::Unreadable;
     }
@@ -644,38 +671,10 @@ fn exact_bytes(datum: &Datum) -> Option<&[u8]> {
     }
 }
 
-fn generation_suffix(payload: &[u8], identity: &[u8]) -> Option<(String, String)> {
-    let rest = payload.strip_prefix(identity)?.strip_prefix(b"\n")?;
-    let split = rest.iter().position(|byte| *byte == b'\n')?;
-    let name = std::str::from_utf8(&rest[..split]).ok()?;
-    let digest = std::str::from_utf8(&rest[split + 1..]).ok()?;
-    (generation_name(name) && digest_hex(digest)).then(|| (name.to_owned(), digest.to_owned()))
-}
-
-fn generation_name(name: &str) -> bool {
-    let mut parts = name.split('.');
-    parts.next() == Some("")
-        && parts.next() == Some("n")
-        && digit_part(parts.next())
-        && digit_part(parts.next())
-        && parts.next().is_none()
-}
-
-fn digit_part(part: Option<&str>) -> bool {
-    part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 #[cfg(test)]
 fn drop_later_snapshot() -> bool {
     use std::sync::atomic::{AtomicU8, Ordering};
     static SEEN: AtomicU8 = AtomicU8::new(0);
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_LATER_SNAPSHOT").is_some()
         && SEEN.fetch_add(1, Ordering::Relaxed) == 1
-}
-
-fn digest_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
