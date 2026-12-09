@@ -16,6 +16,9 @@
 //! An absent public name does not free a held id. A failed mode check
 //! is not a readable record. The hold stays until the directory is
 //! durable. A mode of zero on the hold is not an id.
+//! A successful unlink completes that release. A hard-link
+//! refusal is the filesystem error. A rename that lands is
+//! not erased, and a failed body sync restores the done.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -125,10 +128,11 @@ fn release(dir: &File, name: &str) -> bool {
     if directory_durable(dir) {
         return drop_confirmed(dir, &hold);
     }
-    // The confirmation failed and the hold is still linked. Keep that
-    // done unless relink itself is refused. A refused relink rewrites
-    // the record before the hold name may disappear.
-    if relink_available() {
+    // The directory is not durable and the hold is still linked.
+    // Keep that done when this filesystem can hard-link. A refusal
+    // is the link error itself. Only then may the record become
+    // open before the hold name disappears.
+    if hard_link_works(dir, name) {
         return false;
     }
     if write_open(&mut kept, &next) || path_reopen(dir, name) {
@@ -161,11 +165,20 @@ fn drop_confirmed(dir: &File, hold: &str) -> bool {
     if !unlink_name(dir, hold) {
         return false;
     }
-    let gone = super::super::name_absent(dir, hold);
-    if gone {
-        let _ = super::super::sync_directory(dir);
+    // Unlink under the lock completed the release. A later lookup
+    // can fail without putting the name back, so that miss must not
+    // make the writer unretained while a cold reader sees the done.
+    let _ = absent_after_unlink(dir, hold);
+    let _ = super::super::sync_directory(dir);
+    true
+}
+
+fn absent_after_unlink(dir: &File, hold: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_GONE").is_some() {
+        return false;
     }
-    gone
+    super::super::name_absent(dir, hold)
 }
 
 fn unlink_name(dir: &File, name: &str) -> bool {
@@ -175,12 +188,28 @@ fn unlink_name(dir: &File, name: &str) -> bool {
     }
 }
 
-fn relink_available() -> bool {
+fn hard_link_works(dir: &File, name: &str) -> bool {
+    let probe = format!("{name}.link-probe");
+    match probe_link(dir, name, &probe) {
+        Ok(()) => {
+            let _ = unlinkat(dir, probe.as_str(), AtFlags::empty());
+            true
+        }
+        Err(Errno::OPNOTSUPP)
+        | Err(Errno::NOSYS)
+        | Err(Errno::PERM)
+        | Err(Errno::XDEV)
+        | Err(Errno::MLINK) => false,
+        Err(_) => true,
+    }
+}
+
+fn probe_link(dir: &File, from: &str, to: &str) -> Result<(), Errno> {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK").is_some() {
-        return false;
+        return Err(Errno::OPNOTSUPP);
     }
-    true
+    linkat(dir, from, dir, to, AtFlags::empty())
 }
 
 fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
@@ -197,8 +226,21 @@ fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
         let _ = super::super::sync_directory(dir);
         return true;
     }
-    renameat_with(dir, name, dir, hold, RenameFlags::empty()).is_ok()
-        && super::super::sync_directory(dir)
+    if renameat_with(dir, name, dir, hold, RenameFlags::empty()).is_err() {
+        return false;
+    }
+    // The done now has the hold's name. A failed directory sync is
+    // not a failed rename, and truncating afterwards would erase it.
+    let _ = sync_after_rename(dir);
+    true
+}
+
+fn sync_after_rename(dir: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RENAME_SYNC").is_some() {
+        return false;
+    }
+    super::super::sync_directory(dir)
 }
 
 fn same_file(dir: &File, name: &str, hold: &str) -> bool {
@@ -245,15 +287,43 @@ fn captured_open(file: &mut File) -> Option<String> {
     Some(format!("open {rest}"))
 }
 
+fn replace_bytes(file: &mut File, bytes: &str) -> bool {
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.write_all(bytes.as_bytes()).is_ok()
+        && file.set_len(bytes.len() as u64).is_ok()
+}
+
+fn commit_replacement(file: &mut File, next: &str, done: &str) -> bool {
+    if !replace_bytes(file, next) {
+        let _ = replace_bytes(file, done);
+        return false;
+    }
+    if replacement_synced(file) {
+        return true;
+    }
+    // The open bytes landed and the sync failed. Put the done body
+    // back so a later refusal cannot keep that open text.
+    let _ = replace_bytes(file, done) && super::super::sync_file(file);
+    false
+}
+
+fn replacement_synced(file: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC").is_some() {
+        return false;
+    }
+    super::super::sync_file(file)
+}
+
 fn write_open(file: &mut File, next: &str) -> bool {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE").is_some() {
         return false;
     }
-    file.seek(SeekFrom::Start(0)).is_ok()
-        && file.write_all(next.as_bytes()).is_ok()
-        && file.set_len(next.len() as u64).is_ok()
-        && super::super::sync_file(file)
+    let Some(rest) = next.strip_prefix("open ") else {
+        return false;
+    };
+    commit_replacement(file, next, &format!("done {rest}"))
 }
 
 fn open_kept(dir: &File, name: &str) -> Option<File> {
@@ -276,27 +346,26 @@ fn rewrite_kept(file: &mut File) -> bool {
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_KEPT_READ").is_some() {
         return false;
     }
-    let Ok(stat) = fstat(&*file) else {
+    let Some(original) = read_small(file) else {
         return false;
     };
-    if stat.st_size <= 0 || stat.st_size > 32 {
+    let Some(rest) = original.strip_prefix("done ") else {
         return false;
+    };
+    commit_replacement(file, &format!("open {rest}"), &original)
+}
+
+fn read_small(file: &mut File) -> Option<String> {
+    let stat = fstat(&*file).ok()?;
+    if stat.st_size <= 0 || stat.st_size > 32 {
+        return None;
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
+    file.seek(SeekFrom::Start(0)).ok()?;
     if file.read(&mut bytes).ok() != Some(bytes.len()) {
-        return false;
+        return None;
     }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return false;
-    };
-    let Some(rest) = text.strip_prefix("done ") else {
-        return false;
-    };
-    let next = format!("open {rest}");
-    file.seek(SeekFrom::Start(0)).is_ok()
-        && file.write_all(next.as_bytes()).is_ok()
-        && file.set_len(next.len() as u64).is_ok()
-        && super::super::sync_file(file)
+    String::from_utf8(bytes).ok()
 }
 
 fn path_reopen(dir: &File, name: &str) -> bool {
