@@ -33,6 +33,49 @@ fn restored_bytes_survive_a_failed_release() {
     missing_plain_journal_keeps_the_hold(name);
     zero_byte_read_failure_drops_the_public_name(name);
     reused_pid_probes_belong_to_the_new_attempt(name);
+    missing_entropy_leaves_the_marked_leftover(name);
+}
+
+fn missing_entropy_leaves_the_marked_leftover(name: &str) {
+    let dir = super::scratch("probe-entropy");
+    finished_done(&dir, name);
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_PROBE_ENTROPY", "1"),
+            ("SIM_WORLD_NATIVE_PLANT_REPEATED_MARK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_UNLINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let mut marked = 0usize;
+    let mut others = 0usize;
+    for entry in fs::read_dir(&dir).expect("dir") {
+        let entry = entry.expect("entry");
+        let text = entry.file_name().to_string_lossy().into_owned();
+        if text.contains(".link-probe-x1-0") {
+            marked += 1;
+        } else if text.contains(".link-probe-") {
+            others += 1;
+        }
+    }
+    assert_eq!(marked, 1, "the repeated mark was removed");
+    assert_eq!(others, 0, "a new probe reused the failed mark");
+    assert!(
+        read_repair(&dir).starts_with(b"done "),
+        "{:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        hold_bytes(&dir).starts_with(b"done "),
+        "{:?}",
+        hold_bytes(&dir)
+    );
+    assert_unsettled(&dir, name);
+    let _ = fs::remove_dir_all(dir);
 }
 
 fn zero_byte_read_failure_drops_the_public_name(name: &str) {

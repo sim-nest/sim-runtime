@@ -217,12 +217,16 @@ enum LinkProbe {
 }
 
 fn hard_link_works(dir: &File, name: &str) -> LinkProbe {
-    // EEXIST tries a fresh name. Exhausting the names is not a
-    // link and not a refusal, so the hold stays.
+    // EEXIST tries a fresh name. A missing mark, or exhausting
+    // the names, is not a link and not a refusal, so the hold stays.
     #[cfg(test)]
     hooks::plant_pid_probes(dir, name);
+    #[cfg(test)]
+    hooks::plant_repeated_mark(dir, name);
     for _ in 0..32 {
-        let probe = probe::fresh_probe_name(name);
+        let Some(probe) = probe::fresh_probe_name(name) else {
+            return LinkProbe::Unresolved;
+        };
         match probe_link(dir, name, &probe) {
             Ok(()) => {
                 let _ = unlink_probe(dir, &probe);

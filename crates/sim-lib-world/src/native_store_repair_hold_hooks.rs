@@ -84,6 +84,23 @@ pub(super) fn plant_pid_probes(dir: &File, name: &str) {
     }
 }
 
+pub(super) fn fail_probe_entropy() -> bool {
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_PROBE_ENTROPY").is_some()
+}
+
+pub(super) fn plant_repeated_mark(dir: &File, name: &str) {
+    if std::env::var_os("SIM_WORLD_NATIVE_PLANT_REPEATED_MARK").is_none() {
+        return;
+    }
+    let probe = format!("{name}.link-probe-x1-0");
+    let _ = openat(
+        dir,
+        probe.as_str(),
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    );
+}
+
 pub(super) fn fail_write_sync_once() -> bool {
     use std::sync::atomic::{AtomicBool, Ordering};
     static ONCE: AtomicBool = AtomicBool::new(false);
