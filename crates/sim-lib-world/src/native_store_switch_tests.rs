@@ -42,6 +42,9 @@ fn a_journal_head_switches_after_the_generation_is_durable() {
     confirmed_unlink_agrees_with_the_reader(name);
     landed_rename_keeps_the_done(name);
     failed_body_sync_restores_the_done(name);
+    one_failed_sync_keeps_the_restored_done(name);
+    failed_lookup_keeps_the_only_done(name);
+    stale_probe_name_still_sees_the_refusal(name);
 }
 
 fn switch_before_journal_keeps_the_delivery(name: &str) {
@@ -426,6 +429,108 @@ fn failed_body_sync_restores_the_done(name: &str) {
     assert!(
         !public.starts_with(b"open ") && !hold.starts_with(b"open "),
         "open became the saved body: public={public:?} hold={hold:?}"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn one_failed_sync_keeps_the_restored_done(name: &str) {
+    let dir = super::scratch("sync-once");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(read_repair(&dir).starts_with(b"done "));
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC_ONCE", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let public = read_repair(&dir);
+    let hold = fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default();
+    assert!(
+        hold.starts_with(b"done ") && !public.starts_with(b"open "),
+        "the next sync replaced the restored done: public={public:?} hold={hold:?}"
+    );
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn failed_lookup_keeps_the_only_done(name: &str) {
+    let dir = super::scratch("body-stat");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(read_repair(&dir).starts_with(b"done "));
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RENAME", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_BODY_STAT", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    let public = read_repair(&dir);
+    let hold = fs::read(dir.join("repair-deliver-native.hold")).unwrap_or_default();
+    assert!(
+        public.starts_with(b"done ") && hold.starts_with(b"done "),
+        "a failed lookup cleared the only done: public={public:?} hold={hold:?}"
+    );
+    let mode = fs::metadata(dir.join("repair-deliver-native"))
+        .expect("public")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_ne!(mode, 0, "a failed lookup hid the done");
+    let fresh = super::fact(&super::spawn(&dir, "fixed", name));
+    assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn stale_probe_name_still_sees_the_refusal(name: &str) {
+    let dir = super::scratch("probe-exist");
+    deliver(&dir, name);
+    fs::remove_file(dir.join("deliver-native")).expect("marker");
+    let repaired = super::fact(&super::spawn(&dir, "native", name));
+    assert_eq!(super::value(&repaired, "noop"), "false");
+    assert!(read_repair(&dir).starts_with(b"done "));
+    fs::remove_dir_all(dir.join("caller")).expect("journal");
+    let failed = super::fact(&super::spawn_env(
+        &dir,
+        "native",
+        name,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_EXIST", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+        ],
+    ));
+    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    assert!(
+        read_repair(&dir).starts_with(b"open "),
+        "a stale probe name hid the hard-link refusal: {:?}",
+        read_repair(&dir)
+    );
+    assert!(
+        !dir.join("repair-deliver-native.hold").exists(),
+        "the refusal left the hold"
     );
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_ne!(super::value(&fresh, "noop"), "true", "{fresh}");

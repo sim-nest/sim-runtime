@@ -19,6 +19,10 @@
 //! A successful unlink completes that release. A hard-link
 //! refusal is the filesystem error. A rename that lands is
 //! not erased, and a failed body sync restores the done.
+//! That restored done is not rewritten in the same release.
+//! A failed lookup does not clear the only body. A probe
+//! name is not reused. EEXIST tries another name, and a
+//! later refusal is still a refusal.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -135,16 +139,26 @@ fn release(dir: &File, name: &str) -> bool {
     if hard_link_works(dir, name) {
         return false;
     }
-    if write_open(&mut kept, &next) || path_reopen(dir, name) {
+    match write_open(&mut kept, &next) {
+        // A failed sync already put the done body back. A later
+        // successful sync must not replace that saved done.
+        OpenBody::Kept => return false,
+        OpenBody::Open => {
+            let _ = unlink_name(dir, &hold);
+            return false;
+        }
+        OpenBody::Untouched => {}
+    }
+    if path_reopen(dir, name) {
         let _ = unlink_name(dir, &hold);
         return false;
     }
     if rename_onto_hold(dir, name, &hold) {
         return false;
     }
-    // The hold is this done. Clearing the public file would destroy
-    // the only body, so a failed removal leaves both names in place.
-    if same_file(dir, name, &hold) {
+    // Clearing is allowed only when a successful lookup proves the
+    // hold is a different inode. A stat error is not that proof.
+    if !matches!(bodies(dir, name, &hold), Bodies::Different) {
         return false;
     }
     if clear_kept(&mut kept) || hide_kept(&kept) {
@@ -189,27 +203,60 @@ fn unlink_name(dir: &File, name: &str) -> bool {
 }
 
 fn hard_link_works(dir: &File, name: &str) -> bool {
-    let probe = format!("{name}.link-probe");
-    match probe_link(dir, name, &probe) {
-        Ok(()) => {
-            let _ = unlinkat(dir, probe.as_str(), AtFlags::empty());
-            true
+    // A leftover probe must not make the next attempt skip linkat.
+    // EEXIST tries a fresh name. A refusal is still a refusal.
+    for _ in 0..4 {
+        let probe = fresh_probe_name(name);
+        match probe_link(dir, name, &probe) {
+            Ok(()) => {
+                let _ = unlink_probe(dir, &probe);
+                return true;
+            }
+            Err(Errno::EXIST) => {}
+            Err(Errno::OPNOTSUPP)
+            | Err(Errno::NOSYS)
+            | Err(Errno::PERM)
+            | Err(Errno::XDEV)
+            | Err(Errno::MLINK) => return false,
+            Err(_) => return true,
         }
-        Err(Errno::OPNOTSUPP)
-        | Err(Errno::NOSYS)
-        | Err(Errno::PERM)
-        | Err(Errno::XDEV)
-        | Err(Errno::MLINK) => false,
-        Err(_) => true,
     }
+    true
+}
+
+fn fresh_probe_name(name: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    format!("{name}.link-probe-{}-{n}", std::process::id())
+}
+
+fn unlink_probe(dir: &File, probe: &str) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_UNLINK").is_some() {
+        return false;
+    }
+    unlinkat(dir, probe, AtFlags::empty()).is_ok() || super::super::name_absent(dir, probe)
 }
 
 fn probe_link(dir: &File, from: &str, to: &str) -> Result<(), Errno> {
+    #[cfg(test)]
+    if probe_exist_once() {
+        return Err(Errno::EXIST);
+    }
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK").is_some() {
         return Err(Errno::OPNOTSUPP);
     }
     linkat(dir, from, dir, to, AtFlags::empty())
+}
+
+#[cfg(test)]
+fn probe_exist_once() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_PROBE_EXIST").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
 }
 
 fn rename_onto_hold(dir: &File, name: &str, hold: &str) -> bool {
@@ -243,14 +290,37 @@ fn sync_after_rename(dir: &File) -> bool {
     super::super::sync_directory(dir)
 }
 
+enum Bodies {
+    Same,
+    Different,
+    Unknown,
+}
+
+fn body_stat(dir: &File, name: &str) -> Result<rustix::fs::Stat, Errno> {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_BODY_STAT").is_some() {
+        return Err(Errno::IO);
+    }
+    statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
+}
+
+fn bodies(dir: &File, name: &str, hold: &str) -> Bodies {
+    let Ok(named) = body_stat(dir, name) else {
+        return Bodies::Unknown;
+    };
+    let Ok(saved) = body_stat(dir, hold) else {
+        return Bodies::Unknown;
+    };
+    if saved.st_dev == named.st_dev && saved.st_ino == named.st_ino {
+        Bodies::Same
+    } else {
+        Bodies::Different
+    }
+}
+
 fn same_file(dir: &File, name: &str, hold: &str) -> bool {
-    let Ok(named) = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
-        return false;
-    };
-    let Ok(saved) = statat(dir, hold, AtFlags::SYMLINK_NOFOLLOW) else {
-        return false;
-    };
-    saved.st_dev == named.st_dev && saved.st_ino == named.st_ino
+    // A failed lookup is not proof that the inodes differ.
+    matches!(bodies(dir, name, hold), Bodies::Same)
 }
 
 fn clear_kept(file: &mut File) -> bool {
@@ -293,35 +363,50 @@ fn replace_bytes(file: &mut File, bytes: &str) -> bool {
         && file.set_len(bytes.len() as u64).is_ok()
 }
 
-fn commit_replacement(file: &mut File, next: &str, done: &str) -> bool {
+enum OpenBody {
+    Open,
+    Kept,
+    Untouched,
+}
+
+fn commit_replacement(file: &mut File, next: &str, done: &str) -> OpenBody {
     if !replace_bytes(file, next) {
         let _ = replace_bytes(file, done);
-        return false;
+        return OpenBody::Kept;
     }
     if replacement_synced(file) {
-        return true;
+        return OpenBody::Open;
     }
     // The open bytes landed and the sync failed. Put the done body
-    // back so a later refusal cannot keep that open text.
+    // back. The caller must not try another sync that would keep open.
     let _ = replace_bytes(file, done) && super::super::sync_file(file);
-    false
+    OpenBody::Kept
 }
 
 fn replacement_synced(file: &File) -> bool {
     #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC").is_some() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC").is_some() || fail_write_sync_once()
+    {
         return false;
     }
     super::super::sync_file(file)
 }
 
-fn write_open(file: &mut File, next: &str) -> bool {
+#[cfg(test)]
+fn fail_write_sync_once() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE_SYNC_ONCE").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+fn write_open(file: &mut File, next: &str) -> OpenBody {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE").is_some() {
-        return false;
+        return OpenBody::Untouched;
     }
     let Some(rest) = next.strip_prefix("open ") else {
-        return false;
+        return OpenBody::Untouched;
     };
     commit_replacement(file, next, &format!("done {rest}"))
 }
@@ -352,7 +437,10 @@ fn rewrite_kept(file: &mut File) -> bool {
     let Some(rest) = original.strip_prefix("done ") else {
         return false;
     };
-    commit_replacement(file, &format!("open {rest}"), &original)
+    matches!(
+        commit_replacement(file, &format!("open {rest}"), &original),
+        OpenBody::Open
+    )
 }
 
 fn read_small(file: &mut File) -> Option<String> {
