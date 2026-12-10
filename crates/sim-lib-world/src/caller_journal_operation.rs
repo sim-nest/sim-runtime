@@ -87,12 +87,6 @@ impl<'a> Operation<'a> {
     pub(crate) fn sync_journal(&self) -> bool {
         let path = self.directory();
         for parent in path.ancestors() {
-            #[cfg(test)]
-            if parent == self.root
-                && std::env::var_os("SIM_WORLD_NATIVE_DENY_REPLAY_ROOT_SYNC").is_some()
-            {
-                return false;
-            }
             if !File::open(parent).is_ok_and(|dir| dir.sync_all().is_ok()) {
                 return false;
             }

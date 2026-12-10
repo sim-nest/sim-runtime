@@ -168,27 +168,27 @@ pub(crate) fn finish_open(
     call: &Operation<'_>,
     publication: &Observation,
     settlement: Settlement,
-) -> Result<bool, crate::WorldError> {
+) -> bool {
     let (kind, case) = ("deliver", "native");
     let Some(dir) = call.open_root() else {
-        return Ok(false);
+        return false;
     };
     let Some(lock) = super::lock_file(&dir, true) else {
-        return Ok(false);
+        return false;
     };
     if law::flock_directory(&dir).is_none() || !super::sync_file(&dir) {
-        return Ok(false);
+        return false;
     }
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC").is_some() {
-        return Ok(false);
+        return false;
     }
     #[cfg(test)]
     law::rival_repair(&dir, kind, case);
     #[cfg(test)]
     law::drop_primary(&dir);
     if !call.still_selects(publication) {
-        return Ok(false);
+        return false;
     }
     #[cfg(test)]
     decision::hold_finish();
@@ -196,11 +196,11 @@ pub(crate) fn finish_open(
         .note
         .qualifies(&dir, &lock, kind, case, publication)
     {
-        return Ok(false);
+        return false;
     }
-    Ok(match (settlement.repair, read_record(&dir, kind, case)) {
+    match (settlement.repair, read_record(&dir, kind, case)) {
         (Prepared::First(id), Record::Open(found)) if id == found => {
-            return law::finish_first(&dir, kind, case, id);
+            law::finish_first(&dir, kind, case, id, call, publication)
         }
         (Prepared::Open(id), Record::Open(found)) if id == found => {
             close_repair(&dir, kind, case, id)
@@ -208,7 +208,7 @@ pub(crate) fn finish_open(
         (Prepared::Ready, Record::Absent) => hold::hold_absent(&dir, kind, case),
         (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case),
         _ => false,
-    })
+    }
 }
 
 pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
