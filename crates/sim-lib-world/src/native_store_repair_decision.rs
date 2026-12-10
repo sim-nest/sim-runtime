@@ -3,16 +3,17 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The one decision that authorizes zero work.
+//! Durable witnesses for native delivery settlement.
 //!
-//! That decision is the synced head matching the synced ledger and the
-//! current lock. Finish compares the head and seal inodes noted at that
-//! commit. It does not read their bytes again. Cleanup reads the primary
-//! ledger once and classifies that seal from the same bytes. A match or
-//! an unreadable seal keeps the open record. A verified absence can
-//! remove it when the backup names the law. A missed ledger read does
-//! not read again. It removes the open record only when the primary head
-//! still names that backup and the primary seal can be read.
+//! A writer retains the head and seal handles from preparation. Finish
+//! verifies their identities and the lock generation, checks the sealed
+//! ledger or its witnessed backup, then qualifies the selected journal
+//! binding and committed marker before settling the repair.
+//!
+//! Cleanup classifies the primary seal from one ledger read. A matching or
+//! unreadable seal keeps the open record. Verified absence can remove it
+//! when the backup names the law. If reading the ledger fails, removal also
+//! requires the primary head to name the backup and a readable primary seal.
 
 use std::fs::File;
 
