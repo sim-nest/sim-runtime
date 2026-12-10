@@ -11,7 +11,7 @@ use rustix::fs::{FlockOperation, flock};
 use sim_kernel::{Datum, Symbol};
 use sim_lib_journal::{HostDirJournalBackend, Journal, JournalEntry, JournalHead, JournalObject};
 
-use super::super::native_store::{self, GenerationCheck};
+use super::super::native_store::{self, GenerationCheck, PublicationRecord};
 
 #[cfg(test)]
 pub(crate) enum Bound {
@@ -147,10 +147,21 @@ pub(super) fn commit_payload(
     let Some(stored) = hold_native(call, open.is_some()) else {
         return Attempt::Refused;
     };
-    if !super::journal_claim::locked_open_matches(open, stored.open) {
+    let classified = match stored.record {
+        PublicationRecord::Blocked => return Attempt::Refused,
+        PublicationRecord::Open { id, .. } => Some(id),
+        _ => None,
+    };
+    if !super::journal_claim::locked_open_matches(open, classified) {
         return Attempt::Refused;
     }
     let current = call.observe();
+    let pinned_open = matches!(stored.record, PublicationRecord::Open { pinned: true, .. });
+    // The interrupted repair owns only this existing publication. Its pin
+    // grants neither missing-head recovery nor a replacement append.
+    if pinned_open && (!existing || current != *parent) {
+        return Attempt::Refused;
+    }
     if parent.lost_plain(&current, stage) {
         return Attempt::MissingHead;
     }
@@ -183,7 +194,7 @@ pub(super) fn commit_payload(
             _ => return Attempt::Refused,
         }
     }
-    if fail_journal_append() {
+    if pinned_open || fail_journal_append() {
         return Attempt::Refused;
     }
     if let Some((name, digest)) = stage
@@ -203,12 +214,12 @@ pub(super) fn commit_payload(
     // before acquiring a lease. A refused pin never enters recovery.
     if change.is_none()
         && parent.no_head()
-        && (stored.done || open.is_none())
+        && (matches!(stored.record, PublicationRecord::Done) || open.is_none())
         && !native_store::pin_done(
             &stored.dir,
             kind,
             case,
-            !stored.done,
+            !matches!(stored.record, PublicationRecord::Done),
             settlement,
             owned_parent,
         )
@@ -303,8 +314,7 @@ fn extend_generation(bytes: &mut Vec<u8>, name: &str, digest: &str) {
 struct Stored {
     dir: std::fs::File,
     lock: Option<std::fs::File>,
-    done: bool,
-    open: Option<u64>,
+    record: native_store::PublicationRecord,
 }
 
 fn hold_native(call: &super::operation::Operation<'_>, prepared_open: bool) -> Option<Stored> {
@@ -320,20 +330,17 @@ fn hold_native(call: &super::operation::Operation<'_>, prepared_open: bool) -> O
             }
             // The record parser classifies under this flock. A
             // remembered id is not that classification.
-            let (blocks, done, open) =
-                super::super::native_store::unlocked_blocks(&dir, kind, case, true, false);
-            if blocks {
-                None
-            } else {
-                #[cfg(test)]
-                super::journal_claim::pause_state();
-                Some(Stored {
-                    dir,
-                    lock: None,
-                    done,
-                    open,
-                })
+            let record = native_store::publication_record(&dir, kind, case, true, false);
+            if matches!(record, native_store::PublicationRecord::Blocked) {
+                return None;
             }
+            #[cfg(test)]
+            super::journal_claim::pause_state();
+            Some(Stored {
+                dir,
+                lock: None,
+                record,
+            })
         }
         LockLookup::Present => {
             let lock = super::super::native_store::lock_file(&dir, true)?;
@@ -341,18 +348,12 @@ fn hold_native(call: &super::operation::Operation<'_>, prepared_open: bool) -> O
             if !native_store::lock_bound(&dir, &lock) {
                 return None;
             }
-            let (blocks, done, open) =
-                super::super::native_store::unlocked_blocks(&dir, kind, case, false, prepared_open);
-            if blocks {
-                None
-            } else {
-                Some(Stored {
-                    dir,
-                    lock: Some(lock),
-                    done,
-                    open,
-                })
-            }
+            let record = native_store::publication_record(&dir, kind, case, false, prepared_open);
+            Some(Stored {
+                dir,
+                lock: Some(lock),
+                record,
+            })
         }
         LockLookup::Failed => None,
     }

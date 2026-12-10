@@ -671,7 +671,9 @@ mod spoil;
 mod repair;
 #[cfg(test)]
 pub(super) use repair::verified_generation;
-pub(super) use repair::{GenerationCheck, pin_done, staged_bound, unlocked_blocks};
+pub(super) use repair::{
+    GenerationCheck, PublicationRecord, pin_done, publication_record, staged_bound,
+};
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

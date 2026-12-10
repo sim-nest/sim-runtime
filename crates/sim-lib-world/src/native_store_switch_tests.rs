@@ -343,12 +343,7 @@ fn confirmed_unlink_agrees_with_the_reader(name: &str) {
     assert!(read_repair(&dir).starts_with(b"done "));
     assert!(!dir.join("repair-deliver-native.hold").exists());
     fs::remove_dir_all(dir.join("caller")).expect("journal");
-    let again = super::fact(&super::spawn_env(
-        &dir,
-        "native",
-        name,
-        &[("SIM_WORLD_NATIVE_FAIL_HOLD_GONE", "1")],
-    ));
+    let again = super::fact(&super::spawn(&dir, "native", name));
     assert_ne!(
         super::value(&again, "reason"),
         "native-unretained",

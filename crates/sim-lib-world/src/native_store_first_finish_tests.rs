@@ -41,6 +41,61 @@ fn first_finish_settles_its_own_pinned_open_record() {
     }
 }
 
+#[test]
+fn a_new_writer_finishes_the_original_after_both_writers_stop() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_new_writer_finishes_the_original_after_both_writers_stop");
+    let dir = super::super::scratch("both-stopped");
+    let first = interrupted_rival(&dir, &test, &[("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")]);
+    let head = plain_head(&dir);
+    drop(first);
+    assert_cold_uncommitted(&dir, &test, "both writers stopped");
+    let writer = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(
+        super::super::value(&writer, "tag"),
+        "world/deliver-v1",
+        "{writer}"
+    );
+    assert_eq!(super::super::value(&writer, "noop"), "false", "{writer}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert_eq!(plain_head(&dir), head);
+    println!("both writers stopped: repaired={writer} cold={cold} head={head:?}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
+fn a_pinned_open_cannot_recreate_a_withdrawn_original() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_pinned_open_cannot_recreate_a_withdrawn_original");
+    let dir = super::super::scratch("pinned-withdrawn");
+    drop(interrupted_rival(
+        &dir,
+        &test,
+        &[("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")],
+    ));
+    let record = dir.join("repair-deliver-native");
+    let hold = dir.join("repair-deliver-native.hold");
+    let original = fs::read(&record).expect("pending original");
+    let writer = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_DROP_VERIFIED_JOURNAL", "1")],
+    ));
+    assert_unretained(&writer, "pinned original withdrawn");
+    assert!(!dir.join("caller/deliver/native").exists());
+    assert_eq!(fs::read(record).expect("record"), original);
+    assert_eq!(fs::read(hold).expect("hold"), original);
+    assert_cold_uncommitted(&dir, &test, "withdrawn pinned original");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
 fn interrupted_rival(dir: &Path, test: &str, env: &[(&str, &str)]) -> PauseChild {
     use std::os::unix::fs::MetadataExt;
 
@@ -67,6 +122,45 @@ fn interrupted_rival(dir: &Path, test: &str, env: &[(&str, &str)]) -> PauseChild
 }
 
 #[test]
+fn open_repair_refuses_failed_post_unlink_sync() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("open_repair_refuses_failed_post_unlink_sync");
+    let dir = super::super::scratch("open-unlink-sync");
+    let first = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_unretained(&first, "initial finish");
+    let head = plain_head(&dir);
+    let writer = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_RELEASE_PATH_FD", "1")],
+    ));
+    assert_unretained(&writer, "repair post-unlink fsync");
+    assert!(!dir.join("repair-deliver-native.hold").exists());
+    assert_cold_uncommitted(&dir, &test, "failed removal sync");
+    assert_eq!(plain_head(&dir), head);
+    let recovered = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(
+        super::super::value(&recovered, "noop"),
+        "false",
+        "{recovered}"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert_eq!(plain_head(&dir), head);
+    println!("open repair release writer={writer} recovered={recovered} cold={cold}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
 fn an_unconfirmed_first_done_keeps_the_reader_uncommitted() {
     if child_delivery() {
         return;
@@ -77,11 +171,7 @@ fn an_unconfirmed_first_done_keeps_the_reader_uncommitted() {
         &dir,
         "native",
         &test,
-        &[
-            ("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1"),
-            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REVERT_CREATE", "1"),
-            ("SIM_WORLD_NATIVE_FAIL_REPAIR_REWRITE", "1"),
-        ],
+        &[("SIM_WORLD_NATIVE_FAIL_REPAIR_DONE_SYNC", "1")],
     ));
     assert_unretained(&reply, "unconfirmed first done");
     let head = plain_head(&dir);
@@ -94,51 +184,103 @@ fn an_unconfirmed_first_done_keeps_the_reader_uncommitted() {
 }
 
 #[test]
-fn first_settlement_refuses_an_unsynced_receipt_switch() {
+fn cold_replay_requires_its_own_sync_after_the_writer_refuses() {
     if child_delivery() {
         return;
     }
-    let test = test_name("first_settlement_refuses_an_unsynced_receipt_switch");
-    for failed in [false, true] {
-        for rollback_refused in [false, true] {
-            let dir = super::super::scratch("first-switch");
-            let mut env = vec![("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")];
-            env.push(("SIM_WORLD_NATIVE_LOSE_FIRST_EXCHANGE_ACK", "1"));
-            if failed {
-                env.push(("SIM_WORLD_NATIVE_FIRST_SWITCH_PATH_FD", "1"));
-            }
-            if rollback_refused {
-                env.push(("SIM_WORLD_NATIVE_FAIL_REPAIR_REWRITE", "1"));
-            }
-            let mut writer = PauseChild::spawn(&dir, &test, "cooperate-finish-arrived-0", &env);
-            writer.wait_arrived();
-            let head = plain_head(&dir);
-            let record = dir.join("repair-deliver-native");
-            let original = fs::read(&record).expect("prepared open record");
-            assert!(original.starts_with(b"open "));
-            fs::write(dir.join("cooperate-finish-release"), b"1").expect("release writer");
-            let reply = super::super::fact(&writer.finish());
-            let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
-            if failed {
-                assert_unretained(&reply, "receipt switch sync");
-                assert_eq!(
-                    fs::read(&record).expect("unsettled first publication"),
-                    original
-                );
-                assert_eq!(super::super::value(&cold, "tag"), "world/deliver-gap-v1");
-                assert_eq!(super::super::value(&cold, "reason"), "native-uncommitted");
-            } else {
-                assert_eq!(super::super::value(&reply, "tag"), "world/deliver-v1");
-                assert_eq!(super::super::value(&reply, "noop"), "false");
-                assert_eq!(super::super::value(&cold, "tag"), "world/deliver-v1");
-                assert_eq!(super::super::value(&cold, "noop"), "true");
-            }
-            assert_eq!(super::super::value(&cold, "effects"), "0");
-            assert_eq!(plain_head(&dir), head);
-            println!(
-                "first exchange failed_sync={failed} rewrite_refused={rollback_refused} writer={reply} cold={cold} head={head:?}"
-            );
-            fs::remove_dir_all(dir).expect("scratch");
+    let test = test_name("cold_replay_requires_its_own_sync_after_the_writer_refuses");
+    let dir = super::super::scratch("unconfirmed-receipt");
+    let mut writer = PauseChild::spawn(
+        &dir,
+        &test,
+        "cooperate-finish-arrived-0",
+        &[
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+            ("SIM_WORLD_NATIVE_LOSE_RECEIPT_WRITE_ACK", "1"),
+            ("SIM_WORLD_NATIVE_RECEIPT_RECOVERY_PATH_FD", "1"),
+        ],
+    );
+    writer.wait_arrived();
+    let head = plain_head(&dir);
+    fs::write(dir.join("cooperate-finish-release"), b"1").expect("release writer");
+    let reply = super::super::fact(&writer.finish());
+    assert_unretained(&reply, "receipt write unconfirmed");
+    let name = dir.join("repair-deliver-native");
+    let done = fs::read(&name).expect("applied receipt");
+    assert!(done.starts_with(b"done "));
+
+    let refused = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "fixed",
+        &test,
+        &[("SIM_WORLD_NATIVE_READER_RECEIPT_PATH_FD", "1")],
+    ));
+    assert_eq!(
+        super::super::value(&refused, "tag"),
+        "world/deliver-gap-v1",
+        "{refused}"
+    );
+    assert_eq!(
+        super::super::value(&refused, "reason"),
+        "native-uncommitted",
+        "{refused}"
+    );
+    assert_eq!(super::super::value(&refused, "effects"), "0", "{refused}");
+    assert_eq!(fs::read(&name).expect("receipt after refused reader"), done);
+    assert_eq!(plain_head(&dir), head);
+
+    let credited = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(
+        super::super::value(&credited, "tag"),
+        "world/deliver-v1",
+        "{credited}"
+    );
+    assert_eq!(super::super::value(&credited, "noop"), "true", "{credited}");
+    assert_eq!(super::super::value(&credited, "effects"), "0", "{credited}");
+    assert_eq!(
+        fs::read(&name).expect("receipt after credited reader"),
+        done
+    );
+    assert_eq!(plain_head(&dir), head);
+    println!("writer={reply} refused_reader={refused} credited_reader={credited} head={head:?}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
+fn receipt_write_is_settled_on_its_durable_open_inode() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("receipt_write_is_settled_on_its_durable_open_inode");
+    for denied in [false, true] {
+        let dir = super::super::scratch("receipt-write");
+        let mut env = vec![
+            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+            ("SIM_WORLD_NATIVE_LOSE_RECEIPT_WRITE_ACK", "1"),
+        ];
+        if denied {
+            env.push(("SIM_WORLD_NATIVE_READONLY_FINISH_FD", "1"));
         }
+        let mut writer = PauseChild::spawn(&dir, &test, "cooperate-finish-arrived-0", &env);
+        writer.wait_arrived();
+        let head = plain_head(&dir);
+        let record = dir.join("repair-deliver-native");
+        let original = fs::read(&record).expect("prepared open record");
+        assert!(original.starts_with(b"open "));
+        fs::write(dir.join("cooperate-finish-release"), b"1").expect("release writer");
+        let reply = super::super::fact(&writer.finish());
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        if denied {
+            assert_unretained(&reply, "receipt write refused");
+            assert_eq!(fs::read(&record).expect("pending receipt"), original);
+            assert_eq!(super::super::value(&cold, "reason"), "native-uncommitted");
+        } else {
+            assert_eq!(super::super::value(&reply, "noop"), "false", "{reply}");
+            assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+        }
+        assert_eq!(super::super::value(&cold, "effects"), "0");
+        assert_eq!(plain_head(&dir), head);
+        println!("receipt write denied={denied} writer={reply} cold={cold} head={head:?}");
+        fs::remove_dir_all(dir).expect("scratch");
     }
 }

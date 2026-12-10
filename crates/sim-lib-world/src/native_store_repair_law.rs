@@ -389,59 +389,38 @@ pub(super) fn rival_repair(dir: &File, kind: &str, case: &str) {
     }
 }
 
-pub(crate) fn unlocked_blocks(
+pub(crate) enum PublicationRecord {
+    Blocked,
+    Absent,
+    Done,
+    Open { id: u64, pinned: bool },
+}
+
+pub(crate) fn publication_record(
     dir: &File,
     kind: &str,
     case: &str,
     same_done: bool,
     prepared: bool,
-) -> (bool, bool, Option<u64>) {
-    // The triple is whether the append is blocked, whether the
-    // admitted record is an existing done, and the open id when
-    // that record is open. The caller uses this classification.
-    // A later read is not a second chance. Unreadable refuses.
-    let mut classified = None;
-    // A repair this process prepared may reach the journal only when no
-    // other hold still keeps a body. The same-inode done is not that
-    // prepared open. Its named lock still publishes it so a lost
-    // acknowledgement can rewrite that id.
-    if prepared && !same_done && !super::hold::hold_absent(dir, kind, case) {
-        let record = super::read_record(dir, kind, case);
-        let recoverable =
-            matches!(record, super::Record::Done(_)) && !super::hold::foreign_hold(dir, kind, case);
-        if !recoverable {
-            return (true, false, None);
+) -> PublicationRecord {
+    use PublicationRecord as P;
+    match super::read_record(dir, kind, case) {
+        super::Record::Absent if super::hold::hold_absent(dir, kind, case) => P::Absent,
+        super::Record::Done(_) if same_done && !super::hold::pending(dir, kind, case) => P::Done,
+        super::Record::Done(_) if !same_done && !super::hold::foreign_hold(dir, kind, case) => {
+            P::Done
         }
-        classified = Some(record);
-    }
-    let record = classified.unwrap_or_else(|| super::read_record(dir, kind, case));
-    let blocks = match &record {
-        // A missing name is a first publication only when the hold is
-        // missing too. A held done must not reach the journal.
-        super::Record::Absent => !super::hold::hold_absent(dir, kind, case),
-        // `same_done` keeps a same-inode acknowledgement blocked. A named
-        // lock passes false so that done can still be published and a lost
-        // confirmation can rewrite its own id to open.
-        super::Record::Done(_) => {
-            if same_done {
-                super::hold::pending(dir, kind, case)
+        super::Record::Open(id) if prepared && !same_done => {
+            if super::hold::hold_absent(dir, kind, case) {
+                P::Open { id, pinned: false }
+            } else if super::hold::same_hold(dir, kind, case) {
+                P::Open { id, pinned: true }
             } else {
-                super::hold::foreign_hold(dir, kind, case)
+                P::Blocked
             }
         }
-        super::Record::Unreadable => true,
-        _ if prepared && !same_done => false,
-        _ => true,
-    };
-    let open_id = match &record {
-        super::Record::Open(id) if !blocks => Some(*id),
-        _ => None,
-    };
-    (
-        blocks,
-        !blocks && matches!(record, super::Record::Done(_)),
-        open_id,
-    )
+        _ => P::Blocked,
+    }
 }
 
 #[cfg(test)]
@@ -502,136 +481,6 @@ pub(crate) fn pin_done(
         super::Prepared::First(id)
     };
     true
-}
-
-/// Keep the current open record reachable throughout hold removal. The
-/// receipt switch retains both inodes until its actual outcome is resolved.
-pub(super) fn finish_first(
-    dir: &File,
-    kind: &str,
-    case: &str,
-    id: u64,
-    call: &crate::converge::caller_journal::Operation<'_>,
-    publication: &Observation,
-) -> bool {
-    use rustix::fs::{RenameFlags, renameat_with};
-    use std::io::Write;
-
-    let name = super::record_name(kind, case);
-    let Ok(fd) = super::hold::open_named(dir, &name) else {
-        return false;
-    };
-    let open = File::from(fd);
-    let pending = format!("open {id}\n");
-    if super::read_limited(&open, 32).as_deref() != Some(pending.as_bytes())
-        || !super::same_name(dir, &name, &open)
-        || super::hold::foreign_hold(dir, kind, case)
-    {
-        return false;
-    }
-    #[cfg(test)]
-    let hold_fd = test_directory(dir, "SIM_WORLD_NATIVE_FIRST_HOLD_PATH_FD");
-    #[cfg(test)]
-    let hold_dir = hold_fd.as_ref().unwrap_or(dir);
-    #[cfg(not(test))]
-    let hold_dir = dir;
-    if !super::hold::hold_absent(hold_dir, kind, case)
-        && !super::super::unlink_if_same(hold_dir, &format!("{name}.hold"), &open)
-    {
-        return false;
-    }
-    if !super::super::sync_directory(hold_dir)
-        || !fstat(&open).is_ok_and(|stat| super::super::private_file(&stat))
-    {
-        return false;
-    }
-
-    let temp = super::super::temp_name();
-    let Some(mut done) = super::super::exclusive_create(dir, &temp) else {
-        return false;
-    };
-    let body = format!("done {id}\n");
-    if done.write_all(body.as_bytes()).is_err()
-        || super::done_sync_blocked(&body)
-        || !super::super::sync_file(&done)
-    {
-        let _ = super::super::unlink_if_same(dir, &temp, &done);
-        return false;
-    }
-
-    #[cfg(test)]
-    let switch_fd = test_directory(dir, "SIM_WORLD_NATIVE_FIRST_SWITCH_PATH_FD");
-    #[cfg(test)]
-    let switch_dir = switch_fd.as_ref().unwrap_or(dir);
-    #[cfg(not(test))]
-    let switch_dir = dir;
-    let exchanged = renameat_with(
-        switch_dir,
-        temp.as_str(),
-        switch_dir,
-        name.as_str(),
-        RenameFlags::EXCHANGE,
-    );
-    #[cfg(test)]
-    let exchanged = if std::env::var_os("SIM_WORLD_NATIVE_LOSE_FIRST_EXCHANGE_ACK").is_some() {
-        Err(Errno::IO)
-    } else {
-        exchanged
-    };
-    let durable = super::super::sync_directory(switch_dir);
-    // Inspect the actual installed receipt and full publication after the
-    // syscall, including when either acknowledgement was lost.
-    let installed = super::same_name(dir, &name, &done);
-    if installed
-        && call.still_selects(publication)
-        && (durable || super::super::sync_directory(switch_dir))
-    {
-        let _ = super::super::unlink_if_same(dir, &temp, &open);
-        #[cfg(test)]
-        crate::converge::caller_journal::pause_publication(
-            "SIM_WORLD_NATIVE_PAUSE_FIRST_DONE",
-            "first-done",
-        );
-        let _ = super::super::unlink_if_same(dir, &name, &done);
-        return true;
-    }
-    if exchanged.is_err() && super::same_name(dir, &name, &open) {
-        let _ = super::super::unlink_if_same(dir, &temp, &done);
-        return false;
-    }
-    // Either namespace can survive an unconfirmed exchange. Making both
-    // inodes open leaves either layout pending without a directory rollback.
-    if super::rewrite_fd(&mut done, &pending) {
-        let _ = super::super::unlink_if_same(dir, &temp, &open);
-        let _ = super::super::unlink_if_same(dir, &temp, &done);
-    } else {
-        // Keep the original open body for recovery if the done inode
-        // cannot be rewritten. A durable unreadable inode vetoes credit
-        // in either namespace while the original is restored.
-        let hidden =
-            rustix::fs::fchmod(&done, Mode::empty()).is_ok() && super::super::sync_file(&done);
-        if super::same_name(dir, &temp, &open)
-            && rustix::fs::renameat(dir, temp.as_str(), dir, name.as_str()).is_ok()
-            && super::super::sync_directory(dir)
-        {
-            return false;
-        }
-        if !hidden {
-            let _ = super::hold::pin_same(dir, kind, case);
-        }
-    }
-    false
-}
-
-#[cfg(test)]
-fn test_directory(dir: &File, flag: &str) -> Option<File> {
-    std::env::var_os(flag)?;
-    // Linux permits relative namespace operations on O_PATH but rejects
-    // fsync on the same descriptor with EBADF.
-    Some(File::from(
-        openat(dir, ".", OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
-            .expect("open directory path descriptor"),
-    ))
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {

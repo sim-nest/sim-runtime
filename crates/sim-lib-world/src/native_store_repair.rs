@@ -21,6 +21,10 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_with, statat};
 
+#[path = "native_store_repair_receipt.rs"]
+mod receipt;
+use receipt::parse_record;
+
 #[path = "native_store_repair_decision.rs"]
 mod decision;
 #[path = "native_store_repair_stage.rs"]
@@ -35,7 +39,7 @@ mod law;
 pub(super) use law::absent_seal_keeps_staged;
 #[cfg(test)]
 pub(crate) use law::verified_generation;
-pub(crate) use law::{pin_done, unlocked_blocks};
+pub(crate) use law::{PublicationRecord, pin_done, publication_record};
 use rustix::io::Errno;
 
 pub(super) enum Record {
@@ -145,7 +149,7 @@ pub(super) fn retain_closing(
     }
     if close {
         if let Some((id, _)) = repair
-            && !close_repair(&dir, kind, case, id)
+            && !close_repair(&dir, kind, case, id, &|| true)
         {
             return None;
         }
@@ -198,25 +202,22 @@ pub(crate) fn finish_open(
     {
         return false;
     }
+    let selected = || call.still_selects(publication);
     match (settlement.repair, read_record(&dir, kind, case)) {
         (Prepared::First(id), Record::Open(found)) if id == found => {
-            law::finish_first(&dir, kind, case, id, call, publication)
+            receipt::finish_first(&dir, kind, case, id, call, publication)
         }
         (Prepared::Open(id), Record::Open(found)) if id == found => {
-            close_repair(&dir, kind, case, id)
+            close_repair(&dir, kind, case, id, &selected)
         }
         (Prepared::Ready, Record::Absent) => hold::hold_absent(&dir, kind, case),
-        (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case),
+        (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case, &selected),
         _ => false,
     }
 }
 
 pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
-    match read_record(dir, kind, case) {
-        Record::Absent => hold::hold_absent(dir, kind, case),
-        Record::Done(_) => !hold::pending(dir, kind, case),
-        Record::Open(_) | Record::Unreadable => false,
-    }
+    receipt::settled(dir, kind, case)
 }
 
 fn begin(dir: &File, lock: &File, kind: &str, case: &str, parent: &Observation) -> Begin {
@@ -433,10 +434,10 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
     Begin::Refuse
 }
 
-fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
+fn close_repair(dir: &File, kind: &str, case: &str, id: u64, selected: &dyn Fn() -> bool) -> bool {
     let name = record_name(kind, case);
     let open = format!("open {id}\n");
-    if store(dir, &name, &format!("done {id}\n")) {
+    if store_checked(dir, &name, &format!("done {id}\n"), selected) {
         return true;
     }
     let seen = read_record(dir, kind, case);
@@ -453,47 +454,20 @@ fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {
 }
 
 pub(super) fn read_record(dir: &File, kind: &str, case: &str) -> Record {
-    #[cfg(test)]
-    if repair_read_missed() {
-        return Record::Unreadable;
-    }
-    let name = record_name(kind, case);
-    let fd = match hold::open_named(dir, &name) {
-        Ok(fd) => fd,
+    let file = match open_record_file(dir, &record_name(kind, case)) {
+        Ok(file) => file,
         Err(Errno::NOENT) => return Record::Absent,
         Err(_) => return Record::Unreadable,
     };
-    let Some(bytes) = read_limited(&File::from(fd), 32) else {
-        return Record::Unreadable;
-    };
-    parse_record(&bytes)
+    read_limited(&file, 32).map_or(Record::Unreadable, |bytes| parse_record(&bytes))
 }
 
-fn parse_record(bytes: &[u8]) -> Record {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return Record::Unreadable;
-    };
-    let (open, rest) = if let Some(rest) = text.strip_prefix("open ") {
-        (true, rest)
-    } else if let Some(rest) = text.strip_prefix("done ") {
-        (false, rest)
-    } else {
-        return Record::Unreadable;
-    };
-    let Some(rest) = rest.strip_suffix('\n') else {
-        return Record::Unreadable;
-    };
-    let Ok(id) = rest.parse::<u64>() else {
-        return Record::Unreadable;
-    };
-    if id < 1 || rest != id.to_string() {
-        return Record::Unreadable;
+fn open_record_file(dir: &File, name: &str) -> Result<File, Errno> {
+    #[cfg(test)]
+    if repair_read_missed() {
+        return Err(Errno::IO);
     }
-    if open {
-        Record::Open(id)
-    } else {
-        Record::Done(id)
-    }
+    hold::open_named(dir, name).map(File::from)
 }
 
 fn rewrite_existing(dir: &File, name: &str, bytes: &str) -> bool {
@@ -531,6 +505,10 @@ fn read_limited(file: &File, limit: u64) -> Option<Vec<u8>> {
 }
 
 fn store(dir: &File, name: &str, bytes: &str) -> bool {
+    store_checked(dir, name, bytes, &|| true)
+}
+
+fn store_checked(dir: &File, name: &str, bytes: &str, selected: &dyn Fn() -> bool) -> bool {
     let temp = super::temp_name();
     let Some(mut file) = create_temp(dir, &temp, bytes) else {
         return false;
@@ -557,7 +535,7 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     }
     if !same_name(dir, name, &file) {
         if bytes.starts_with("done ") {
-            let _ = hold::after_done(dir, name, false);
+            let _ = hold::after_done(dir, name, false, selected);
             let _ = put_open(&mut file, bytes);
         } else {
             let _ = put_open(&mut file, bytes);
@@ -567,7 +545,7 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     let published =
         !done_sync_blocked(bytes) && !open_sync_blocked(bytes) && super::sync_directory(dir);
     if bytes.starts_with("done ") {
-        let released = hold::after_done(dir, name, published);
+        let released = hold::after_done(dir, name, published, selected);
         if !published {
             let _ = put_open(&mut file, bytes);
         }
