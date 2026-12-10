@@ -8,6 +8,7 @@
 //! The fixed record does not read a service batch. It is a gap until
 //! `deliver native` has produced a delivery record.
 
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sim_kernel::{Datum, Symbol};
@@ -15,39 +16,83 @@ use sim_kernel::{Datum, Symbol};
 use crate::product::DISCLOSURE_FACT;
 use crate::query;
 
+use crate::converge::{
+    caller_journal::{Delivery, Observation, PreparedWrite},
+    native_store,
+};
+
+#[cfg(test)]
 static SEEN: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn note_native_catalog(record: &Datum) -> bool {
-    if tag_of(record) != "world/deliver-v1" {
-        return true;
+pub(super) fn catalog(realization: &str, change: Option<&str>) -> Result<Datum, crate::WorldError> {
+    let fixed = realization == "native-fixed";
+    if change.is_some_and(|id| !crate::converge::caller_journal::change_id(id)) {
+        return super::attach_view(caller_gap(realization, "native-unretained"));
     }
-    if !crate::converge::native_store::note_prepared("deliver", "native") {
-        return false;
+    let selection = Delivery::select(change, !fixed);
+    if fixed {
+        let ready = match selection {
+            Some(Delivery::Durable(call)) if change.is_some() => {
+                matches!(native_store::named_delivery(&call), Observation::Owned(..))
+            }
+            Some(Delivery::Durable(call)) => native_store::settled_delivery(&call),
+            #[cfg(test)]
+            Some(Delivery::Memory) => {
+                change.is_none() && !FORCE_UNSEEN.get() && SEEN.load(Ordering::SeqCst)
+            }
+            _ => false,
+        };
+        return super::attach_view(fixed_record(ready));
     }
-    pause_before_switch();
-    if !crate::converge::caller_journal::publish("deliver", "native", None) {
-        return false;
+    let Some(selection) = selection else {
+        return Ok(unretained_gap());
+    };
+    let named_parent = match &selection {
+        Delivery::Durable(call) if change.is_some() => match native_store::named_delivery(call) {
+            Observation::Owned(..) => {
+                return super::attach_view(retained_record("native"));
+            }
+            empty @ (Observation::Absent | Observation::Empty) => {
+                Some(PreparedWrite::new(empty, None))
+            }
+            _ => return Ok(unretained_gap()),
+        },
+        _ => None,
+    };
+    let record = super::qualified_catalog("native")?;
+    if tag_of(&record) != "world/deliver-v1" {
+        return Ok(record);
     }
-    pause_after_switch();
-    if !crate::converge::native_store::note_finished("deliver", "native") {
-        return false;
+    match selection {
+        Delivery::Memory =>
+        {
+            #[cfg(test)]
+            if change.is_none() {
+                SEEN.store(true, Ordering::SeqCst);
+            }
+        }
+        Delivery::Durable(call) => {
+            let Some(mut write) = named_parent.or_else(|| native_store::note_prepared(&call))
+            else {
+                return Ok(unretained_gap());
+            };
+            pause_before_switch();
+            let Some(publication) = call.publish(&mut write) else {
+                return Ok(unretained_gap());
+            };
+            if let Some(settlement) = write.settlement {
+                pause_after_switch();
+                if !native_store::note_finished(&call, &publication, settlement) {
+                    return Ok(unretained_gap());
+                }
+            }
+        }
     }
-    SEEN.store(true, Ordering::SeqCst);
-    true
+    Ok(record)
 }
 
 pub(super) fn unretained_gap() -> Datum {
-    Datum::Node {
-        tag: Symbol::qualified("world", "deliver-gap-v1"),
-        fields: vec![
-            (Symbol::new("effects"), query::count_datum(0)),
-            (Symbol::new("realization"), string("native")),
-            (Symbol::new("reason"), string("native-unretained")),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("selector"), string("")),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
-    }
+    caller_gap("native", "native-unretained")
 }
 
 #[cfg(test)]
@@ -60,61 +105,19 @@ pub(super) fn force_catalog_unseen(value: bool) {
     FORCE_UNSEEN.set(value);
 }
 
-pub(super) fn native_catalog_seen() -> bool {
-    #[cfg(test)]
-    if FORCE_UNSEEN.get() {
-        return false;
-    }
-    SEEN.load(Ordering::SeqCst)
-        || (crate::converge::caller_journal::owns("deliver", "native", None)
-            && crate::converge::native_store::has_committed("deliver", "native"))
-}
-
-pub(super) fn fixed_record(ready: bool) -> Datum {
-    if !ready {
-        return Datum::Node {
-            tag: Symbol::qualified("world", "deliver-gap-v1"),
-            fields: vec![
-                (Symbol::new("effects"), query::count_datum(0)),
-                (Symbol::new("realization"), string("native")),
-                (Symbol::new("reason"), string("native-uncommitted")),
-                (Symbol::new("resident"), Datum::Bool(true)),
-                (Symbol::new("selector"), string("")),
-                (Symbol::new("subprocesses"), query::count_datum(0)),
-            ],
-        };
-    }
-    Datum::Node {
-        tag: Symbol::qualified("world", "deliver-v1"),
-        fields: vec![
-            (Symbol::new("actions"), Datum::Vector(Vec::new())),
-            (Symbol::new("disclosure"), string(DISCLOSURE_FACT)),
-            (Symbol::new("effects"), query::count_datum(0)),
-            (Symbol::new("noop"), Datum::Bool(true)),
-            (Symbol::new("realization"), string("native")),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
+fn fixed_record(ready: bool) -> Datum {
+    if ready {
+        retained_record("native")
+    } else {
+        caller_gap("native", "native-uncommitted")
     }
 }
 
-/// The change-scoped record already published by the matching writer.
-///
-/// `native-fixed` reads the native catalog's change, not the unscoped
-/// marker. A different change stays a gap. No change needs both the
-/// law-only journal head and the marker. The marker alone is not zero work.
+/// Looks up a non-native delivery by its selected change.
 pub(super) fn retained(realization: &str, change: Option<&str>) -> Option<Datum> {
     let id = change?;
     if !crate::converge::caller_journal::change_id(id) {
         return Some(caller_gap(realization, "native-unretained"));
-    }
-    if realization == "native-fixed" {
-        let ready = crate::converge::caller_journal::owns("deliver", "native", Some(id));
-        return Some(if ready {
-            retained_record("native")
-        } else {
-            caller_gap("native", "native-uncommitted")
-        });
     }
     if crate::converge::caller_journal::owns("deliver", realization, Some(id)) {
         return Some(retained_record(realization));
@@ -124,14 +127,12 @@ pub(super) fn retained(realization: &str, change: Option<&str>) -> Option<Datum>
 
 /// Publishes the delivery the caller selected.
 ///
-/// A call with no change does not write a second key. The native catalog
-/// publishes the law-only key after the marker commits. A gap is not a
-/// commit. The native-fixed reader does not publish its own key.
+/// Only a successful record can publish the selected change.
 pub(super) fn publish_caller(realization: &str, change: Option<&str>, record: &Datum) -> bool {
     let Some(id) = change else {
         return true;
     };
-    if realization == "native-fixed" || tag_of(record) != "world/deliver-v1" {
+    if tag_of(record) != "world/deliver-v1" {
         return true;
     }
     crate::converge::caller_journal::publish("deliver", realization, Some(id))

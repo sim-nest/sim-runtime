@@ -27,8 +27,9 @@ pub(super) fn open_view(
     lock: &std::fs::File,
     kind: &str,
     case: &str,
+    parent: &crate::converge::caller_journal::Observation,
 ) -> super::WriterView {
-    if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case)
+    if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case, parent)
         && !backup_lists(dir, lock, kind, case)
     {
         return super::WriterView::Missing;
@@ -103,6 +104,18 @@ pub(super) fn lock_view_blocked() -> bool {
     }
     #[cfg(not(test))]
     {
+        false
+    }
+}
+
+pub(super) fn detach_prior_guard(dir: &std::fs::File) -> bool {
+    #[cfg(test)]
+    {
+        super::super::hooks::detach_prior_guard(dir)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
         false
     }
 }

@@ -14,7 +14,6 @@
 //! not read again. It removes the open record only when the primary head
 //! still names that backup and the primary seal can be read.
 
-use std::cell::RefCell;
 use std::fs::File;
 
 use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
@@ -41,21 +40,13 @@ pub(super) struct Snap {
     marker: Option<Id>,
 }
 
-struct Note {
+pub(super) struct Note {
     head_file: File,
     seal_file: File,
     backup: bool,
     lock_dev: u64,
     lock_ino: u64,
     generation: String,
-}
-
-thread_local! {
-    static NOTED: RefCell<Option<Note>> = const { RefCell::new(None) };
-}
-
-pub(super) fn clear() {
-    NOTED.with(|cell| *cell.borrow_mut() = None);
 }
 
 pub(super) fn snap(dir: &File, marker: &str) -> Option<Snap> {
@@ -177,40 +168,26 @@ fn unlink_open(dir: &File, kind: &str, case: &str, id: u64) {
     }
 }
 
-pub(super) fn remember(dir: &File, lock: &File) -> bool {
-    if note_pair(dir, lock, "head", "seal", false) {
-        return true;
-    }
-    if primary_seal_absent(dir) {
-        return note_pair(dir, lock, "head.bak", "seal.bak", true);
-    }
-    false
-}
-
-fn note_pair(dir: &File, lock: &File, head_name: &str, seal_name: &str, backup: bool) -> bool {
-    let Some(head_file) = open_receipt(dir, head_name) else {
-        return false;
-    };
-    let Some(seal_file) = open_receipt(dir, seal_name) else {
-        return false;
-    };
-    let Ok(locked) = fstat(lock) else {
-        return false;
-    };
-    let Some(generation) = super::super::head::generation(lock) else {
-        return false;
-    };
-    NOTED.with(|cell| {
-        *cell.borrow_mut() = Some(Note {
-            head_file,
-            seal_file,
-            backup,
-            lock_dev: locked.st_dev,
-            lock_ino: locked.st_ino,
-            generation,
-        });
-    });
-    true
+pub(super) fn remember(dir: &File, lock: &File) -> Option<Note> {
+    let (head_file, seal_file, backup) =
+        match (open_receipt(dir, "head"), open_receipt(dir, "seal")) {
+            (Some(head), Some(seal)) => (head, seal, false),
+            _ if primary_seal_absent(dir) => (
+                open_receipt(dir, "head.bak")?,
+                open_receipt(dir, "seal.bak")?,
+                true,
+            ),
+            _ => return None,
+        };
+    let locked = fstat(lock).ok()?;
+    Some(Note {
+        head_file,
+        seal_file,
+        backup,
+        lock_dev: locked.st_dev,
+        lock_ino: locked.st_ino,
+        generation: super::super::head::generation(lock)?,
+    })
 }
 
 fn open_receipt(dir: &File, name: &str) -> Option<File> {
@@ -237,19 +214,56 @@ fn primary_seal_absent(dir: &File) -> bool {
     )
 }
 
-pub(super) fn same(dir: &File, lock: &File) -> bool {
-    #[cfg(test)]
-    super::super::stage::arm_receipt_reopen_fail();
-    NOTED.with(|cell| {
-        let borrowed = cell.borrow();
-        let Some(note) = borrowed.as_ref() else {
+impl Note {
+    pub(super) fn qualifies(
+        &self,
+        dir: &File,
+        lock: &File,
+        kind: &str,
+        case: &str,
+        publication: &crate::converge::caller_journal::Observation,
+    ) -> bool {
+        use crate::converge::caller_journal::Observation;
+        let Observation::Owned(_, binding) = publication else {
             return false;
         };
-        same_held(dir, lock, note)
-    })
+        if !same(dir, lock, self) {
+            return false;
+        }
+        use super::super::stage::HeldView;
+        let held = if self.backup {
+            HeldView::Missing
+        } else {
+            super::super::stage::held_view(
+                dir,
+                lock,
+                &self.head_file,
+                &self.seal_file,
+                Some(&self.generation),
+            )
+        };
+        let entries = match held {
+            HeldView::Sealed(entries, _) => entries,
+            HeldView::Missing => {
+                let Some((entries, _)) = super::super::committed_laws(dir, lock) else {
+                    return false;
+                };
+                entries
+            }
+            HeldView::Unreadable | HeldView::GenerationChanged => return false,
+        };
+        super::staged::store_matches(dir, lock, kind, case, &entries, binding.as_ref())
+            && matches!(
+                super::super::classify(dir, &format!("{kind}-{case}")),
+                super::super::MarkerKind::Committed
+            )
+            && super::super::lock_bound(dir, lock)
+    }
 }
 
-fn same_held(dir: &File, lock: &File, note: &Note) -> bool {
+fn same(dir: &File, lock: &File, note: &Note) -> bool {
+    #[cfg(test)]
+    super::super::stage::arm_receipt_reopen_fail();
     if note.backup && receipt(dir, "head").is_none() {
         return false;
     }

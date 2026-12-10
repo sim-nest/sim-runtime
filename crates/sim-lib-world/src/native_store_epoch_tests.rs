@@ -132,11 +132,11 @@ fn renamed_lock_is_not_a_retained_commit() {
         &state, "converge", "preserve"
     ));
     assert!(super::super::synced_commit(
-        &state, &lock, "converge", "preserve"
+        &state, &lock, "converge", "preserve", None
     ));
     fs::rename(dir.join(".lock"), dir.join(".lock-aside")).expect("rename");
     assert!(!super::super::synced_commit(
-        &state, &lock, "converge", "preserve"
+        &state, &lock, "converge", "preserve", None
     ));
     assert!(!dir.join(".lock").exists());
     assert_eq!(

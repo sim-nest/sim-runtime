@@ -507,6 +507,17 @@ fn child_handled() -> bool {
             println!("GENERATION_CURRENT {current}");
             true
         }
+        Some("admit") => {
+            super::print_record(&crate::recover::run("admit").expect("admit"));
+            true
+        }
+        Some("named-seed") => {
+            super::print_record(
+                &crate::deliver::command(&["native".into(), "a".repeat(64)])
+                    .expect("named delivery"),
+            );
+            true
+        }
         Some("overlap") => {
             overlap::run_overlap();
             true
@@ -524,11 +535,11 @@ fn child_handled() -> bool {
             true
         }
         Some("switch-retry") => {
-            overlap::run_switch_retry();
+            overlap::run_switch_retry(false);
             true
         }
         Some("note-gap") => {
-            overlap::run_note_gap();
+            overlap::run_switch_retry(true);
             true
         }
         Some("absent-lock") => {
@@ -639,7 +650,7 @@ fn native_lines(stdout: &str) -> Vec<String> {
 fn label(stdout: &str, prefix: &str) -> String {
     stdout
         .lines()
-        .find_map(|line| line.strip_prefix(prefix))
+        .find_map(|line| line.split_once(prefix).map(|(_, value)| value))
         .unwrap_or_else(|| panic!("missing {prefix} in {stdout}"))
         .to_owned()
 }

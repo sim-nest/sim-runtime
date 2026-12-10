@@ -65,10 +65,44 @@ fn overlapping_writers_finish_only_the_journal_head() {
     let dir = super::super::scratch("overlap");
     let preserved = super::super::fact(&super::super::spawn(&dir, "preserve", &name));
     assert_eq!(super::super::value(&preserved, "tag"), "world/converge-v1");
+    let seed = super::super::fact(&super::super::spawn(&dir, "named-seed", &name));
+    assert_eq!(super::super::value(&seed, "noop"), "false", "{seed}");
+    verify_competing_updates(&dir, &name);
+    assert_eq!(super::succession::plain_head(&dir).sequence, 0);
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
+fn competing_updates_append_only_to_their_admitted_head() {
+    if super::child_handled() {
+        return;
+    }
+    let name = test_name("competing_updates_append_only_to_their_admitted_head");
+    let dir = super::super::scratch("owned-update");
+    let wrote = super::super::fact(&super::super::spawn(&dir, "native", &name));
+    assert_eq!(super::super::value(&wrote, "noop"), "false", "{wrote}");
+    let original = super::succession::plain_head(&dir);
+    fs::rename(dir.join("seal"), dir.join("prior-seal")).expect("save seal");
+    let admitted = super::super::fact(&super::super::spawn(&dir, "admit", &name));
+    assert_eq!(
+        super::super::value(&admitted, "tag"),
+        "world/recover-v1",
+        "{admitted}"
+    );
+    assert_eq!(super::succession::plain_head(&dir), original);
+    verify_competing_updates(&dir, &name);
+    assert_eq!(
+        super::succession::plain_head(&dir).sequence,
+        original.sequence + 1
+    );
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+fn verify_competing_updates(dir: &Path, name: &str) {
     let paired = super::super::spawn_env(
-        &dir,
+        dir,
         "overlap",
-        &name,
+        name,
         &[
             ("SIM_WORLD_NATIVE_COOPERATE", "1"),
             ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
@@ -76,28 +110,49 @@ fn overlapping_writers_finish_only_the_journal_head() {
     );
     let lines = super::native_lines(&paired);
     assert_eq!(lines.len(), 2, "{paired}");
-    let first_ok = succeeded(&lines[0]);
-    let second_ok = succeeded(&lines[1]);
-    assert!(first_ok != second_ok, "one writer finishes\n{paired}");
+    assert!(succeeded(&lines[0]), "{paired}");
+    assert_eq!(
+        super::super::value(&lines[1], "tag"),
+        "world/deliver-gap-v1",
+        "{paired}"
+    );
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-unretained",
+        "{paired}"
+    );
+    assert_eq!(super::super::value(&lines[1], "effects"), "0", "{paired}");
     let first = super::label(&paired, "COOPERATE_FIRST ");
     let second = super::label(&paired, "COOPERATE_SECOND ");
-    let finished = if first_ok {
-        first.clone()
-    } else {
-        second.clone()
+    assert_ne!(first, second);
+    assert!(!dir.join(&second).exists(), "unpublished stage {second}");
+    let crate::converge::caller_journal::Bound::Generation(found, _) =
+        crate::converge::caller_journal::bound_in(dir, "deliver", "native")
+    else {
+        panic!("{paired}")
     };
-    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
-        crate::converge::caller_journal::Bound::Generation(found, _) => {
-            assert_eq!(found, second, "{paired}");
-            assert_eq!(finished, second, "{paired}");
-        }
-        crate::converge::caller_journal::Bound::Plain => panic!("plain after {paired}"),
-        crate::converge::caller_journal::Bound::Unreadable => {
-            panic!("unreadable after {paired}")
-        }
-    }
-    assert_zero_work(&dir, &name);
-    let _ = fs::remove_dir_all(dir);
+    assert_eq!(found, first, "{paired}");
+    let cold = super::super::spawn_env(
+        dir,
+        "fixed",
+        name,
+        &[("SIM_WORLD_NATIVE_TRACE_REPLAY", "1")],
+    );
+    assert_eq!(super::label(&cold, "REPLAY_STAGE "), first);
+    assert_eq!(
+        super::super::value(&super::super::fact(&cold), "noop"),
+        "true"
+    );
+    assert_eq!(
+        super::super::value(&super::super::fact(&cold), "effects"),
+        "0"
+    );
+    println!(
+        "{name} winner={:?} first={first} late={second} cold={}\n{}",
+        super::succession::plain_head(dir),
+        super::label(&cold, "REPLAY_STAGE "),
+        lines.join("\n")
+    );
 }
 
 #[test]
@@ -180,6 +235,7 @@ fn a_held_finish_keeps_its_journal_head() {
         }
         crate::converge::caller_journal::Bound::Plain => panic!("plain after {paired}"),
         crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable after {paired}"),
+        crate::converge::caller_journal::Bound::Mismatch => panic!("mismatch after {paired}"),
     }
     assert_zero_work(&dir, &name);
     let _ = fs::remove_dir_all(dir);
@@ -312,12 +368,13 @@ pub(super) fn run_overlap() {
     let second_name = one_added(&after, &mid);
     fs::write(dir.join("cooperate-release"), b"1\n").expect("release");
     super::wait_file(&dir.join("cooperate-finish-arrived-0"));
+    let head = super::succession::plain_head(&dir);
     fs::write(dir.join("cooperate-release"), b"2\n").expect("second");
-    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
+    let second_record = second.join().expect("second join");
+    assert_eq!(super::succession::plain_head(&dir), head);
     fs::write(dir.join("cooperate-finish-release"), b"1\n").expect("first finish");
     let first_record = first.join().expect("first join");
-    fs::write(dir.join("cooperate-finish-release"), b"2\n").expect("second finish");
-    let second_record = second.join().expect("second join");
+    assert_eq!(super::succession::plain_head(&dir), head);
     super::super::print_record(&first_record);
     super::super::print_record(&second_record);
     println!("COOPERATE_FIRST {first_name}");
@@ -362,10 +419,8 @@ pub(super) fn run_supersede() {
     fs::write(dir.join("cooperate-release"), b"1\n").expect("first publish");
     super::wait_file(&dir.join("hold-finish-arrived"));
     let journal = super::journal_bytes(&dir);
-    let _ = fs::remove_file(dir.join("publish-entered"));
     fs::write(dir.join("cooperate-release"), b"2\n").expect("second publish");
-    super::wait_file(&dir.join("publish-entered"));
-    thread::sleep(std::time::Duration::from_millis(200));
+    let second_record = second.join().expect("second join");
     assert_eq!(
         super::journal_bytes(&dir),
         journal,
@@ -373,7 +428,6 @@ pub(super) fn run_supersede() {
     );
     fs::write(dir.join("hold-finish-release"), b"1\n").expect("release");
     let first_record = first.join().expect("first join");
-    let second_record = second.join().expect("second join");
     super::super::print_record(&first_record);
     super::super::print_record(&second_record);
     match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
@@ -382,6 +436,7 @@ pub(super) fn run_supersede() {
         }
         crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
         crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
+        crate::converge::caller_journal::Bound::Mismatch => panic!("mismatch head"),
     }
 }
 
@@ -543,80 +598,48 @@ pub(super) fn run_absent_lock() {
     super::super::print_record(&second_record);
 }
 
-pub(super) fn run_note_gap() {
+/// Switch the authorized writer between the retry's observation and its
+/// locked check, or between that check and finish. The second writer starts
+/// on the withdrawn journal and legitimately owns a different generation.
+pub(super) fn run_switch_retry(during_note: bool) {
     let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
-    let base = super::staged_names(&dir);
     let first = thread::spawn(|| crate::deliver::catalog("native").expect("first"));
     super::wait_file(&dir.join("cooperate-arrived-0"));
-    let mid = super::staged_names(&dir);
-    let _first_name = one_added(&mid, &base);
-    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
-    super::wait_file(&dir.join("cooperate-arrived-1"));
-    let staged = super::staged_names(&dir);
-    let second_name = one_added(&staged, &mid);
-    fs::write(dir.join("cooperate-release"), b"1\n").expect("first release");
+    fs::write(dir.join("cooperate-release-0"), b"1").expect("first publish");
     super::wait_file(&dir.join("cooperate-finish-arrived-0"));
     let retry = thread::spawn(|| crate::deliver::catalog("native").expect("retry"));
-    super::wait_file(&dir.join("cooperate-arrived-2"));
-    fs::write(dir.join("cooperate-release-2"), b"1\n").expect("retry release");
-    super::wait_file(&dir.join("note-arrived-0"));
-    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
-    fs::write(dir.join("note-release-0"), b"1\n").expect("note release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-2"));
-    fs::write(dir.join("cooperate-finish-release-2"), b"1\n").expect("retry finish");
-    let retry_record = retry.join().expect("retry join");
-    fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
-    let first_record = first.join().expect("first join");
-    let second_record = second.join().expect("second join");
-    super::super::print_record(&first_record);
-    super::super::print_record(&retry_record);
-    super::super::print_record(&second_record);
-    println!("SWITCH_SECOND {second_name}");
-    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
-        crate::converge::caller_journal::Bound::Generation(found, _) => {
-            println!("SWITCH_HEAD {found}");
-        }
-        crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
-        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
-    }
-}
-
-pub(super) fn run_switch_retry() {
-    let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
-    let base = super::staged_names(&dir);
-    let first = thread::spawn(|| crate::deliver::catalog("native").expect("first"));
-    super::wait_file(&dir.join("cooperate-arrived-0"));
-    let mid = super::staged_names(&dir);
-    let _first_name = one_added(&mid, &base);
-    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
     super::wait_file(&dir.join("cooperate-arrived-1"));
-    let staged = super::staged_names(&dir);
-    let second_name = one_added(&staged, &mid);
-    fs::write(dir.join("cooperate-release"), b"1\n").expect("first release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-0"));
-    let retry = thread::spawn(|| crate::deliver::catalog("native").expect("retry"));
+    fs::write(dir.join("cooperate-release-1"), b"1").expect("retry publish");
+    let deciding = if during_note {
+        "note-arrived-0"
+    } else {
+        "cooperate-finish-arrived-1"
+    };
+    super::wait_file(&dir.join(deciding));
+    fs::rename(dir.join("caller/deliver/native"), dir.join("prior-journal")).expect("withdraw");
+    let before = super::staged_names(&dir);
+    let second = thread::spawn(|| crate::deliver::catalog("native").expect("second"));
     super::wait_file(&dir.join("cooperate-arrived-2"));
-    fs::write(dir.join("cooperate-release-2"), b"1\n").expect("retry release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
-    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-2"));
-    fs::write(dir.join("cooperate-finish-release-1"), b"1\n").expect("retry finish");
-    let retry_record = retry.join().expect("retry join");
-    fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
-    let first_record = first.join().expect("first join");
-    let second_record = second.join().expect("second join");
-    super::super::print_record(&first_record);
-    super::super::print_record(&retry_record);
-    super::super::print_record(&second_record);
+    let second_name = one_added(&super::staged_names(&dir), &before);
+    fs::write(dir.join("cooperate-release-2"), b"1").expect("second publish");
+    let second_finish = if during_note {
+        "cooperate-finish-arrived-1"
+    } else {
+        "cooperate-finish-arrived-2"
+    };
+    super::wait_file(&dir.join(second_finish));
+    fs::write(dir.join("note-release-0"), b"1").expect("note release");
+    fs::write(dir.join("cooperate-finish-release"), b"3").expect("finish release");
+    super::super::print_record(&first.join().expect("first join"));
+    super::super::print_record(&retry.join().expect("retry join"));
+    super::super::print_record(&second.join().expect("second join"));
     println!("SWITCH_SECOND {second_name}");
-    match crate::converge::caller_journal::bound_in(&dir, "deliver", "native") {
-        crate::converge::caller_journal::Bound::Generation(found, _) => {
-            println!("SWITCH_HEAD {found}");
-        }
-        crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
-        crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
-    }
+    let crate::converge::caller_journal::Bound::Generation(found, _) =
+        crate::converge::caller_journal::bound_in(&dir, "deliver", "native")
+    else {
+        panic!("replacement head")
+    };
+    println!("SWITCH_HEAD {found}");
 }
 
 pub(super) fn run_budget() {

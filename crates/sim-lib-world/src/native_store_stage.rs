@@ -334,7 +334,7 @@ fn held_name(dir: &File, name: &str, file: &File) -> bool {
         && super::private_file(&named)
 }
 
-pub(super) fn stage_beside(dir: &File, bytes: &[u8]) -> Option<String> {
+pub(super) fn stage_beside(dir: &File, bytes: &[u8]) -> Option<(String, File)> {
     let name = super::temp_name();
     let mut file = super::exclusive_create(dir, &name)?;
     let wrote = file.write_all(bytes).is_ok()
@@ -347,7 +347,7 @@ pub(super) fn stage_beside(dir: &File, bytes: &[u8]) -> Option<String> {
         let _ = super::unlink_if_same(dir, &name, &file);
         return None;
     }
-    Some(name)
+    Some((name, file))
 }
 
 pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {

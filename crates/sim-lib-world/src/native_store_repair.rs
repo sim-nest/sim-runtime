@@ -15,7 +15,7 @@
 //! attempt removes only the open record it just wrote, and only when one
 //! look shows the primary seal is absent and the law is in the backup.
 
-use std::cell::Cell;
+use crate::converge::caller_journal::{Observation, Operation, PreparedWrite};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -25,16 +25,8 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, fstat, openat, renameat_wit
 mod decision;
 #[path = "native_store_repair_stage.rs"]
 mod staged;
-pub(crate) use staged::{GenerationCheck, staged_bound};
-pub(super) use staged::{staged_law, store_matches};
-
-pub(super) fn staged_held(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    staged_law(dir, lock, kind, case)
-        && matches!(
-            super::stage::seal_of(dir, lock, super::stage::PRIMARY),
-            super::stage::Seal::Match(_)
-        )
-}
+pub(crate) use staged::{GenerationCheck, named_delivery, settled_delivery, staged_bound};
+pub(super) use staged::{staged_held, store_matches};
 
 #[path = "native_store_repair_hold.rs"]
 mod hold;
@@ -43,7 +35,7 @@ mod law;
 pub(super) use law::absent_seal_keeps_staged;
 #[cfg(test)]
 pub(crate) use law::verified_generation;
-pub(crate) use law::{pin_done, unlocked_blocks, verify_bound_generation};
+pub(crate) use law::{pin_done, unlocked_blocks};
 use rustix::io::Errno;
 
 pub(super) enum Record {
@@ -66,16 +58,25 @@ enum Ready {
     Unreadable,
 }
 
-#[derive(Clone, Copy)]
 enum Prepared {
-    Idle,
     Ready,
     First(u64),
     Open(u64),
 }
 
-thread_local! {
-    static PREPARED: Cell<Prepared> = const { Cell::new(Prepared::Idle) };
+/// The receipt handles and repair transition owned by one law-only writer.
+pub(crate) struct Settlement {
+    note: decision::Note,
+    repair: Prepared,
+}
+
+impl Settlement {
+    pub(crate) fn open_id(&self) -> Option<u64> {
+        match self.repair {
+            Prepared::Ready => None,
+            Prepared::Open(id) | Prepared::First(id) => Some(id),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -83,48 +84,35 @@ pub(super) fn cleanup_ledger_miss() -> bool {
     decision::cleanup_ledger_miss()
 }
 
-fn set_prepared(value: Prepared) {
-    PREPARED.with(|cell| cell.set(value));
-}
-
-fn take_prepared() -> Prepared {
-    PREPARED.with(|cell| cell.replace(Prepared::Idle))
-}
-
-pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, close: bool) -> bool {
-    crate::converge::caller_journal::clear_carried_owned();
+pub(super) fn retain_closing(
+    call: &Operation<'_>,
+    kind: &str,
+    case: &str,
+    close: bool,
+) -> Option<PreparedWrite> {
     crate::converge::caller_journal::clear_staged();
-    crate::converge::caller_journal::clear_published();
-    crate::converge::caller_journal::note_open_repair(None);
-    decision::clear();
-    set_prepared(Prepared::Idle);
-    if law::generation_unreadable(root, kind, case) {
-        return false;
-    }
-    let Some(dir) = super::open_state(root, true) else {
-        return false;
-    };
-    let Some(lock) = super::lock_file(&dir, true) else {
-        return false;
-    };
+    let dir = call.open_root()?;
+    let lock = super::lock_file(&dir, true)?;
     #[cfg(test)]
     law::mark_order();
-    if law::flock_directory(&dir).is_none() {
-        return false;
-    }
+    law::flock_directory(&dir)?;
     if !super::sync_file(&dir) {
-        return false;
+        return None;
+    }
+    let parent = call.observe();
+    if law::generation_unreadable(&dir, &parent) {
+        return None;
     }
     let first = read_record(&dir, kind, case);
     #[cfg(test)]
     law::mark_order_observed(&first);
     if matches!(first, Record::Unreadable) {
-        return false;
+        return None;
     }
     let prior_open = matches!(first, Record::Open(_));
-    let repair = match begin(&dir, &lock, kind, case) {
+    let repair = match begin(&dir, &lock, kind, case, &parent) {
         Begin::Ready => None,
-        Begin::Refuse => return false,
+        Begin::Refuse => return None,
         Begin::Open { id, created } => Some((id, created)),
     };
     let name = format!("{kind}-{case}");
@@ -136,7 +124,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         && own_spoiled_marker(&dir, &name)
     {
         if !retire_own_marker(&dir, &name) {
-            return false;
+            return None;
         }
         super::MarkerKind::Absent
     } else {
@@ -145,7 +133,7 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
     let before = decision::snap(&dir, &name);
     let committed = match seen {
         super::MarkerKind::Foreign | super::MarkerKind::Unreadable => false,
-        seen => super::commit::commit_case(&dir, &lock, kind, case, seen),
+        seen => super::commit::commit_case(&dir, &lock, kind, case, seen, &parent),
     };
     if !committed {
         if let Some((id, true)) = repair
@@ -153,28 +141,36 @@ pub(super) fn retain_closing(root: &std::path::Path, kind: &str, case: &str, clo
         {
             decision::undo_open(&dir, &lock, kind, case, id, before);
         }
-        return false;
+        return None;
     }
-    let closed = match (repair, close) {
-        (Some((id, _)), true) => close_repair(&dir, kind, case, id),
-        _ => true,
+    if close {
+        if let Some((id, _)) = repair
+            && !close_repair(&dir, kind, case, id)
+        {
+            return None;
+        }
+        // The convergence/recovery caller consumes its own staged bytes at publication.
+        return Some(PreparedWrite::new(parent, None));
+    }
+    let settlement = Settlement {
+        note: decision::remember(&dir, &lock)?,
+        repair: repair.map_or(Prepared::Ready, |(id, _)| Prepared::Open(id)),
     };
-    if closed && !close && !decision::remember(&dir, &lock) {
-        return false;
-    }
-    if closed && !close {
-        set_prepared(match repair {
-            Some((id, _)) => Prepared::Open(id),
-            None => Prepared::Ready,
-        });
-        crate::converge::caller_journal::note_open_repair(repair.map(|(id, _)| id));
-        crate::converge::caller_journal::note_owned_journal(repair.is_none(), kind, case);
-    }
-    closed
+    let mut write = PreparedWrite::new(
+        parent,
+        crate::converge::caller_journal::take_stage(kind, case),
+    );
+    write.settlement = Some(settlement);
+    Some(write)
 }
 
-pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    let Some(dir) = super::open_state(root, false) else {
+pub(crate) fn finish_open(
+    call: &Operation<'_>,
+    publication: &Observation,
+    settlement: Settlement,
+) -> bool {
+    let (kind, case) = ("deliver", "native");
+    let Some(dir) = call.open_root() else {
         return false;
     };
     let Some(lock) = super::lock_file(&dir, true) else {
@@ -187,32 +183,30 @@ pub(super) fn finish_open(root: &std::path::Path, kind: &str, case: &str) -> boo
     if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC").is_some() {
         return false;
     }
-    let prepared = take_prepared();
     #[cfg(test)]
     law::rival_repair(&dir, kind, case);
     #[cfg(test)]
     drop_primary(&dir);
-    if !crate::converge::caller_journal::published_is_current(root, kind, case) {
+    if !call.still_selects(publication) {
         return false;
     }
     #[cfg(test)]
     decision::hold_finish();
-    match (prepared, read_record(&dir, kind, case)) {
+    if !settlement
+        .note
+        .qualifies(&dir, &lock, kind, case, publication)
+    {
+        return false;
+    }
+    match (settlement.repair, read_record(&dir, kind, case)) {
         (Prepared::First(id), Record::Open(found)) if id == found => {
-            primaries_sealed(&dir, &lock) && law::finish_first(&dir, kind, case)
+            law::finish_first(&dir, kind, case, id)
         }
         (Prepared::Open(id), Record::Open(found)) if id == found => {
-            primaries_sealed(&dir, &lock) && close_repair(&dir, kind, case, id)
+            close_repair(&dir, kind, case, id)
         }
-        (Prepared::Ready, Record::Absent) => {
-            primaries_sealed(&dir, &lock) && hold::hold_absent(&dir, kind, case)
-        }
-        (Prepared::Ready, Record::Done(_)) => {
-            decision::same(&dir, &lock)
-                && (primaries_sealed(&dir, &lock)
-                    || law::absent_seal_keeps_staged(&dir, &lock, kind, case))
-                && hold::finish_done(&dir, kind, case)
-        }
+        (Prepared::Ready, Record::Absent) => hold::hold_absent(&dir, kind, case),
+        (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case),
         _ => false,
     }
 }
@@ -225,17 +219,16 @@ pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
     }
 }
 
-fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
-    use crate::converge::caller_journal::{JournalState, journal_state};
+fn begin(dir: &File, lock: &File, kind: &str, case: &str, parent: &Observation) -> Begin {
     let record = read_record(dir, kind, case);
-    match journal_state(kind, case) {
-        JournalState::Unreadable => Begin::Refuse,
-        JournalState::Empty => open_empty(dir, kind, case, record),
-        JournalState::Absent => match record {
+    match parent {
+        Observation::Unreadable | Observation::Mismatch => Begin::Refuse,
+        Observation::Empty => open_empty(dir, kind, case, record),
+        Observation::Absent => match record {
             Record::Open(id) => Begin::Open { id, created: false },
             Record::Done(id) => match probe_marker(dir, &format!("{kind}-{case}")) {
                 Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
-                Probe::Other => match open_next(dir, lock, kind, case, id) {
+                Probe::Other => match open_next(dir, lock, kind, case, id, parent) {
                     Begin::Ready => {
                         if hold::pin_same(dir, kind, case) {
                             Begin::Ready
@@ -257,11 +250,11 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str) -> Begin {
             },
             Record::Unreadable => Begin::Refuse,
         },
-        JournalState::Owned => match record {
+        Observation::Owned(..) => match record {
             Record::Unreadable => Begin::Refuse,
             Record::Open(id) => Begin::Open { id, created: false },
-            Record::Absent => admit(dir, lock, kind, case, 0),
-            Record::Done(id) => admit(dir, lock, kind, case, id),
+            Record::Absent => admit(dir, lock, kind, case, 0, parent),
+            Record::Done(id) => admit(dir, lock, kind, case, id, parent),
         },
     }
 }
@@ -282,10 +275,17 @@ fn open_after_probe(dir: &File, kind: &str, case: &str, previous: u64) -> Begin 
     }
 }
 
-fn admit(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
+fn admit(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    previous: u64,
+    parent: &Observation,
+) -> Begin {
     match probe_marker(dir, &format!("{kind}-{case}")) {
         Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
-        Probe::Other => open_next(dir, lock, kind, case, previous),
+        Probe::Other => open_next(dir, lock, kind, case, previous, parent),
     }
 }
 
@@ -409,8 +409,15 @@ fn retire_own_marker(dir: &File, name: &str) -> bool {
         && super::sync_directory(dir)
 }
 
-fn open_next(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
-    match law::ready(dir, lock, kind, case) {
+fn open_next(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    previous: u64,
+    parent: &Observation,
+) -> Begin {
+    match law::ready(dir, lock, kind, case, parent) {
         Ready::Intact => return Begin::Ready,
         Ready::Unreadable => return Begin::Refuse,
         Ready::Repair | Ready::Generation => {}
@@ -434,10 +441,6 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
         decision::drop_unsynced_open(dir, kind, case, id, before);
     }
     Begin::Refuse
-}
-
-fn primaries_sealed(dir: &File, lock: &File) -> bool {
-    decision::same(dir, lock)
 }
 
 fn close_repair(dir: &File, kind: &str, case: &str, id: u64) -> bool {

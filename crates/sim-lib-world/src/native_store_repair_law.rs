@@ -12,12 +12,19 @@
 //! one of them is an incomplete repair and records open before another
 //! publication.
 
+use crate::converge::caller_journal::Observation;
 use std::fs::File;
 
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, flock, fstat, openat, statat};
 use rustix::io::Errno;
 
-pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::Ready {
+pub(super) fn ready(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    parent: &Observation,
+) -> super::Ready {
     let name = format!("{kind}-{case}");
     match super::super::classify(dir, &name) {
         super::super::MarkerKind::Committed => {}
@@ -32,7 +39,7 @@ pub(super) fn ready(dir: &File, lock: &File, kind: &str, case: &str) -> super::R
     ) {
         return super::Ready::Unreadable;
     }
-    if super::staged::staged_law(dir, lock, kind, case) {
+    if super::staged::staged_law(dir, lock, kind, case, parent) {
         return match super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY) {
             super::super::stage::Seal::Match(_) => super::Ready::Intact,
             super::super::stage::Seal::Unreadable => super::Ready::Unreadable,
@@ -175,6 +182,7 @@ pub(crate) fn verified_generation(
     match crate::converge::caller_journal::bound_in(root, kind, case) {
         crate::converge::caller_journal::Bound::Plain => Some(None),
         crate::converge::caller_journal::Bound::Unreadable => None,
+        crate::converge::caller_journal::Bound::Mismatch => None,
         crate::converge::caller_journal::Bound::Generation(name, digest) => matches!(
             verify_bound_generation(root, kind, case, &name, &digest),
             super::GenerationCheck::Current
@@ -183,7 +191,8 @@ pub(crate) fn verified_generation(
     }
 }
 
-pub(crate) fn verify_bound_generation(
+#[cfg(test)]
+fn verify_bound_generation(
     root: &std::path::Path,
     kind: &str,
     case: &str,
@@ -199,16 +208,16 @@ pub(crate) fn verify_bound_generation(
     super::staged::staged_bound(&dir, &lock, kind, case, name, digest)
 }
 
-pub(super) fn generation_unreadable(root: &std::path::Path, kind: &str, case: &str) -> bool {
-    let crate::converge::caller_journal::Bound::Generation(name, _) =
-        crate::converge::caller_journal::bound_in(root, kind, case)
-    else {
-        return false;
-    };
-    let Some(dir) = super::super::open_state(root, false) else {
-        return true;
-    };
-    super::staged::staged_unreadable(&dir, &name)
+pub(super) fn generation_unreadable(
+    dir: &File,
+    parent: &crate::converge::caller_journal::Observation,
+) -> bool {
+    use crate::converge::caller_journal::Observation;
+    match parent {
+        Observation::Owned(_, Some((name, _))) => super::staged::staged_unreadable(dir, name),
+        Observation::Mismatch | Observation::Unreadable => true,
+        Observation::Absent | Observation::Empty | Observation::Owned(_, None) => false,
+    }
 }
 
 pub(in super::super) fn absent_seal_keeps_staged(
@@ -216,9 +225,10 @@ pub(in super::super) fn absent_seal_keeps_staged(
     lock: &File,
     kind: &str,
     case: &str,
+    parent: &Observation,
 ) -> bool {
     let name = format!("{kind}-{case}");
-    if !super::staged::staged_law(dir, lock, kind, case) {
+    if !super::staged::staged_law(dir, lock, kind, case, parent) {
         return false;
     }
     if !matches!(
@@ -456,7 +466,14 @@ pub(super) fn pause_done(visible: bool) {
     }
 }
 
-pub(crate) fn pin_done(dir: &File, kind: &str, case: &str, absent: bool) -> bool {
+pub(crate) fn pin_done(
+    dir: &File,
+    kind: &str,
+    case: &str,
+    absent: bool,
+    settlement: Option<&mut super::Settlement>,
+    owned: bool,
+) -> bool {
     if !absent {
         // The caller already classified this record as done under the
         // publication lock. There is no second read. A failed link
@@ -464,14 +481,9 @@ pub(crate) fn pin_done(dir: &File, kind: &str, case: &str, absent: bool) -> bool
         // as zero work.
         return super::hold::pin_same(dir, kind, case);
     }
-    let owned = crate::converge::caller_journal::owned_ready();
-    let first = !owned
-        && kind == "deliver"
-        && case == "native"
-        && super::PREPARED.with(|cell| matches!(cell.get(), super::Prepared::Ready));
-    if !owned && !first {
+    let Some(settlement) = settlement else {
         return true;
-    }
+    };
     // Both first publication and recovery remain open until finish.
     let Some(id) = super::hold::next_id(dir, kind, case, 0) else {
         return false;
@@ -484,23 +496,29 @@ pub(crate) fn pin_done(dir: &File, kind: &str, case: &str, absent: bool) -> bool
     if !wrote {
         return false;
     }
-    super::set_prepared(if first {
-        super::Prepared::First(id)
-    } else {
+    settlement.repair = if owned {
         super::Prepared::Open(id)
-    });
-    crate::converge::caller_journal::note_open_repair(Some(id));
+    } else {
+        super::Prepared::First(id)
+    };
     true
 }
 
-pub(super) fn finish_first(dir: &File, kind: &str, case: &str) -> bool {
+pub(super) fn finish_first(dir: &File, kind: &str, case: &str, id: u64) -> bool {
     // The verified first publication can settle to the plain store layout.
     // The caller holds both locks and has already synced the directory.
     if rustix::fs::unlinkat(dir, super::record_name(kind, case), AtFlags::empty()).is_err() {
         return false;
     }
-    let _ = super::super::sync_directory(dir);
-    true
+    if super::super::sync_directory(dir) {
+        return true;
+    }
+    let _ = super::store(
+        dir,
+        &super::record_name(kind, case),
+        &format!("open {id}\n"),
+    );
+    false
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {

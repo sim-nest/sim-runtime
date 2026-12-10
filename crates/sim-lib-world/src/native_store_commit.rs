@@ -3,6 +3,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use crate::converge::caller_journal::Observation;
 use std::fs::File;
 use std::io::Write;
 
@@ -19,12 +20,13 @@ pub(super) fn commit_case(
     kind: &str,
     case: &str,
     seen: super::MarkerKind,
+    parent: &Observation,
 ) -> bool {
     let name = format!("{kind}-{case}");
     if ledger_contains(dir, &name).is_none() {
         return false;
     }
-    match writer_view(dir, lock, kind, case) {
+    match writer_view(dir, lock, kind, case, parent) {
         WriterView::Held => return true,
         WriterView::Missing => {}
         WriterView::Unreadable | WriterView::Replaced => return false,
@@ -60,7 +62,7 @@ pub(super) fn commit_case(
     super::hooks::arm_second_view_sync();
     #[cfg(test)]
     super::hooks::arm_second_marker_read();
-    match writer_view(dir, lock, kind, case) {
+    match writer_view(dir, lock, kind, case, parent) {
         WriterView::Held => return true,
         WriterView::Replaced => return false,
         WriterView::Unreadable => {
@@ -95,7 +97,7 @@ pub(super) fn commit_case(
         LinePublish::Already => {
             #[cfg(test)]
             super::hooks::arm_already_view_sync();
-            let view = writer_view(dir, lock, kind, case);
+            let view = writer_view(dir, lock, kind, case, parent);
             if matches!(view, WriterView::Replaced) {
                 return false;
             }
@@ -106,18 +108,6 @@ pub(super) fn commit_case(
             held
         }
         LinePublish::Standing => true,
-    }
-}
-
-fn detach_prior_guard(dir: &File) -> bool {
-    #[cfg(test)]
-    {
-        super::hooks::detach_prior_guard(dir)
-    }
-    #[cfg(not(test))]
-    {
-        let _ = dir;
-        false
     }
 }
 
@@ -152,10 +142,16 @@ enum WriterView {
     Replaced,
 }
 
-fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
+fn writer_view(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    parent: &Observation,
+) -> WriterView {
     let (entries, generation) = match super::stage::primary_observed(dir, lock) {
         super::stage::Observed::Unreadable => return WriterView::Unreadable,
-        super::stage::Observed::Open => return block::open_view(dir, lock, kind, case),
+        super::stage::Observed::Open => return block::open_view(dir, lock, kind, case, parent),
         super::stage::Observed::Sealed(entries, generation) => (entries, generation),
     };
     let name = format!("{kind}-{case}");
@@ -168,7 +164,7 @@ fn writer_view(dir: &File, lock: &File, kind: &str, case: &str) -> WriterView {
     }
     let matched = matches!(marker, super::MarkerKind::Committed)
         && (entries.iter().any(|entry| entry == &name)
-            || super::repair::staged_held(dir, lock, kind, case));
+            || super::repair::staged_held(dir, lock, kind, case, parent));
     if !matched {
         return WriterView::Missing;
     }
@@ -387,7 +383,7 @@ fn add_line(dir: &File, lock: &File, kind: &str, case: &str) -> LinePublish {
         crate::converge::caller_journal::remember(
             kind,
             case,
-            &saved,
+            saved,
             &super::head::digest_of(&bytes),
         );
         return LinePublish::Standing;
@@ -482,7 +478,7 @@ fn restore_prior(dir: &File, lock: &File, prior: &[u8]) -> LinePublish {
     match prior_seen(dir, prior) {
         PriorSeen::Unreadable => return LinePublish::Failed,
         PriorSeen::Yes => {
-            if detach_prior_guard(dir) || !super::lock_kept(dir, lock) {
+            if block::detach_prior_guard(dir) || !super::lock_kept(dir, lock) {
                 return LinePublish::Replaced;
             }
             return super::stage::restore_primary_receipts(dir, lock);

@@ -10,36 +10,100 @@ use std::io::Read;
 
 use rustix::fs::{Mode, OFlags, fstat, openat};
 
+use crate::converge::caller_journal::Observation;
+
+/// Checks the journal and the settlement witnesses at one locked store.
+pub(crate) fn settled_delivery(call: &crate::converge::caller_journal::Operation<'_>) -> bool {
+    settled_publication(call, None)
+}
+
+fn settled_publication(
+    call: &crate::converge::caller_journal::Operation<'_>,
+    expected: Option<&Observation>,
+) -> bool {
+    let Some(dir) = call.open_root() else {
+        return false;
+    };
+    let Some(lock) = super::super::lock_file(&dir, false) else {
+        return false;
+    };
+    if rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockShared).is_err() {
+        return false;
+    }
+    let publication = call.observe();
+    let Observation::Owned(_, generation) = &publication else {
+        return false;
+    };
+    if expected.is_some_and(|earlier| earlier != &publication) {
+        return false;
+    }
+    #[cfg(test)]
+    crate::converge::caller_journal::pause_publication("SIM_WORLD_NATIVE_PAUSE_REPLAY", "replay");
+    super::super::synced_commit(&dir, &lock, "deliver", "native", generation.as_ref())
+        && call.sync_journal()
+        && call.observe() == publication
+}
+
+/// A named plain entry is its own settlement witness. A generation payload
+/// additionally needs the sealed store. Keep the key and publication across
+/// the lock transition required for a generation.
+pub(crate) fn named_delivery(call: &crate::converge::caller_journal::Operation<'_>) -> Observation {
+    let Some(dir) = call.open_root() else {
+        return Observation::Unreadable;
+    };
+    if rustix::fs::flock(&dir, rustix::fs::FlockOperation::LockShared).is_err() {
+        return Observation::Unreadable;
+    }
+    let publication = call.observe();
+    match &publication {
+        Observation::Owned(_, None) => {
+            if call.sync_journal() {
+                publication
+            } else {
+                Observation::Unreadable
+            }
+        }
+        Observation::Owned(_, Some(_)) => {
+            drop(dir);
+            if settled_publication(call, Some(&publication)) {
+                publication
+            } else {
+                Observation::Unreadable
+            }
+        }
+        _ => publication,
+    }
+}
+
 pub(crate) fn store_matches(
     dir: &File,
     lock: &File,
     kind: &str,
     case: &str,
     entries: &[String],
+    generation: Option<&(String, String)>,
 ) -> bool {
-    let name = format!("{kind}-{case}");
-    match crate::converge::caller_journal::binding(kind, case) {
-        crate::converge::caller_journal::Bound::Generation(staged, digest) => {
-            matches!(
-                staged_bound(dir, lock, kind, case, &staged, &digest),
-                GenerationCheck::Current
-            )
-        }
-        crate::converge::caller_journal::Bound::Plain => entries.iter().any(|entry| entry == &name),
-        crate::converge::caller_journal::Bound::Unreadable => false,
+    match generation {
+        Some((name, digest)) => matches!(
+            staged_bound(dir, lock, kind, case, name, digest),
+            GenerationCheck::Current
+        ),
+        None => entries
+            .iter()
+            .any(|entry| entry == &format!("{kind}-{case}")),
     }
 }
 
-pub(crate) fn staged_law(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
-    let crate::converge::caller_journal::Bound::Generation(name, digest) =
-        crate::converge::caller_journal::binding(kind, case)
-    else {
-        return false;
-    };
-    matches!(
-        staged_bound(dir, lock, kind, case, &name, &digest),
-        GenerationCheck::Current
-    )
+pub(super) fn staged_law(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    parent: &Observation,
+) -> bool {
+    matches!(parent, Observation::Owned(_, Some((name, digest))) if matches!(
+        staged_bound(dir, lock, kind, case, name, digest), GenerationCheck::Current
+    ))
 }
 
 pub(crate) fn staged_unreadable(dir: &File, name: &str) -> bool {
@@ -138,6 +202,10 @@ fn read_staged(dir: &File, name: &str) -> Option<Vec<u8>> {
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
     file.read_exact(&mut bytes).ok()?;
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_TRACE_REPLAY").is_some() {
+        println!("REPLAY_STAGE {name}");
+    }
     Some(bytes)
 }
 
@@ -156,4 +224,18 @@ fn staged_read_budget() -> bool {
     use std::sync::atomic::{AtomicU32, Ordering};
     static SEEN: AtomicU32 = AtomicU32::new(0);
     SEEN.fetch_add(1, Ordering::Relaxed) < limit
+}
+
+pub(in super::super) fn staged_held(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    parent: &Observation,
+) -> bool {
+    staged_law(dir, lock, kind, case, parent)
+        && matches!(
+            super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY),
+            super::super::stage::Seal::Match(_)
+        )
 }

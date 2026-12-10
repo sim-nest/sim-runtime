@@ -17,6 +17,7 @@
 //! and moves a substituted inode aside. Tests without `SIM_WORLD_NATIVE_DIR`
 //! use process memory. Production without a home directory refuses retention.
 
+use crate::converge::caller_journal::{Operation, PreparedWrite};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
@@ -57,21 +58,6 @@ pub(crate) fn note_committed(kind: &str, case: &str) -> bool {
     note_at(place(), kind, case, true)
 }
 
-pub(crate) fn note_prepared(kind: &str, case: &str) -> bool {
-    note_at(place(), kind, case, false)
-}
-
-pub(crate) fn note_finished(kind: &str, case: &str) -> bool {
-    if !law(kind, case) {
-        return false;
-    }
-    match place() {
-        Place::MemoryOnly => true,
-        Place::Unavailable => false,
-        Place::Dir(dir) => repair::finish_open(&dir, kind, case),
-    }
-}
-
 fn note_at(place: Place, kind: &str, case: &str, close: bool) -> bool {
     if !law(kind, case) {
         return false;
@@ -79,26 +65,18 @@ fn note_at(place: Place, kind: &str, case: &str, close: bool) -> bool {
     match place {
         Place::MemoryOnly => true,
         Place::Unavailable => false,
-        Place::Dir(dir) => repair::retain_closing(&dir, kind, case, close),
+        Place::Dir(root) => Operation::open(&root, kind, case, None, true)
+            .is_some_and(|call| repair::retain_closing(&call, kind, case, close).is_some()),
     }
 }
 
-/// Reports whether this exact published law is committed on disk.
-pub(crate) fn has_committed(kind: &str, case: &str) -> bool {
-    if !law(kind, case) {
-        return false;
-    }
-    let Place::Dir(dir) = place() else {
-        return false;
-    };
-    let Some(dir) = open_state(&dir, false) else {
-        return false;
-    };
-    let Some(lock) = lock_file(&dir, false) else {
-        return false;
-    };
-    synced_commit(&dir, &lock, kind, case)
+pub(crate) fn note_prepared(call: &Operation<'_>) -> Option<PreparedWrite> {
+    repair::retain_closing(call, "deliver", "native", false)
 }
+
+pub(crate) use repair::{
+    Settlement, finish_open as note_finished, named_delivery, settled_delivery,
+};
 
 fn place() -> Place {
     place_from(
@@ -142,10 +120,16 @@ fn laws(kind: &str) -> &'static [&'static str] {
     }
 }
 
-fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
+fn synced_commit(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    binding: Option<&(String, String)>,
+) -> bool {
     let name = format!("{kind}-{case}");
     let held = committed_laws(dir, lock).is_some_and(|(entries, generation)| {
-        let matched = repair::store_matches(dir, lock, kind, case, &entries)
+        let matched = repair::store_matches(dir, lock, kind, case, &entries, binding)
             && matches!(classify(dir, &name), MarkerKind::Committed);
         #[cfg(test)]
         detach_after_laws(dir);
@@ -175,7 +159,7 @@ pub(super) fn lock_kept(dir: &File, lock: &File) -> bool {
     !matches!(lock_hold(dir, lock), LockHold::Replaced)
 }
 
-fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
+pub(super) fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
     let Ok(opened) = fstat(file) else {
         return false;
     };
@@ -469,7 +453,7 @@ pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
         LockHold::Replaced
     }
 }
-fn lock_bound(dir: &File, lock: &File) -> bool {
+pub(super) fn lock_bound(dir: &File, lock: &File) -> bool {
     matches!(lock_hold(dir, lock), LockHold::Same)
 }
 pub(super) fn lock_after_head(dir: &File, lock: &File) -> LockHold {
@@ -687,9 +671,7 @@ mod spoil;
 mod repair;
 #[cfg(test)]
 pub(super) use repair::verified_generation;
-pub(super) use repair::{
-    GenerationCheck, pin_done, staged_bound, unlocked_blocks, verify_bound_generation,
-};
+pub(super) use repair::{GenerationCheck, pin_done, staged_bound, unlocked_blocks};
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

@@ -47,10 +47,6 @@ pub(crate) fn publish(kind: &str, case: &str, change: Option<&str>) -> bool {
     if !operation_name(kind, case, change) {
         return false;
     }
-    // A change publication did not prepare the previous attempt's open id.
-    if change.is_some() {
-        bind::note_open_repair(None);
-    }
     match bind() {
         Bind::Memory => true,
         Bind::Unavailable => false,
@@ -76,38 +72,11 @@ fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool
     if !super::native_store::ensure_private_root(root) {
         return false;
     }
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_WIDEN_AFTER_ENSURE").is_some() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
-    }
-    let dir = operation_dir(root, kind, case, change);
-    #[cfg(test)]
-    bind::drop_owned_journal(&dir);
-    if super::native_store::open_state(root, false).is_none() {
-        return false;
-    }
-    let first = bind::observe_directory(&dir, kind, case, change);
-    #[cfg(test)]
-    journal_claim::pause_first_observation();
-    if matches!(
-        first,
-        bind::Observation::Mismatch | bind::Observation::Unreadable
-    ) {
-        return false;
-    }
-    let Some(journal) = open(&dir) else {
-        return false;
-    };
-    let intended = bind::intended_payload(kind, case, change);
-    match bind::commit_payload(&journal, root, kind, case, &intended, first, change) {
-        bind::Attempt::Published => true,
-        bind::Attempt::LostAcknowledgement(head) => bind::head_matches(&dir, &head),
-        bind::Attempt::MissingHead => {
-            bind::append_missing(&dir, root, kind, case, change, &intended)
-        }
-        bind::Attempt::Refused => false,
-    }
+    operation::Operation::open(root, kind, case, change, false).is_some_and(|call| {
+        let stage = take_stage(kind, case);
+        call.publish(&mut PreparedWrite::new(call.observe(), stage))
+            .is_some()
+    })
 }
 
 fn identity(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -189,16 +158,18 @@ fn named(kind: &str, case: &str) -> bool {
 
 #[path = "caller_journal_bind.rs"]
 mod bind;
-pub(crate) use bind::{
-    Bound, binding, bound_in, clear_published, clear_staged, note_open_repair,
-    published_is_current, remember,
-};
+#[cfg(test)]
+pub(crate) use bind::{Bound, bound_in};
+pub(crate) use bind::{Observation, clear_staged, remember, take_stage};
+
+#[path = "caller_journal_operation.rs"]
+mod operation;
+pub(crate) use operation::{Delivery, Operation, PreparedWrite};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
-pub(crate) use journal_claim::{
-    JournalState, clear_carried_owned, journal_state, note_owned_journal, owned_ready,
-};
+#[cfg(test)]
+pub(crate) use journal_claim::pause_publication;
 
 #[cfg(test)]
 mod tests {

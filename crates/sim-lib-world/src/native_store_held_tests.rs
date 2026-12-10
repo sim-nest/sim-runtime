@@ -288,6 +288,7 @@ fn a_provisional_done_does_not_refuse_before_the_lock() {
         &name,
         &[
             ("SIM_WORLD_NATIVE_COOPERATE", "1"),
+            ("SIM_WORLD_NATIVE_MARK_OPEN_MATCH", "1"),
             ("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"),
         ],
     );

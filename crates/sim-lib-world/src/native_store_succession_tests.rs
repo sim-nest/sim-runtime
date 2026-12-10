@@ -69,7 +69,6 @@ fn a_vanished_second_journal_is_not_zero_work() {
         "native",
         &name,
         &[
-            ("SIM_WORLD_NATIVE_DROP_SECOND_JOURNAL", "1"),
             ("SIM_WORLD_NATIVE_DROP_JOURNAL", "1"),
             ("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1"),
         ],
@@ -151,6 +150,9 @@ fn a_lost_plain_head_is_recovered_under_the_lock() {
         crate::converge::caller_journal::Bound::Unreadable => {
             panic!("the recovered directory is not the plain head");
         }
+        crate::converge::caller_journal::Bound::Mismatch => {
+            panic!("the recovered directory is not the plain head");
+        }
     }
     let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &name));
     assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
@@ -200,6 +202,9 @@ fn a_lost_ack_on_the_recovered_head_keeps_that_head() {
             panic!("generation {found} replaced the recovered plain head");
         }
         crate::converge::caller_journal::Bound::Unreadable => {
+            panic!("the recovered directory is not the plain head");
+        }
+        crate::converge::caller_journal::Bound::Mismatch => {
             panic!("the recovered directory is not the plain head");
         }
     }
@@ -448,17 +453,12 @@ fn run_note_rebuild() {
     fs::remove_dir_all(&journal).expect("drop verified journal");
     assert!(!journal.exists(), "the lookup directory is still present");
     fs::write(dir.join("note-release-0"), b"1\n").expect("note release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
-    assert!(
-        !journal.exists(),
-        "the retry reached finish only after the directory returned"
-    );
-    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
-    super::wait_file(&dir.join("cooperate-finish-arrived-2"));
-    assert!(journal.is_dir(), "the second writer did not republish");
-    fs::write(dir.join("cooperate-finish-release-1"), b"1\n").expect("retry finish");
     let retry_record = retry.join().expect("retry join");
-    fs::write(dir.join("cooperate-finish-release"), b"3\n").expect("rest finish");
+    assert!(!journal.exists(), "a missing staged parent cannot finish");
+    fs::write(dir.join("cooperate-release"), b"2\n").expect("second release");
+    super::wait_file(&dir.join("cooperate-finish-arrived-1"));
+    assert!(journal.is_dir(), "the second writer did not republish");
+    fs::write(dir.join("cooperate-finish-release"), b"2\n").expect("rest finish");
     let first_record = first.join().expect("first join");
     let second_record = second.join().expect("second join");
     super::super::print_record(&first_record);
@@ -471,6 +471,7 @@ fn run_note_rebuild() {
         }
         crate::converge::caller_journal::Bound::Plain => panic!("plain head"),
         crate::converge::caller_journal::Bound::Unreadable => panic!("unreadable head"),
+        crate::converge::caller_journal::Bound::Mismatch => panic!("mismatch head"),
     }
 }
 
@@ -520,6 +521,9 @@ fn assert_open_retry(dir: &Path, failed: &str) {
             panic!("generation {name} is not the unscoped plain payload");
         }
         crate::converge::caller_journal::Bound::Unreadable => {
+            panic!("the directory is not the unscoped plain payload");
+        }
+        crate::converge::caller_journal::Bound::Mismatch => {
             panic!("the directory is not the unscoped plain payload");
         }
     }

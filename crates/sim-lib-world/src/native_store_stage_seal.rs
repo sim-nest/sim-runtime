@@ -93,7 +93,7 @@ pub(in super::super) fn name_minted(
     crate::converge::caller_journal::remember(
         kind,
         case,
-        &saved,
+        saved,
         &super::super::head::digest_of(bytes),
     );
     super::super::commit::LinePublish::Standing

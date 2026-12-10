@@ -14,17 +14,158 @@ use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal, Journ
 
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
-        Some("native") => {
-            super::super::print_record(&crate::deliver::catalog("native").expect("delivery"));
+        Some(role @ ("native" | "fixed")) => {
+            let law = if role == "fixed" {
+                "native-fixed"
+            } else {
+                "native"
+            };
+            let mut args = vec![law.to_owned()];
+            args.extend(std::env::var("SIM_WORLD_NATIVE_CHANGE").ok());
+            super::super::print_record(&crate::deliver::command(&args).expect("delivery"));
             true
         }
-        Some("fixed") => {
-            super::super::print_record(&crate::deliver::catalog("native-fixed").expect("fixed"));
+        Some("warm") => {
+            let wrote = crate::deliver::catalog("native").expect("delivery");
+            super::super::print_record(&wrote);
+            let dir = std::path::PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("dir"));
+            fs::write(dir.join("warm-arrived"), b"1").expect("arrival");
+            super::wait_file(&dir.join("warm-release"));
+            super::super::print_record(
+                &crate::deliver::catalog("native-fixed").expect("warm replay"),
+            );
             true
         }
         Some(other) => panic!("unexpected child {other}"),
         None => false,
     }
+}
+
+#[test]
+fn two_named_first_writers_share_only_the_selected_commit() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("two_named_first_writers_share_only_the_selected_commit");
+    let dir = super::super::scratch("named-first");
+    let change = "a".repeat(64);
+    let key = ("SIM_WORLD_NATIVE_CHANGE", change.as_str());
+    let mut late = PauseChild::spawn(
+        &dir,
+        &test,
+        "cooperate-arrived-0",
+        &[key, ("SIM_WORLD_NATIVE_COOPERATE", "1")],
+    );
+    late.wait_arrived();
+    let first = super::super::fact(&super::super::spawn_env(&dir, "native", &test, &[key]));
+    assert_eq!(super::super::value(&first, "noop"), "false", "{first}");
+    let journal = open_journal(&dir.join("caller/deliver/native").join(&change));
+    let winner = journal.head().expect("head").expect("first publication");
+    assert_eq!(winner.sequence, 0);
+    fs::write(dir.join("cooperate-release"), b"1").expect("release");
+    let late = super::super::fact(&late.finish());
+    assert_unretained(&late, "late named writer");
+    assert_eq!(journal.head().expect("after late").as_ref(), Some(&winner));
+    let cold = super::super::fact(&super::super::spawn_env(&dir, "fixed", &test, &[key]));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert!(!dir.join(".lock").exists());
+    println!("named head={winner:?} first={first} late={late} cold={cold}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
+fn first_finish_checks_the_sealed_ledger_and_marker() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("first_finish_checks_the_sealed_ledger_and_marker");
+    for part in ["ledger", "deliver-native"] {
+        let dir = super::super::scratch("finish-witness");
+        let mut writer = PauseChild::spawn(
+            &dir,
+            &test,
+            "cooperate-finish-arrived-0",
+            &[("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")],
+        );
+        writer.wait_arrived();
+        let head = plain_head(&dir);
+        fs::write(dir.join(part), b"incomplete\n").expect("replace witness bytes");
+        fs::write(dir.join("cooperate-finish-release"), b"1").expect("release writer");
+        let reply = super::super::fact(&writer.finish());
+        assert_unretained(&reply, part);
+        assert_eq!(plain_head(&dir), head);
+        assert_cold_uncommitted(&dir, &test, part);
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+}
+
+#[test]
+fn replay_credits_only_the_publication_under_the_store_lock() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("replay_credits_only_the_publication_under_the_store_lock");
+    let dir = super::super::scratch("replay-selection");
+    let mut warm = PauseChild::spawn(
+        &dir,
+        &test,
+        "warm-arrived",
+        &[("SIM_WORLD_NATIVE_CHILD", "warm")],
+    );
+    warm.wait_arrived();
+    let mut cold = PauseChild::spawn(
+        &dir,
+        &test,
+        "replay-arrived",
+        &[
+            ("SIM_WORLD_NATIVE_CHILD", "fixed"),
+            ("SIM_WORLD_NATIVE_PAUSE_REPLAY", "1"),
+        ],
+    );
+    cold.wait_arrived();
+    let writer = std::fs::File::open(&dir).expect("state root");
+    use rustix::fs::{FlockOperation, flock};
+    assert_eq!(
+        flock(&writer, FlockOperation::NonBlockingLockExclusive),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    );
+    fs::write(dir.join("replay-release"), b"1").expect("release reader");
+    let healthy = super::super::fact(&cold.finish());
+    assert_eq!(super::super::value(&healthy, "noop"), "true", "{healthy}");
+    flock(&writer, FlockOperation::LockExclusive).expect("released guard");
+    fs::rename(
+        dir.join("caller/deliver/native"),
+        dir.join("original-journal"),
+    )
+    .expect("retain plain journal");
+    plant_mismatch(&dir);
+    drop(writer);
+    fs::write(dir.join("warm-release"), b"1").expect("release warm caller");
+    let lines = super::native_lines(&warm.finish());
+    assert_eq!(lines.len(), 2);
+    assert_eq!(super::super::value(&lines[0], "noop"), "false");
+    assert_eq!(
+        super::super::value(&lines[1], "tag"),
+        "world/deliver-gap-v1"
+    );
+    assert_eq!(
+        super::super::value(&lines[1], "reason"),
+        "native-uncommitted"
+    );
+    assert_eq!(super::super::value(&lines[1], "effects"), "0");
+    assert_cold_uncommitted(&dir, &test, "foreign payload with intact store");
+    println!("healthy={healthy} foreign warm={}", lines[1]);
+    let failed = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_DROP_MISMATCH", "1")],
+    ));
+    assert_unretained(&failed, "observed mismatch");
+    assert!(dir.join("mismatch-removed").is_file());
+    assert!(!dir.join("caller/deliver/native").exists());
+    fs::remove_dir_all(dir).expect("scratch");
 }
 
 #[test]
@@ -297,6 +438,11 @@ fn assert_owned_mismatch_stays_refused(name: &str) {
 
 fn assert_unretained(wrote: &str, label: &str) {
     assert_eq!(
+        super::super::value(wrote, "effects"),
+        "0",
+        "{label} {wrote}"
+    );
+    assert_eq!(
         super::super::value(wrote, "tag"),
         "world/deliver-gap-v1",
         "{label} {wrote}"
@@ -310,6 +456,13 @@ fn assert_unretained(wrote: &str, label: &str) {
 
 fn assert_cold_uncommitted(dir: &Path, name: &str, label: &str) {
     let cold = super::super::fact(&super::super::spawn(dir, "fixed", name));
+    assert_eq!(
+        super::super::value(&cold, "tag"),
+        "world/deliver-gap-v1",
+        "{label} {cold}"
+    );
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{label} {cold}");
+    println!("{label} cold={cold}");
     assert_eq!(
         super::super::value(&cold, "reason"),
         "native-uncommitted",
@@ -379,7 +532,7 @@ fn plant_mismatch(root: &Path) {
     }
 }
 
-fn plain_head(root: &Path) -> JournalHead {
+pub(super) fn plain_head(root: &Path) -> JournalHead {
     let dir = root.join("caller").join("deliver").join("native");
     open_journal(&dir)
         .head()
@@ -446,10 +599,10 @@ impl PauseChild {
                 .is_some()
             {
                 let output = self.child.take().expect("child").wait_with_output();
-                panic!("retry exited before the empty publish: {output:?}");
+                panic!("child exited before {marker:?}: {output:?}");
             }
             if started.elapsed() > std::time::Duration::from_secs(20) {
-                panic!("retry did not reach the empty publish");
+                panic!("child did not reach {marker:?}");
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

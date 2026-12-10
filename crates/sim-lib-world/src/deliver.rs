@@ -51,26 +51,26 @@ pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
 }
 
 fn catalog_for(realization: &str, change: Option<&str>) -> Result<Datum, WorldError> {
+    if matches!(realization, "native" | "native-fixed") {
+        return native_pass::catalog(realization, change);
+    }
     if let Some(found) = native_pass::retained(realization, change) {
         return attach_view(found);
     }
-    if realization == "native-fixed" {
-        return attach_view(native_pass::fixed_record(native_pass::native_catalog_seen()));
-    }
-    let record = attach_view(project(&release::plan_catalog(realization)?)?)?;
-    if realization == "native" && change.is_none() && !native_pass::note_native_catalog(&record) {
-        return Ok(native_pass::unretained_gap());
-    }
+    let record = qualified_catalog(realization)?;
     if !native_pass::publish_caller(realization, change, &record) {
         return Ok(native_pass::unretained_gap());
     }
     Ok(record)
 }
 
+fn qualified_catalog(realization: &str) -> Result<Datum, WorldError> {
+    attach_view(project(&release::plan_catalog(realization)?)?)
+}
+
 /// Forces the calling thread to treat the native catalog as unseen.
 ///
-/// The override cannot report that a catalog was seen. Production reads
-/// the process flag.
+/// The override can suppress the memory-only test record.
 #[cfg(test)]
 pub(crate) fn force_native_catalog_unseen(value: bool) {
     native_pass::force_catalog_unseen(value);

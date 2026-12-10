@@ -9,108 +9,8 @@
 //! Repair tracking refuses that call instead of treating it as a first
 //! install.
 
-use std::cell::Cell;
-
-pub(crate) enum JournalState {
-    Owned,
-    Absent,
-    Empty,
-    Unreadable,
-}
-
-pub(crate) fn journal_state(kind: &str, case: &str) -> JournalState {
-    #[cfg(test)]
-    drop_second_journal(kind, case);
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_JOURNAL").is_some() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static CALLS: AtomicUsize = AtomicUsize::new(0);
-        if CALLS.fetch_add(1, Ordering::Relaxed) > 0 {
-            return JournalState::Unreadable;
-        }
-    }
-    let root = match super::bind() {
-        super::Bind::Directory(root) => root,
-        super::Bind::Memory | super::Bind::Unavailable => return JournalState::Absent,
-    };
-    if !super::operation_name(kind, case, None) {
-        return JournalState::Absent;
-    }
-    let dir = super::operation_dir(&root, kind, case, None);
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_JOURNAL_STAT").is_some() {
-        return JournalState::Unreadable;
-    }
-    match std::fs::metadata(&dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return JournalState::Absent,
-        _ => return JournalState::Unreadable,
-    }
-    let Some(journal) = super::open(&dir) else {
-        return JournalState::Unreadable;
-    };
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_JOURNAL_SNAPSHOT").is_some() {
-        return JournalState::Unreadable;
-    }
-    use super::bind::Observation;
-    match super::bind::observe(&journal, kind, case, None) {
-        Observation::Owned(..) => {
-            CARRIED_OWNED.with(|cell| cell.set(true));
-            JournalState::Owned
-        }
-        Observation::Empty => JournalState::Empty,
-        Observation::Mismatch | Observation::Unreadable => JournalState::Unreadable,
-    }
-}
-
-thread_local! {
-    static OWNED_READY: Cell<bool> = const { Cell::new(false) };
-    static CARRIED_OWNED: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(crate) fn clear_carried_owned() {
-    CARRIED_OWNED.with(|cell| cell.set(false));
-}
-
-fn carried_owned() -> bool {
-    CARRIED_OWNED.with(|cell| cell.get())
-}
-
-pub(super) fn clear_owned_ready() {
-    OWNED_READY.with(|cell| cell.set(false));
-}
-
-/// Remembers that preparation already owned this journal.
-///
-/// A first install has no carried ownership and may publish directly.
-/// A later absent, empty, or unreadable sample of that owned journal
-/// records open before the append.
-pub(crate) fn note_owned_journal(ready: bool, kind: &str, case: &str) {
-    let owned = ready
-        && match journal_state(kind, case) {
-            JournalState::Owned => true,
-            JournalState::Unreadable | JournalState::Absent | JournalState::Empty => {
-                carried_owned()
-            }
-        };
-    OWNED_READY.with(|cell| cell.set(owned));
-}
-
 #[cfg(test)]
-fn drop_second_journal(kind: &str, case: &str) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static CALLS: AtomicUsize = AtomicUsize::new(0);
-    if std::env::var_os("SIM_WORLD_NATIVE_DROP_SECOND_JOURNAL").is_none()
-        || CALLS.fetch_add(1, Ordering::Relaxed) == 0
-    {
-        return;
-    }
-    let super::Bind::Directory(root) = super::bind() else {
-        return;
-    };
-    let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
-}
+use std::cell::Cell;
 
 #[cfg(test)]
 pub(super) fn drop_verified_journal(root: &std::path::Path, kind: &str, case: &str) {
@@ -122,10 +22,6 @@ pub(super) fn drop_verified_journal(root: &std::path::Path, kind: &str, case: &s
         return;
     }
     let _ = std::fs::remove_dir_all(super::operation_dir(root, kind, case, None));
-}
-
-pub(crate) fn owned_ready() -> bool {
-    OWNED_READY.with(|cell| cell.get())
 }
 
 /// The first plain lookup of a lost-head retry is not the publication.
@@ -244,7 +140,8 @@ pub(super) fn pause_absent() {
 pub(super) fn locked_open_matches(prepared: Option<u64>, classified: Option<u64>) -> bool {
     let same = prepared.is_none_or(|id| classified == Some(id));
     #[cfg(test)]
-    if same && prepared.is_some() {
+    if same && prepared.is_some() && std::env::var_os("SIM_WORLD_NATIVE_MARK_OPEN_MATCH").is_some()
+    {
         mark_locked_open();
     }
     same
@@ -296,7 +193,7 @@ pub(super) fn pause_first_observation() {
 }
 
 #[cfg(test)]
-fn pause_publication(flag: &str, marker: &str) {
+pub(crate) fn pause_publication(flag: &str, marker: &str) {
     if std::env::var_os(flag).is_none() {
         return;
     }
