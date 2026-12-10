@@ -20,13 +20,13 @@
       }
     }
   },
-  "generation_timestamp": "2026-12-09T19:12:44+01:00",
+  "generation_timestamp": "2026-12-10T17:14:46+01:00",
   "generator": "xtask repo-contract v1",
-  "git_commit": "e8bfbc81d2c4263780bcdb9ab4414811f48682e2",
+  "git_commit": "6aee67abacec100065805c1784df9f325dd69d9c",
   "regeneration_command": "cargo run -p xtask -- simdoc",
   "repo": "sim-runtime",
   "schema": "sim.provenance.v1",
-  "source_commit": "e8bfbc81d2c4263780bcdb9ab4414811f48682e2",
+  "source_commit": "6aee67abacec100065805c1784df9f325dd69d9c",
   "source_remote": "https://github.com/sim-nest/sim-runtime",
   "validation_commands": [
     "cargo fmt --all --check",
@@ -42,9 +42,9 @@
     "cargo run -p xtask -- validation-matrix --check --repo .",
     "cargo run -p xtask -- crate-catalog --check --repo ."
   ],
-  "workspace_hash": "3356cacc25dcc86e",
+  "workspace_hash": "46a2b7b28b8606b9",
   "workspace_hash_algorithm": "fnv1a64",
-  "workspace_hash_input_count": 1105,
+  "workspace_hash_input_count": 1106,
   "workspace_hash_inputs": [
     ".github/workflows/authorship.yml",
     ".github/workflows/ci.yml",
@@ -835,6 +835,7 @@
     "crates/sim-lib-world/src/caller_journal.rs",
     "crates/sim-lib-world/src/caller_journal_bind.rs",
     "crates/sim-lib-world/src/caller_journal_claim.rs",
+    "crates/sim-lib-world/src/caller_journal_operation.rs",
     "crates/sim-lib-world/src/caller_journal_rival_tests.rs",
     "crates/sim-lib-world/src/canary.rs",
     "crates/sim-lib-world/src/canary_memory.rs",
