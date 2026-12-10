@@ -504,21 +504,93 @@ pub(crate) fn pin_done(
     true
 }
 
-pub(super) fn finish_first(dir: &File, kind: &str, case: &str, id: u64) -> bool {
-    if super::hold::foreign_hold(dir, kind, case) || !super::close_repair(dir, kind, case, id) {
+/// Remove a matching hold while the public record still says open. The
+/// first commit then switches between two complete records under the lock.
+pub(super) fn finish_first(
+    dir: &File,
+    kind: &str,
+    case: &str,
+    id: u64,
+) -> Result<bool, crate::WorldError> {
+    use std::io::Write;
+
+    let name = super::record_name(kind, case);
+    let Ok(fd) = super::hold::open_named(dir, &name) else {
+        return Ok(false);
+    };
+    let open = File::from(fd);
+    if super::read_limited(&open, 32).as_deref() != Some(format!("open {id}\n").as_bytes())
+        || !super::same_name(dir, &name, &open)
+        || super::hold::foreign_hold(dir, kind, case)
+    {
+        return Ok(false);
+    }
+    if !super::hold::hold_absent(dir, kind, case)
+        && !super::super::unlink_if_same(dir, &format!("{name}.hold"), &open)
+    {
+        return Ok(false);
+    }
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_FIRST_HOLD_SYNC").is_some() {
+        return Ok(false);
+    }
+    if !super::super::sync_directory(dir)
+        || !fstat(&open).is_ok_and(|stat| super::super::private_file(&stat))
+    {
+        return Ok(false);
+    }
+
+    let temp = super::super::temp_name();
+    let Some(mut done) = super::super::exclusive_create(dir, &temp) else {
+        return Ok(false);
+    };
+    let body = format!("done {id}\n");
+    if done.write_all(body.as_bytes()).is_err()
+        || super::done_sync_blocked(&body)
+        || !super::super::sync_file(&done)
+    {
+        let _ = super::super::unlink_if_same(dir, &temp, &done);
+        return Ok(false);
+    }
+
+    // An error may follow the rename. Resolve only the two inodes this
+    // writer retained. A confirmed directory barrier also covers a lost ack.
+    switch_first(dir, &temp, &name);
+    if first_switch_durable(dir) {
+        if super::same_name(dir, &name, &done) {
+            #[cfg(test)]
+            crate::converge::caller_journal::pause_publication(
+                "SIM_WORLD_NATIVE_PAUSE_FIRST_DONE",
+                "first-done",
+            );
+            let _ = super::super::unlink_if_same(dir, &name, &done);
+            return Ok(true);
+        }
+        if super::same_name(dir, &name, &open) {
+            let _ = super::super::unlink_if_same(dir, &temp, &done);
+            return Ok(false);
+        }
+    }
+    Err(crate::WorldError::Qualification(format!(
+        "indeterminate first settlement of {name}, attempt {id}"
+    )))
+}
+
+fn switch_first(dir: &File, temp: &str, name: &str) {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_SKIP_FIRST_SWITCH").is_some() {
+        return;
+    }
+    // Read the installed inode even on a reported error.
+    let _ = rustix::fs::renameat(dir, temp, dir, name);
+}
+
+fn first_switch_durable(dir: &File) -> bool {
+    #[cfg(test)]
+    if std::env::var_os("SIM_WORLD_NATIVE_DENY_FIRST_SWITCH_SYNC").is_some() {
         return false;
     }
-    // Both done with no hold and the plain layout credit this publication.
-    // Only compact the redundant done record after its settlement is durable.
-    if super::super::sync_directory(dir) {
-        #[cfg(test)]
-        crate::converge::caller_journal::pause_publication(
-            "SIM_WORLD_NATIVE_PAUSE_FIRST_DONE",
-            "first-done",
-        );
-        let _ = rustix::fs::unlinkat(dir, super::record_name(kind, case), AtFlags::empty());
-    }
-    true
+    super::super::sync_directory(dir)
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {

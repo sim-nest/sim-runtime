@@ -82,7 +82,7 @@ pub(super) fn catalog(realization: &str, change: Option<&str>) -> Result<Datum, 
             };
             if let Some(settlement) = write.settlement {
                 pause_after_switch();
-                if !native_store::note_finished(&call, &publication, settlement) {
+                if !native_store::note_finished(&call, &publication, settlement)? {
                     return Ok(unretained_gap());
                 }
             }
