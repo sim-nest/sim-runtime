@@ -49,6 +49,12 @@ pub(super) enum Record {
     Unreadable,
 }
 
+enum StoreOutcome {
+    Settled,
+    Unsettled,
+    Failed,
+}
+
 enum Begin {
     Ready,
     Open { id: u64, created: bool },
@@ -437,8 +443,10 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
 fn close_repair(dir: &File, kind: &str, case: &str, id: u64, selected: &dyn Fn() -> bool) -> bool {
     let name = record_name(kind, case);
     let open = format!("open {id}\n");
-    if store_checked(dir, &name, &format!("done {id}\n"), selected) {
-        return true;
+    match store_checked(dir, &name, &format!("done {id}\n"), selected) {
+        StoreOutcome::Settled => return true,
+        StoreOutcome::Unsettled => return false,
+        StoreOutcome::Failed => {}
     }
     let seen = read_record(dir, kind, case);
     let absent = matches!(seen, Record::Absent);
@@ -505,22 +513,25 @@ fn read_limited(file: &File, limit: u64) -> Option<Vec<u8>> {
 }
 
 fn store(dir: &File, name: &str, bytes: &str) -> bool {
-    store_checked(dir, name, bytes, &|| true)
+    matches!(
+        store_checked(dir, name, bytes, &|| true),
+        StoreOutcome::Settled
+    )
 }
 
-fn store_checked(dir: &File, name: &str, bytes: &str, selected: &dyn Fn() -> bool) -> bool {
+fn store_checked(dir: &File, name: &str, bytes: &str, selected: &dyn Fn() -> bool) -> StoreOutcome {
     let temp = super::temp_name();
     let Some(mut file) = create_temp(dir, &temp, bytes) else {
-        return false;
+        return StoreOutcome::Failed;
     };
     let wrote = file.write_all(bytes.as_bytes()).is_ok() && super::sync_file(&file);
     if !wrote {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        return false;
+        return StoreOutcome::Failed;
     }
     if bytes.starts_with("done ") && !hold::pin_before_done(dir, name) {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        return false;
+        return StoreOutcome::Failed;
     }
     #[cfg(test)]
     if bytes.starts_with("done ") {
@@ -531,7 +542,7 @@ fn store_checked(dir: &File, name: &str, bytes: &str, selected: &dyn Fn() -> boo
     }
     if renameat_with(dir, temp.as_str(), dir, name, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);
-        return false;
+        return StoreOutcome::Failed;
     }
     if !same_name(dir, name, &file) {
         if bytes.starts_with("done ") {
@@ -540,7 +551,7 @@ fn store_checked(dir: &File, name: &str, bytes: &str, selected: &dyn Fn() -> boo
         } else {
             let _ = put_open(&mut file, bytes);
         }
-        return false;
+        return StoreOutcome::Failed;
     }
     let published =
         !done_sync_blocked(bytes) && !open_sync_blocked(bytes) && super::sync_directory(dir);
@@ -553,7 +564,11 @@ fn store_checked(dir: &File, name: &str, bytes: &str, selected: &dyn Fn() -> boo
     }
     // A visible open record is not fresh zero work. Removing the name
     // would make this failed publication look finished.
-    published
+    if published {
+        StoreOutcome::Settled
+    } else {
+        StoreOutcome::Failed
+    }
 }
 
 fn put_open(file: &mut File, bytes: &str) -> bool {

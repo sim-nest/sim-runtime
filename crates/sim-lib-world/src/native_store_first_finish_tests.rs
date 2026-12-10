@@ -189,61 +189,78 @@ fn cold_replay_requires_its_own_sync_after_the_writer_refuses() {
         return;
     }
     let test = test_name("cold_replay_requires_its_own_sync_after_the_writer_refuses");
-    let dir = super::super::scratch("unconfirmed-receipt");
-    let mut writer = PauseChild::spawn(
-        &dir,
-        &test,
-        "cooperate-finish-arrived-0",
-        &[
-            ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+    for ordinary in [false, true] {
+        let dir = super::super::scratch("unconfirmed-receipt");
+        let fault = [
             ("SIM_WORLD_NATIVE_LOSE_RECEIPT_WRITE_ACK", "1"),
             ("SIM_WORLD_NATIVE_RECEIPT_RECOVERY_PATH_FD", "1"),
-        ],
-    );
-    writer.wait_arrived();
-    let head = plain_head(&dir);
-    fs::write(dir.join("cooperate-finish-release"), b"1").expect("release writer");
-    let reply = super::super::fact(&writer.finish());
-    assert_unretained(&reply, "receipt write unconfirmed");
-    let name = dir.join("repair-deliver-native");
-    let done = fs::read(&name).expect("applied receipt");
-    assert!(done.starts_with(b"done "));
+        ];
+        let (head, output) = if ordinary {
+            let original =
+                interrupted_rival(&dir, &test, &[("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")]);
+            let head = plain_head(&dir);
+            drop(original);
+            (head, super::super::spawn_env(&dir, "native", &test, &fault))
+        } else {
+            let mut writer = PauseChild::spawn(
+                &dir,
+                &test,
+                "cooperate-finish-arrived-0",
+                &[
+                    ("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1"),
+                    fault[0],
+                    fault[1],
+                ],
+            );
+            writer.wait_arrived();
+            let head = plain_head(&dir);
+            fs::write(dir.join("cooperate-finish-release"), b"1").expect("release writer");
+            (head, writer.finish())
+        };
+        let reply = super::super::fact(&output);
+        assert_unretained(&reply, "receipt write unconfirmed");
+        let name = dir.join("repair-deliver-native");
+        let done = fs::read(&name).expect("applied receipt");
+        assert!(done.starts_with(b"done "));
 
-    let refused = super::super::fact(&super::super::spawn_env(
-        &dir,
-        "fixed",
-        &test,
-        &[("SIM_WORLD_NATIVE_READER_RECEIPT_PATH_FD", "1")],
-    ));
-    assert_eq!(
-        super::super::value(&refused, "tag"),
-        "world/deliver-gap-v1",
-        "{refused}"
-    );
-    assert_eq!(
-        super::super::value(&refused, "reason"),
-        "native-uncommitted",
-        "{refused}"
-    );
-    assert_eq!(super::super::value(&refused, "effects"), "0", "{refused}");
-    assert_eq!(fs::read(&name).expect("receipt after refused reader"), done);
-    assert_eq!(plain_head(&dir), head);
+        let refused = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "fixed",
+            &test,
+            &[("SIM_WORLD_NATIVE_READER_RECEIPT_PATH_FD", "1")],
+        ));
+        assert_eq!(
+            super::super::value(&refused, "tag"),
+            "world/deliver-gap-v1",
+            "{refused}"
+        );
+        assert_eq!(
+            super::super::value(&refused, "reason"),
+            "native-uncommitted",
+            "{refused}"
+        );
+        assert_eq!(super::super::value(&refused, "effects"), "0", "{refused}");
+        assert_eq!(fs::read(&name).expect("receipt after refused reader"), done);
+        assert_eq!(plain_head(&dir), head);
 
-    let credited = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
-    assert_eq!(
-        super::super::value(&credited, "tag"),
-        "world/deliver-v1",
-        "{credited}"
-    );
-    assert_eq!(super::super::value(&credited, "noop"), "true", "{credited}");
-    assert_eq!(super::super::value(&credited, "effects"), "0", "{credited}");
-    assert_eq!(
-        fs::read(&name).expect("receipt after credited reader"),
-        done
-    );
-    assert_eq!(plain_head(&dir), head);
-    println!("writer={reply} refused_reader={refused} credited_reader={credited} head={head:?}");
-    fs::remove_dir_all(dir).expect("scratch");
+        let credited = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        assert_eq!(
+            super::super::value(&credited, "tag"),
+            "world/deliver-v1",
+            "{credited}"
+        );
+        assert_eq!(super::super::value(&credited, "noop"), "true", "{credited}");
+        assert_eq!(super::super::value(&credited, "effects"), "0", "{credited}");
+        assert_eq!(
+            fs::read(&name).expect("receipt after credited reader"),
+            done
+        );
+        assert_eq!(plain_head(&dir), head);
+        println!(
+            "ordinary={ordinary} writer={reply} refused_reader={refused} credited_reader={credited} head={head:?}"
+        );
+        fs::remove_dir_all(dir).expect("scratch");
+    }
 }
 
 #[test]

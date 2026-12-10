@@ -20,6 +20,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+use super::StoreOutcome::{self, Failed, Settled, Unsettled};
+
 #[path = "native_store_repair_hold_probe.rs"]
 mod probe;
 
@@ -69,8 +71,8 @@ pub(super) fn pin_same(dir: &File, kind: &str, case: &str) -> bool {
 pub(super) fn finish_done(dir: &File, kind: &str, case: &str, selected: &dyn Fn() -> bool) -> bool {
     let name = super::record_name(kind, case);
     match relation(dir, &name) {
-        Hold::Absent => true,
-        Hold::Same => release(dir, &name, selected),
+        Hold::Absent => super::receipt::settled(dir, kind, case),
+        Hold::Same => matches!(release(dir, &name, selected), Settled),
         Hold::Different => {
             // A hold for another id is not this attempt. Restoring it
             // would leave that older done unheld, and a cold reader
@@ -102,7 +104,7 @@ pub(super) fn after_done(
     name: &str,
     published: bool,
     selected: &dyn Fn() -> bool,
-) -> bool {
+) -> StoreOutcome {
     #[cfg(test)]
     super::law::pause_done(!published);
     if published {
@@ -111,7 +113,7 @@ pub(super) fn after_done(
     if matches!(relation(dir, name), Hold::Different) {
         let _ = restore(dir, name);
     }
-    false
+    Failed
 }
 
 fn link_hold(dir: &File, name: &str) -> bool {
@@ -120,16 +122,16 @@ fn link_hold(dir: &File, name: &str) -> bool {
         && super::super::sync_directory(dir)
 }
 
-fn release(dir: &File, name: &str, selected: &dyn Fn() -> bool) -> bool {
+fn release(dir: &File, name: &str, selected: &dyn Fn() -> bool) -> StoreOutcome {
     // Read the original done id before any later rewrite. The hold
     // stays until the directory is durable. Unlinking first leaves a
     // readable done with no hold when every later repair fails, and a
     // cold reader then reports zero work.
     let Some(mut kept) = open_kept(dir, name) else {
-        return false;
+        return Failed;
     };
     let Some(next) = captured_open(&mut kept) else {
-        return false;
+        return Failed;
     };
     let hold = hold_name(name);
     if directory_durable(dir) {
@@ -141,27 +143,27 @@ fn release(dir: &File, name: &str, selected: &dyn Fn() -> bool) -> bool {
     // another link error, or an unresolved probe keeps the done
     // and the hold.
     if !matches!(hard_link_works(dir, name), LinkProbe::Refused) {
-        return false;
+        return Failed;
     }
     // Kept is a read-back of done. That saved body ends the release
     // before a later rewrite or clear can drop it.
     if ends_release(write_open(&mut kept, &next), dir, &hold)
         || ends_release(path_reopen(dir, name), dir, &hold)
     {
-        return false;
+        return Failed;
     }
     if rename_onto_hold(dir, name, &hold) {
-        return false;
+        return Failed;
     }
     // Clearing is allowed only when a successful lookup proves the
     // hold is a different inode. A stat error is not that proof.
     if !matches!(bodies(dir, name, &hold), Bodies::Different) {
-        return false;
+        return Failed;
     }
-    if clear_kept(&mut kept) || hide_kept(&kept) {
-        return false;
+    if !clear_kept(&mut kept) {
+        let _ = hide_kept(&kept);
     }
-    false
+    Failed
 }
 
 fn directory_durable(dir: &File) -> bool {
@@ -179,14 +181,14 @@ fn drop_confirmed(
     kept: &mut File,
     pending: &str,
     selected: &dyn Fn() -> bool,
-) -> bool {
+) -> StoreOutcome {
     let super::Record::Open(id) = super::parse_record(pending.as_bytes()) else {
-        return false;
+        return Failed;
     };
     // Persist the pending body while the hold still excludes cold credit.
     // Once this succeeds, either crash image of the unlink is uncommitted.
     if !super::same_name(dir, name, kept) || !super::rewrite_fd(kept, pending) {
-        return false;
+        return Failed;
     }
     #[cfg(test)]
     let path_fd = super::receipt::test_directory(dir, "SIM_WORLD_NATIVE_RELEASE_PATH_FD");
@@ -195,9 +197,13 @@ fn drop_confirmed(
     #[cfg(not(test))]
     let release_dir = dir;
     if !unlink_name(release_dir, hold) || !super::super::sync_directory(release_dir) {
-        return false;
+        return Unsettled;
     }
-    super::receipt::finish_record(dir, name, kept, id, selected)
+    if super::receipt::finish_record(dir, name, kept, id, selected) {
+        Settled
+    } else {
+        Unsettled
+    }
 }
 
 fn unlink_name(dir: &File, name: &str) -> bool {
