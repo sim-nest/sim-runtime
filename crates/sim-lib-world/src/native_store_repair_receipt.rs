@@ -18,7 +18,7 @@ pub(super) fn settled(dir: &File, kind: &str, case: &str) -> bool {
     let name = super::record_name(kind, case);
     let record = match super::open_record_file(dir, &name) {
         Ok(file) => file,
-        Err(Errno::NOENT) => return super::hold::hold_absent(dir, kind, case),
+        Err(Errno::NOENT) if kind != "deliver" => return super::hold::hold_absent(dir, kind, case),
         Err(_) => return false,
     };
     if !fstat(&record).is_ok_and(|stat| super::super::private_file(&stat)) {
@@ -83,13 +83,6 @@ pub(super) fn finish_first(
     if !finish_record(dir, &name, &open, id, || call.still_selects(publication)) {
         return false;
     }
-    #[cfg(test)]
-    crate::converge::caller_journal::pause_publication(
-        "SIM_WORLD_NATIVE_PAUSE_FIRST_DONE",
-        "first-done",
-    );
-    // Both the durable done inode and its optional retirement admit cold replay.
-    let _ = super::super::unlink_if_same(dir, &name, &open);
     true
 }
 

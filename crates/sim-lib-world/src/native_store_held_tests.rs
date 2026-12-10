@@ -260,10 +260,7 @@ fn a_provisional_done_does_not_refuse_before_the_lock() {
         "false",
         "{prime_line}"
     );
-    assert!(
-        !dir.join("repair-deliver-native").exists(),
-        "prime left a repair"
-    );
+    assert!(repair_body(&dir).starts_with(b"done "));
     assert!(
         !dir.join("repair-deliver-native.hold").exists(),
         "prime left a hold"
@@ -372,7 +369,8 @@ fn a_held_directory_blocks_the_publication_open() {
     let prime = run_native(&dir, &name, &[]);
     let prime_line = super::native_lines(&prime).pop().expect("prime");
     assert_eq!(super::super::value(&prime_line, "noop"), "false");
-    assert!(!dir.join("repair-deliver-native").exists());
+    let original_receipt = repair_body(&dir);
+    assert!(original_receipt.starts_with(b"done "));
     let mut writer = spawn_named(
         &dir,
         &name,
@@ -384,7 +382,7 @@ fn a_held_directory_blocks_the_publication_open() {
         ],
     );
     wait_marker(&dir, &mut writer, "cooperate-arrived-0", "append");
-    assert!(repair_body(&dir).is_empty());
+    assert_eq!(repair_body(&dir), original_receipt);
     let aside = dir.join(".lock-aside");
     fs::rename(dir.join(".lock"), &aside).expect("hide lock");
     let change = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -398,7 +396,7 @@ fn a_held_directory_blocks_the_publication_open() {
     let started = std::time::Instant::now();
     while started.elapsed() < std::time::Duration::from_secs(1) {
         assert!(writer.try_wait().expect("poll").is_none());
-        assert!(repair_body(&dir).is_empty());
+        assert_eq!(repair_body(&dir), original_receipt);
         thread::sleep(std::time::Duration::from_millis(20));
     }
     fs::write(dir.join("held-release-1"), b"1\n").expect("release flock");

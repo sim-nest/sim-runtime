@@ -375,7 +375,9 @@ fn a_backup_retry_keeps_the_cold_reader() {
     let head = fs::read(dir.join("head")).expect("head");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let saved = fs::read(dir.join("head.bak")).expect("head.bak");
-    assert!(!dir.join("repair-deliver-native").exists());
+    let repair = dir.join("repair-deliver-native");
+    let settled = fs::read(&repair).expect("settled receipt");
+    assert!(settled.starts_with(b"done "));
     let retried = super::fact(&super::spawn_env(
         &dir,
         "native",
@@ -384,10 +386,7 @@ fn a_backup_retry_keeps_the_cold_reader() {
     ));
     assert_eq!(super::value(&retried, "tag"), "world/deliver-v1");
     assert_eq!(super::value(&retried, "reason"), "-");
-    assert!(
-        !dir.join("repair-deliver-native").exists(),
-        "retry opened a repair"
-    );
+    assert_eq!(fs::read(&repair).expect("settled receipt"), settled);
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
     assert!(!dir.join("seal").exists(), "retry published a seal");
     assert_eq!(fs::read(dir.join("head")).expect("head"), head);
@@ -418,7 +417,8 @@ fn a_backup_receipt_miss_keeps_the_prior_commit() {
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let saved = fs::read(dir.join("head.bak")).expect("head.bak");
     let repair = dir.join("repair-deliver-native");
-    assert!(!repair.exists());
+    let settled = fs::read(&repair).expect("settled receipt");
+    assert!(settled.starts_with(b"done "));
     let missed = super::fact(&super::spawn_env(
         &dir,
         "native",
@@ -426,11 +426,7 @@ fn a_backup_receipt_miss_keeps_the_prior_commit() {
         &[("SIM_WORLD_NATIVE_FAIL_BACKUP_RECEIPT", "1")],
     ));
     let body = fs::read(&repair).unwrap_or_default();
-    assert!(
-        !body.starts_with(b"open"),
-        "repair {}",
-        String::from_utf8_lossy(&body)
-    );
+    assert_eq!(body, settled);
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
     assert!(!dir.join("seal").exists(), "retry published a seal");
     assert_eq!(fs::read(dir.join("head")).expect("head"), head);

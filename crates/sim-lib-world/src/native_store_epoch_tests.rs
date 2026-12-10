@@ -560,6 +560,40 @@ fn assert_line_absent(dir: &std::path::Path) {
     );
 }
 
+#[test]
+fn a_foreign_receipt_fifo_refuses_a_fresh_reader() {
+    if let Ok(role) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+        let law = match role.as_str() {
+            "native" => "native",
+            "fixed" => "native-fixed",
+            other => panic!("unexpected child {other}"),
+        };
+        super::print_record(&crate::deliver::command(&[law.to_owned()]).expect("delivery"));
+        return;
+    }
+    let test =
+        "converge::native_store::tests::epoch::a_foreign_receipt_fifo_refuses_a_fresh_reader";
+    let dir = super::scratch("foreign-receipt-fifo");
+    let writer = super::fact(&super::spawn(&dir, "native", test));
+    assert_eq!(super::value(&writer, "tag"), "world/deliver-v1", "{writer}");
+    let receipt = dir.join("repair-deliver-native");
+    fs::remove_file(&receipt).expect("replace genuine receipt");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &receipt,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )
+    .expect("foreign receipt FIFO");
+    let reader = super::fact(&spawn_deadline(&dir, "fixed", test, &[], 10));
+    assert_eq!(
+        super::value(&reader, "reason"),
+        "native-uncommitted",
+        "{reader}"
+    );
+    assert_eq!(super::value(&reader, "effects"), "0", "{reader}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
 fn spawn_deadline(
     dir: &std::path::Path,
     role: &str,

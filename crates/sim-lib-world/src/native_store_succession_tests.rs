@@ -14,48 +14,43 @@ use std::path::Path;
 include!("native_store_first_finish_tests.rs");
 
 #[test]
-fn first_finish_settles_before_cleaning_the_repair_record() {
+fn first_finish_persists_the_receipt_a_fresh_reader_needs() {
     if child_delivery() {
         return;
     }
-    use std::os::unix::fs::{PermissionsExt, symlink};
-    let test = test_name("first_finish_settles_before_cleaning_the_repair_record");
-    for retain_done in [false, true] {
-        let dir = super::super::scratch("first-done");
-        let mut writer = PauseChild::spawn(
-            &dir,
-            &test,
-            "first-done-arrived",
-            &[("SIM_WORLD_NATIVE_PAUSE_FIRST_DONE", "1")],
-        );
-        writer.wait_arrived();
-        let head = plain_head(&dir);
-        let name = dir.join("repair-deliver-native");
-        let done = fs::read(&name).expect("settled first publication");
-        assert!(done.starts_with(b"done "));
-        assert!(!dir.join("repair-deliver-native.hold").exists());
-        let release = dir.with_extension("release");
-        symlink(&release, dir.join("first-done-release")).expect("release outside state");
-        if retain_done {
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).expect("prevent cleanup");
-        }
-        fs::write(&release, b"1").expect("release writer");
-        let reply = super::super::fact(&writer.finish());
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("restore access");
-        fs::remove_file(release).expect("release");
-        assert_eq!(super::super::value(&reply, "noop"), "false", "{reply}");
-        if retain_done {
-            assert_eq!(fs::read(name).expect("retained done"), done);
-        } else {
-            assert!(!name.exists());
-        }
-        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
-        assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
-        assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
-        assert_eq!(plain_head(&dir), head);
-        println!("retained done={retain_done} writer={reply} cold={cold}");
-        fs::remove_dir_all(dir).expect("scratch");
-    }
+    let test = test_name("first_finish_persists_the_receipt_a_fresh_reader_needs");
+    let dir = super::super::scratch("first-done");
+    let reply = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(
+        super::super::value(&reply, "tag"),
+        "world/deliver-v1",
+        "{reply}"
+    );
+    assert_eq!(super::super::value(&reply, "noop"), "false", "{reply}");
+    let head = plain_head(&dir);
+    let name = dir.join("repair-deliver-native");
+    let done = fs::read(&name).expect("settled first publication");
+    assert!(done.starts_with(b"done "));
+    assert!(!dir.join("repair-deliver-native.hold").exists());
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+
+    fs::remove_file(&name).expect("remove the required receipt");
+    assert_cold_uncommitted(&dir, &test, "same head with no receipt");
+    let repaired = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(
+        super::super::value(&repaired, "tag"),
+        "world/deliver-v1",
+        "{repaired}"
+    );
+    assert_eq!(fs::read(&name).expect("repaired receipt"), done);
+    let replayed = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&replayed, "noop"), "true", "{replayed}");
+    assert_eq!(super::super::value(&replayed, "effects"), "0", "{replayed}");
+    assert_eq!(plain_head(&dir), head);
+    println!("writer={reply} cold={cold} repaired={repaired} replayed={replayed} head={head:?}");
+    fs::remove_dir_all(dir).expect("scratch");
 }
 
 #[test]
@@ -540,7 +535,12 @@ fn assert_plain_delivery(dir: &Path, name: &str) {
         "{wrote}"
     );
     assert_eq!(super::super::value(&wrote, "noop"), "false", "{wrote}");
-    assert!(!dir.join("repair-deliver-native").exists(), "{wrote}");
+    assert!(
+        fs::read(dir.join("repair-deliver-native"))
+            .expect("receipt")
+            .starts_with(b"done "),
+        "{wrote}"
+    );
     assert!(!dir.join("repair-deliver-native.hold").exists(), "{wrote}");
     let replay = super::super::fact(&super::super::spawn(dir, "fixed", name));
     assert_eq!(super::super::value(&replay, "noop"), "true", "{replay}");

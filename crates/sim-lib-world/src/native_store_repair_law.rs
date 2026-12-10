@@ -392,7 +392,7 @@ pub(super) fn rival_repair(dir: &File, kind: &str, case: &str) {
 pub(crate) enum PublicationRecord {
     Blocked,
     Absent,
-    Done,
+    Done(u64),
     Open { id: u64, pinned: bool },
 }
 
@@ -406,9 +406,11 @@ pub(crate) fn publication_record(
     use PublicationRecord as P;
     match super::read_record(dir, kind, case) {
         super::Record::Absent if super::hold::hold_absent(dir, kind, case) => P::Absent,
-        super::Record::Done(_) if same_done && !super::hold::pending(dir, kind, case) => P::Done,
-        super::Record::Done(_) if !same_done && !super::hold::foreign_hold(dir, kind, case) => {
-            P::Done
+        super::Record::Done(id) if same_done && !super::hold::pending(dir, kind, case) => {
+            P::Done(id)
+        }
+        super::Record::Done(id) if !same_done && !super::hold::foreign_hold(dir, kind, case) => {
+            P::Done(id)
         }
         super::Record::Open(id) if prepared && !same_done => {
             if super::hold::hold_absent(dir, kind, case) {
@@ -449,22 +451,19 @@ pub(crate) fn pin_done(
     dir: &File,
     kind: &str,
     case: &str,
-    absent: bool,
+    prior_done: Option<u64>,
     settlement: Option<&mut super::Settlement>,
     owned: bool,
 ) -> bool {
-    if !absent {
-        // The caller already classified this record as done under the
-        // publication lock. There is no second read. A failed link
-        // refuses the append, so a cold reader cannot treat that done
-        // as zero work.
+    if prior_done.is_some() && !owned {
         return super::hold::pin_same(dir, kind, case);
     }
     let Some(settlement) = settlement else {
         return true;
     };
-    // Both first publication and recovery remain open until finish.
-    let Some(id) = super::hold::next_id(dir, kind, case, 0) else {
+    // A replacement plain head needs its own finish. Retain the admitted
+    // repair id when the prior done already occupied that slot.
+    let Some(id) = prior_done.or_else(|| super::hold::next_id(dir, kind, case, 0)) else {
         return false;
     };
     let wrote = super::store(

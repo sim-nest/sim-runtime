@@ -147,10 +147,11 @@ pub(super) fn commit_payload(
     let Some(stored) = hold_native(call, open.is_some()) else {
         return Attempt::Refused;
     };
-    let classified = match stored.record {
+    let (classified, prior_done) = match stored.record {
         PublicationRecord::Blocked => return Attempt::Refused,
-        PublicationRecord::Open { id, .. } => Some(id),
-        _ => None,
+        PublicationRecord::Open { id, .. } => (Some(id), None),
+        PublicationRecord::Done(id) => (None, Some(id)),
+        PublicationRecord::Absent => (None, None),
     };
     if !super::journal_claim::locked_open_matches(open, classified) {
         return Attempt::Refused;
@@ -214,12 +215,12 @@ pub(super) fn commit_payload(
     // before acquiring a lease. A refused pin never enters recovery.
     if change.is_none()
         && parent.no_head()
-        && (matches!(stored.record, PublicationRecord::Done) || open.is_none())
+        && open.is_none()
         && !native_store::pin_done(
             &stored.dir,
             kind,
             case,
-            !matches!(stored.record, PublicationRecord::Done),
+            prior_done,
             settlement,
             owned_parent,
         )

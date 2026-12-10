@@ -49,12 +49,16 @@ fn marker_repair(name: &str) {
     let dir = super::scratch("repair-marker");
     let first = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&first, "noop"), "false");
-    assert!(!repair_file(&dir).exists(), "the original wrote a repair");
+    let settled = fs::read(repair_file(&dir)).expect("settled receipt");
+    assert!(settled.starts_with(b"done "));
     let fixed = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fixed, "noop"), "true");
     let again = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&again, "noop"), "false");
-    assert!(!repair_file(&dir).exists(), "a lost ack opened a repair");
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        settled
+    );
     let journal = tree(&dir.join("caller"));
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let head = fs::read(dir.join("head")).expect("head");
@@ -231,6 +235,7 @@ fn ledger_gap(name: &str) {
 fn head_gap(name: &str) {
     let dir = super::scratch("repair-head");
     deliver(&dir, name);
+    let receipt = fs::read(repair_file(&dir)).expect("settled receipt");
     let ledger = fs::read(dir.join("ledger")).expect("ledger");
     let failed = super::fact(&super::spawn_env(
         &dir,
@@ -239,7 +244,11 @@ fn head_gap(name: &str) {
         &[("SIM_WORLD_NATIVE_FAIL_REPAIR_HEAD", "1")],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(!repair_file(&dir).exists(), "a head read opened a repair");
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
+        "a head read opened a repair"
+    );
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "noop"), "true");
@@ -249,6 +258,7 @@ fn head_gap(name: &str) {
 fn journal_gap(name: &str) {
     let dir = super::scratch("repair-journal");
     deliver(&dir, name);
+    let receipt = fs::read(repair_file(&dir)).expect("settled receipt");
     fs::remove_file(dir.join("deliver-native")).expect("marker");
     let failed = super::fact(&super::spawn_env(
         &dir,
@@ -257,8 +267,9 @@ fn journal_gap(name: &str) {
         &[("SIM_WORLD_NATIVE_FAIL_JOURNAL_SNAPSHOT", "1")],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(
-        !repair_file(&dir).exists(),
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
         "a snapshot error repaired without a record"
     );
     assert!(
@@ -324,6 +335,7 @@ fn parent_sync_gap(name: &str) {
 fn journal_stat_gap(name: &str) {
     let dir = super::scratch("repair-journal-stat");
     deliver(&dir, name);
+    let receipt = fs::read(repair_file(&dir)).expect("settled receipt");
     fs::remove_file(dir.join("deliver-native")).expect("marker");
     let failed = super::fact(&super::spawn_env(
         &dir,
@@ -332,8 +344,9 @@ fn journal_stat_gap(name: &str) {
         &[("SIM_WORLD_NATIVE_FAIL_JOURNAL_STAT", "1")],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(
-        !repair_file(&dir).exists(),
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
         "a journal stat error opened a repair"
     );
     assert!(
@@ -378,20 +391,26 @@ fn mode_gap(name: &str) {
 fn planted_empty_marker(name: &str) {
     let dir = super::scratch("repair-planted-empty");
     deliver(&dir, name);
+    let receipt = fs::read(repair_file(&dir)).expect("settled receipt");
     let marker = dir.join("deliver-native");
     fs::write(&marker, b"").expect("empty");
     fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
     let failed = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert_eq!(fs::read(&marker).expect("kept"), b"");
-    assert!(
-        !repair_file(&dir).exists(),
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
         "a foreign empty file opened a repair"
     );
     let again = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&again, "reason"), "native-unretained");
     assert_eq!(fs::read(&marker).expect("kept"), b"");
-    assert!(!repair_file(&dir).exists(), "a second look opened a repair");
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
+        "a second look opened a repair"
+    );
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -442,6 +461,7 @@ fn reopen_gap(name: &str) {
 fn empty_probe_gap(name: &str) {
     let dir = super::scratch("repair-empty-probe");
     deliver(&dir, name);
+    let receipt = fs::read(repair_file(&dir)).expect("settled receipt");
     let marker = dir.join("deliver-native");
     fs::write(&marker, b"").expect("empty");
     fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
@@ -453,12 +473,17 @@ fn empty_probe_gap(name: &str) {
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert_eq!(fs::read(&marker).expect("kept"), b"");
-    assert!(!repair_file(&dir).exists(), "a read error opened a repair");
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
+        "a read error opened a repair"
+    );
     let again = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&again, "reason"), "native-unretained");
     assert_eq!(fs::read(&marker).expect("kept"), b"");
-    assert!(
-        !repair_file(&dir).exists(),
+    assert_eq!(
+        fs::read(repair_file(&dir)).expect("settled receipt"),
+        receipt,
         "the next call removed the marker"
     );
     let _ = fs::remove_dir_all(dir);
@@ -615,7 +640,11 @@ fn same_stat_gap(name: &str) {
 fn deliver(dir: &Path, name: &str) {
     let first = super::fact(&super::spawn(dir, "native", name));
     assert_eq!(super::value(&first, "noop"), "false");
-    assert!(!repair_file(dir).exists(), "the original wrote a repair");
+    assert!(
+        fs::read(repair_file(dir))
+            .expect("settled receipt")
+            .starts_with(b"done ")
+    );
 }
 
 fn flip_publication(bytes: &[u8]) -> Vec<u8> {

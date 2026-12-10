@@ -453,10 +453,7 @@ fn open_fallback_keeps_the_record(name: &str) {
 fn sealed_law_writes_open(name: &str) {
     let dir = super::scratch("sealed-law");
     deliver(&dir, name);
-    assert!(
-        !dir.join("repair-deliver-native").exists(),
-        "the original wrote a repair"
-    );
+    assert!(read_repair(&dir).starts_with(b"done "));
     fs::remove_file(dir.join("deliver-native")).expect("marker");
     fs::remove_dir_all(dir.join("caller")).expect("journal");
     let failed = super::fact(&super::spawn_env(
@@ -506,7 +503,8 @@ fn empty_done_marker_stays(name: &str) {
 fn withdrawn_primary_is_not_success(name: &str) {
     let dir = super::scratch("withdrawn-primary");
     deliver(&dir, name);
-    assert!(!dir.join("repair-deliver-native").exists());
+    let receipt = read_repair(&dir);
+    assert!(receipt.starts_with(b"done "));
     let failed = super::fact(&super::spawn_env(
         &dir,
         "native",
@@ -516,6 +514,7 @@ fn withdrawn_primary_is_not_success(name: &str) {
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert!(!dir.join("head").exists(), "the head remained");
     assert!(!dir.join("seal").exists(), "the seal remained");
+    assert_eq!(read_repair(&dir), receipt);
     let later = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&later, "reason"), "native-uncommitted");
     let _ = fs::remove_dir_all(dir);

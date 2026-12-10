@@ -216,7 +216,6 @@ pub(crate) fn finish_open(
         (Prepared::Open(id), Record::Open(found)) if id == found => {
             close_repair(&dir, kind, case, id, &selected)
         }
-        (Prepared::Ready, Record::Absent) => hold::hold_absent(&dir, kind, case),
         (Prepared::Ready, Record::Done(_)) => hold::finish_done(&dir, kind, case, &selected),
         _ => false,
     }
@@ -415,9 +414,9 @@ fn open_next(
     parent: &Observation,
 ) -> Begin {
     match law::ready(dir, lock, kind, case, parent) {
-        Ready::Intact => return Begin::Ready,
+        Ready::Intact if kind != "deliver" || previous != 0 => return Begin::Ready,
         Ready::Unreadable => return Begin::Refuse,
-        Ready::Repair | Ready::Generation => {}
+        Ready::Intact | Ready::Repair | Ready::Generation => {}
     }
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_OPEN").is_some() {

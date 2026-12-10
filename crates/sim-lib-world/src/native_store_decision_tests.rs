@@ -130,6 +130,8 @@ fn readable_commit_survives_cooperating_retry(name: &str) {
     let dir = super::scratch("decision-cooperate");
     deliver(&dir, name);
     let committed = snapshot(&dir);
+    let receipt = read_repair(&dir);
+    assert!(receipt.starts_with(b"done "));
     let stopped = Command::new(std::env::current_exe().expect("test executable"))
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", "preserve")
@@ -148,9 +150,10 @@ fn readable_commit_survives_cooperating_retry(name: &str) {
     assert_eq!(super::value(&readable, "noop"), "true");
     for _ in 0..2 {
         let _retried = super::fact(&super::spawn(&dir, "native", name));
-        assert!(
-            !dir.join("repair-deliver-native").exists(),
-            "an unchanged retry left an open record"
+        assert_eq!(
+            read_repair(&dir),
+            receipt,
+            "an unchanged retry altered the receipt"
         );
         assert_eq!(snapshot(&dir), committed, "a retry replaced the generation");
         let still = super::fact(&super::spawn(&dir, "fixed", name));

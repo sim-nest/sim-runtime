@@ -609,14 +609,12 @@ pub(super) fn open_named(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, 
     let fd = openat(
         dir,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    // A mode of zero, or a failed mode check, is not a readable record.
-    match record_stat(&fd) {
-        Ok(stat) if stat.st_mode & 0o777 != 0 => Ok(fd),
-        _ => Err(Errno::IO),
-    }
+    readable_regular(record_stat(&fd)?.st_mode)
+        .then_some(fd)
+        .ok_or(Errno::IO)
 }
 
 fn record_stat(fd: &rustix::fd::OwnedFd) -> Result<rustix::fs::Stat, Errno> {
@@ -635,15 +633,16 @@ fn open_hold(dir: &File, name: &str) -> Result<rustix::fd::OwnedFd, Errno> {
     let fd = openat(
         dir,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    // A mode of zero, or a failed mode check, is not an id. A
-    // privileged open of that hold must not allocate the next one.
-    match hold_mode(&fd) {
-        Ok(mode) if mode & 0o777 != 0 => Ok(fd),
-        _ => Err(Errno::IO),
-    }
+    readable_regular(hold_mode(&fd)?)
+        .then_some(fd)
+        .ok_or(Errno::IO)
+}
+
+fn readable_regular(mode: u32) -> bool {
+    mode & 0o777 != 0 && rustix::fs::FileType::from_raw_mode(mode).is_file()
 }
 
 fn hold_mode(fd: &rustix::fd::OwnedFd) -> Result<u32, Errno> {

@@ -29,7 +29,11 @@ fn first_finish_settles_its_own_pinned_open_record() {
             assert_cold_uncommitted(&dir, &test, "visible after failed barrier");
         } else {
             assert_eq!(super::super::value(&reply, "noop"), "false", "{reply}");
-            assert!(!record.exists());
+            assert!(
+                fs::read(&record)
+                    .expect("retained receipt")
+                    .starts_with(b"done ")
+            );
             let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
             assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
             assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
