@@ -25,6 +25,10 @@ fn child_delivery() -> bool {
             super::super::print_record(&crate::deliver::command(&args).expect("delivery"));
             true
         }
+        Some("admit") => {
+            super::super::print_record(&crate::recover::run("admit").expect("admit"));
+            true
+        }
         Some("warm") => {
             let wrote = crate::deliver::catalog("native").expect("delivery");
             super::super::print_record(&wrote);
@@ -72,6 +76,53 @@ fn two_named_first_writers_share_only_the_selected_commit() {
     assert!(!dir.join(".lock").exists());
     println!("named head={winner:?} first={first} late={late} cold={cold}");
     fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
+fn a_prepared_generation_cannot_restart_a_missing_journal() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_prepared_generation_cannot_restart_a_missing_journal");
+    for (flag, arrived, release) in [
+        (
+            "SIM_WORLD_NATIVE_COOPERATE",
+            "cooperate-arrived-0",
+            "cooperate-release",
+        ),
+        (
+            "SIM_WORLD_NATIVE_PAUSE_FIRST_OBSERVATION",
+            "first-observation-arrived",
+            "first-observation-release",
+        ),
+    ] {
+        let dir = super::super::scratch("lost-update");
+        assert_plain_delivery(&dir, &test);
+        let original = plain_head(&dir);
+        fs::rename(dir.join("seal"), dir.join("prior-seal")).expect("save seal");
+        let admitted = super::super::fact(&super::super::spawn(&dir, "admit", &test));
+        assert_eq!(super::super::value(&admitted, "tag"), "world/recover-v1");
+        let before = super::staged_names(&dir);
+        let mut writer = PauseChild::spawn(&dir, &test, arrived, &[(flag, "1")]);
+        writer.wait_arrived();
+        let stage = one_added(&super::staged_names(&dir), &before);
+        assert!(dir.join(&stage).is_file());
+        assert_eq!(plain_head(&dir), original);
+        let key = dir.join("caller/deliver/native");
+        let saved = dir.join("original-journal");
+        fs::rename(&key, &saved).expect("withdraw admitted predecessor");
+        fs::write(dir.join(release), b"1").expect("resume prepared writer");
+        let result = super::super::fact(&writer.finish());
+        assert_unretained(&result, "missing update parent");
+        assert!(!key.exists());
+        assert_eq!(
+            open_journal(&saved).head().expect("saved head").as_ref(),
+            Some(&original)
+        );
+        assert_cold_uncommitted(&dir, &test, "missing update parent");
+        println!("predecessor withdrawn at {arrived} stage={stage} writer={result}");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
 }
 
 #[test]

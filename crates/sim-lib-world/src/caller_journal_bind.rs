@@ -151,7 +151,7 @@ pub(super) fn commit_payload(
         return Attempt::Refused;
     }
     let current = call.observe();
-    if matches!(parent, Observation::Owned(_, None)) && current.no_head() {
+    if parent.lost_plain(&current, stage) {
         return Attempt::MissingHead;
     }
     if !parent.same_parent(&current) {
@@ -438,6 +438,10 @@ pub(crate) enum Observation {
 impl Observation {
     pub(crate) fn no_head(&self) -> bool {
         matches!(self, Self::Empty | Self::Absent)
+    }
+
+    pub(super) fn lost_plain(&self, current: &Self, stage: Option<&(String, String)>) -> bool {
+        matches!(self, Self::Owned(_, None)) && stage.is_none() && current.no_head()
     }
 
     pub(super) fn same_parent(&self, current: &Self) -> bool {

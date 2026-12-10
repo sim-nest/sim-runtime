@@ -186,7 +186,7 @@ pub(crate) fn finish_open(
     #[cfg(test)]
     law::rival_repair(&dir, kind, case);
     #[cfg(test)]
-    drop_primary(&dir);
+    law::drop_primary(&dir);
     if !call.still_selects(publication) {
         return false;
     }
@@ -352,16 +352,6 @@ fn same_stat_blocked() -> bool {
     static SEEN: AtomicUsize = AtomicUsize::new(0);
     std::env::var_os("SIM_WORLD_NATIVE_FAIL_REPAIR_SAME_STAT").is_some()
         && SEEN.fetch_add(1, Ordering::Relaxed) == 1
-}
-
-#[cfg(test)]
-fn drop_primary(dir: &File) {
-    use rustix::fs::unlinkat;
-    if std::env::var_os("SIM_WORLD_NATIVE_DROP_PRIMARY").is_none() {
-        return;
-    }
-    let _ = unlinkat(dir, "head", AtFlags::empty());
-    let _ = unlinkat(dir, "seal", AtFlags::empty());
 }
 
 fn own_spoiled_marker(dir: &File, name: &str) -> bool {
@@ -553,6 +543,13 @@ fn store(dir: &File, name: &str, bytes: &str) -> bool {
     if bytes.starts_with("done ") && !hold::pin_before_done(dir, name) {
         let _ = super::unlink_if_same(dir, &temp, &file);
         return false;
+    }
+    #[cfg(test)]
+    if bytes.starts_with("done ") {
+        crate::converge::caller_journal::pause_publication(
+            "SIM_WORLD_NATIVE_PAUSE_PINNED_OPEN",
+            "pinned-open",
+        );
     }
     if renameat_with(dir, temp.as_str(), dir, name, RenameFlags::empty()).is_err() {
         let _ = super::unlink_if_same(dir, &temp, &file);

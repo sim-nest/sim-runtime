@@ -120,7 +120,7 @@ impl<'a> Operation<'a> {
         let seen = self.publication_check();
         #[cfg(test)]
         super::journal_claim::pause_first_observation();
-        let outcome = if matches!(parent, Observation::Owned(_, None)) && seen.no_head() {
+        let outcome = if parent.lost_plain(&seen, stage) {
             Attempt::MissingHead
         } else if parent.same_parent(&seen) {
             bind::commit_payload(self, parent, stage, write.settlement.as_mut(), owned_parent)

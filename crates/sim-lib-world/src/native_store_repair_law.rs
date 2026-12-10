@@ -505,20 +505,20 @@ pub(crate) fn pin_done(
 }
 
 pub(super) fn finish_first(dir: &File, kind: &str, case: &str, id: u64) -> bool {
-    // The verified first publication can settle to the plain store layout.
-    // The caller holds both locks and has already synced the directory.
-    if rustix::fs::unlinkat(dir, super::record_name(kind, case), AtFlags::empty()).is_err() {
+    if super::hold::foreign_hold(dir, kind, case) || !super::close_repair(dir, kind, case, id) {
         return false;
     }
+    // Both done with no hold and the plain layout credit this publication.
+    // Only compact the redundant done record after its settlement is durable.
     if super::super::sync_directory(dir) {
-        return true;
+        #[cfg(test)]
+        crate::converge::caller_journal::pause_publication(
+            "SIM_WORLD_NATIVE_PAUSE_FIRST_DONE",
+            "first-done",
+        );
+        let _ = rustix::fs::unlinkat(dir, super::record_name(kind, case), AtFlags::empty());
     }
-    let _ = super::store(
-        dir,
-        &super::record_name(kind, case),
-        &format!("open {id}\n"),
-    );
-    false
+    true
 }
 
 fn seal_id(bytes: &[u8]) -> Option<String> {
@@ -531,4 +531,14 @@ fn seal_id(bytes: &[u8]) -> Option<String> {
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
     .then(|| id.to_owned())
+}
+
+#[cfg(test)]
+pub(super) fn drop_primary(dir: &File) {
+    use rustix::fs::unlinkat;
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_PRIMARY").is_none() {
+        return;
+    }
+    let _ = unlinkat(dir, "head", AtFlags::empty());
+    let _ = unlinkat(dir, "seal", AtFlags::empty());
 }
