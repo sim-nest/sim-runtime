@@ -42,8 +42,10 @@ fn second_law_failure_keeps_the_sealed_law() {
     assert_eq!(super::value(&again, "invokes"), "0");
     assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -75,7 +77,10 @@ fn detached_cleanup_keeps_the_sealed_copy() {
     ));
     super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior.0);
     let _ = fs::remove_dir_all(dir);
 }
@@ -120,7 +125,10 @@ fn lock_generation_mismatch_is_not_zero_work() {
         0o600
     );
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     assert_eq!(fs::read(dir.join("ledger")).expect("kept"), ledger);
     let _ = fs::remove_dir_all(dir);
 }

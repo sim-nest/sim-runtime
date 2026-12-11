@@ -257,8 +257,10 @@ mod tests {
         assert_eq!(value(&other, "case"), "honest");
         assert_ne!(value(&other, "invokes"), "0");
         let native = fact(&spawn(&root, "native", name));
-        assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
-        assert_eq!(value(&native, "reason"), "native-uncommitted");
+        assert_eq!(value(&native, "tag"), "world/converge-v1");
+        assert_eq!(value(&native, "case"), "native");
+        assert_eq!(value(&native, "invokes"), "0");
+        assert_eq!(value(&native, "effects"), "0");
         let failed = fact(&spawn_env(
             &root,
             "parallel",
@@ -326,8 +328,10 @@ mod tests {
         assert_eq!(value(&honest, "case"), "honest");
         assert_ne!(value(&honest, "invokes"), "0");
         let native = fact(&spawn_change(&root, "native", CHANGE_A, name));
-        assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
-        assert_eq!(value(&native, "reason"), "native-uncommitted");
+        assert_eq!(value(&native, "tag"), "world/converge-v1");
+        assert_eq!(value(&native, "case"), "native");
+        assert_eq!(value(&native, "invokes"), "0");
+        assert_eq!(value(&native, "effects"), "0");
         assert!(!operation_dir(&root, "converge", "native", Some(CHANGE_A)).exists());
         let again = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
         assert_eq!(value(&again, "invokes"), "0");

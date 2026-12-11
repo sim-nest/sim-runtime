@@ -168,10 +168,10 @@ fn receive(case: &str) -> Datum {
     }
 }
 
-/// A native case records zero work only for its own journal commit.
+/// A native case records zero work when another revision law is ready.
 ///
-/// It does not call a revision law. Another law of this kind is a different
-/// operation. An early native case is a gap and is not retained.
+/// It does not call a revision law and it does not publish its own key.
+/// An early native case, before any other law is ready, is a gap.
 fn retained_zero(case: &str) -> Datum {
     success(
         case,

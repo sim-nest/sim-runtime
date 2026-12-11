@@ -14,6 +14,10 @@ use sim_kernel::Datum;
 #[path = "native_store_authority_tests.rs"]
 mod authority;
 
+#[path = "native_store_retained.rs"]
+mod retained;
+use retained::assert_matching_retained;
+
 #[path = "native_store_caller_tests.rs"]
 mod caller;
 
@@ -624,17 +628,6 @@ fn assert_staged_generation(
     assert_eq!(value(&again, "tag"), "world/converge-v1");
     assert_eq!(value(&again, "invokes"), "0");
     assert_eq!(value(&again, "effects"), "0");
-}
-
-fn assert_matching_retained(dir: &Path, case: &str, family: &str, test: &str) {
-    let again = fact(&spawn(dir, case, test));
-    assert_eq!(value(&again, "tag"), format!("world/{family}-v1"));
-    assert_eq!(value(&again, "case"), case);
-    assert_eq!(value(&again, "invokes"), "0");
-    assert_eq!(value(&again, "effects"), "0");
-    let native = fact(&spawn(dir, "native", test));
-    assert_eq!(value(&native, "tag"), format!("world/{family}-gap-v1"));
-    assert_eq!(value(&native, "reason"), "native-uncommitted");
 }
 
 fn fact(stdout: &str) -> String {

@@ -68,7 +68,12 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
         let tag = record_tag(&record);
         match tag.as_str() {
             "world/fresh-v1" | "world/fresh-gap-v1" => fresh.push(record),
-            "world/land-checkout-v1" | "world/land-checkout-gap-v1" => land.push(record),
+            "world/land-checkout-v1" => land.push(record),
+            "world/land-checkout-gap-v1" => {
+                if !provisioned(&record) {
+                    land.push(record);
+                }
+            }
             "world/converge-v1" | "world/converge-gap-v1" => converge.push(record),
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
@@ -541,6 +546,15 @@ fn record_fields(record: &Datum) -> Option<&[(Symbol, Datum)]> {
         Datum::Node { fields, .. } => Some(fields),
         _ => None,
     }
+}
+
+/// Custody creates the checkout before the pair. That acknowledgement is
+/// not a landing. Every other checkout gap still breaks the pair.
+fn provisioned(record: &Datum) -> bool {
+    record_fields(record)
+        .and_then(|fields| string_field(fields, "reason"))
+        .as_deref()
+        == Some("provisioned")
 }
 
 fn record_tag(record: &Datum) -> String {
