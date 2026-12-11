@@ -3,15 +3,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
 use sim_kernel::{Datum, Symbol};
-
-struct ReadyReset;
-
-impl Drop for ReadyReset {
-    fn drop(&mut self) {
-        super::memory::force_unready(false);
-    }
-}
 
 fn rows<'a>(record: &'a Datum, tag: &str) -> &'a [(Symbol, Datum)] {
     match record {
@@ -44,10 +41,57 @@ fn number(fields: &[(Symbol, Datum)], name: &str) -> u64 {
     }
 }
 
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "sim-world-converge-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).expect("scratch");
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("mode");
+    dir
+}
+
+fn spawn(dir: &Path, role: &str, test: &str) -> String {
+    let name = format!("converge::native_tests::{test}");
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    command
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env("SIM_WORLD_NATIVE_CHILD", role)
+        .env("SIM_WORLD_NATIVE_DIR", dir)
+        .stdin(Stdio::null());
+    let output = command.output().expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "child failed\n{stdout}\n{stderr}");
+    stdout
+}
+
+fn show(label: &str, record: &Datum) {
+    match record {
+        Datum::Node { tag, fields, .. } if tag.as_qualified_str() == "world/converge-v1" => {
+            println!(
+                "NATIVE_CASE {label} tag=world/converge-v1 case={} invokes={} effects={}",
+                text(fields, "case"),
+                number(fields, "invokes"),
+                number(fields, "effects")
+            );
+        }
+        Datum::Node { tag, fields, .. } if tag.as_qualified_str() == "world/converge-gap-v1" => {
+            println!(
+                "NATIVE_CASE {label} tag=world/converge-gap-v1 reason={}",
+                text(fields, "reason")
+            );
+        }
+        other => panic!("unexpected {label} record {other:?}"),
+    }
+}
+
 #[test]
 fn native_before_a_revision_is_a_gap() {
-    let _reset = ReadyReset;
-    super::memory::force_unready(true);
     let record = super::run("native").expect("early native");
     let fields = rows(&record, "world/converge-gap-v1");
     assert_eq!(text(fields, "reason"), "native-uncommitted");
@@ -58,36 +102,66 @@ fn native_before_a_revision_is_a_gap() {
         text(rows(&again, "world/converge-gap-v1"), "reason"),
         "native-uncommitted"
     );
-    super::memory::force_unready(false);
-    let first = super::run("preserve").expect("preserve");
-    assert_eq!(text(rows(&first, "world/converge-v1"), "case"), "preserve");
-    assert_ne!(number(rows(&first, "world/converge-v1"), "invokes"), 0);
-    let fixed = super::run("native").expect("native");
-    let fixed_fields = rows(&fixed, "world/converge-v1");
-    assert_eq!(text(fixed_fields, "case"), "native");
-    assert_eq!(number(fixed_fields, "invokes"), 0);
-    assert_eq!(number(fixed_fields, "effects"), 0);
 }
 
 #[test]
 fn native_after_preserve_records_zero_work() {
-    let first = super::run("preserve").expect("preserve");
-    let preserved = rows(&first, "world/converge-v1");
-    assert_eq!(text(preserved, "case"), "preserve");
-    assert_ne!(number(preserved, "invokes"), 0);
-    assert_eq!(number(preserved, "effects"), 0);
-    let second = super::run("native").expect("native");
-    let fixed = rows(&second, "world/converge-v1");
-    assert_eq!(text(fixed, "case"), "native");
-    assert_eq!(number(fixed, "invokes"), 0);
-    assert_eq!(number(fixed, "effects"), 0);
-    assert_eq!(number(fixed, "subprocesses"), 0);
-    let again = super::run("native").expect("cached native");
-    assert_eq!(again, second);
-    let repeated = super::run("preserve").expect("cached preserve");
-    assert_eq!(
-        text(rows(&repeated, "world/converge-v1"), "case"),
-        "preserve"
+    if std::env::var_os("SIM_WORLD_NATIVE_CHILD").is_some() {
+        let root = PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("journal"));
+        let first = super::run("preserve").expect("preserve");
+        let preserved = rows(&first, "world/converge-v1");
+        assert_eq!(text(preserved, "case"), "preserve");
+        assert_ne!(number(preserved, "invokes"), 0);
+        assert_eq!(number(preserved, "effects"), 0);
+        let second = super::run("native").expect("native");
+        let fixed = rows(&second, "world/converge-v1");
+        assert_eq!(text(fixed, "case"), "native");
+        assert_eq!(number(fixed, "invokes"), 0);
+        assert_eq!(number(fixed, "effects"), 0);
+        assert_eq!(number(fixed, "subprocesses"), 0);
+        let again = super::run("native").expect("cached native");
+        assert_eq!(again, second);
+        assert!(
+            root.join("caller")
+                .join("converge")
+                .join("preserve")
+                .is_dir()
+        );
+        assert!(!root.join("caller").join("converge").join("native").exists());
+        show("owned", &second);
+        return;
+    }
+    let dir = scratch("owned");
+    let out = spawn(&dir, "owned", "native_after_preserve_records_zero_work");
+    assert!(
+        out.contains("NATIVE_CASE owned tag=world/converge-v1 case=native invokes=0 effects=0"),
+        "{out}"
     );
-    assert_ne!(number(rows(&repeated, "world/converge-v1"), "invokes"), 0);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn native_after_a_dropped_journal_is_a_gap() {
+    if std::env::var_os("SIM_WORLD_NATIVE_CHILD").is_some() {
+        let root = PathBuf::from(std::env::var("SIM_WORLD_NATIVE_DIR").expect("journal"));
+        let first = super::run("preserve").expect("preserve");
+        assert_eq!(text(rows(&first, "world/converge-v1"), "case"), "preserve");
+        let second = super::run("native").expect("native");
+        assert_eq!(text(rows(&second, "world/converge-v1"), "case"), "native");
+        assert_eq!(number(rows(&second, "world/converge-v1"), "invokes"), 0);
+        fs::remove_dir_all(&root).expect("drop journal");
+        let dropped = super::run("native").expect("native after the drop");
+        let fields = rows(&dropped, "world/converge-gap-v1");
+        assert_eq!(text(fields, "reason"), "native-uncommitted");
+        assert_eq!(number(fields, "effects"), 0);
+        show("dropped", &dropped);
+        return;
+    }
+    let dir = scratch("dropped");
+    let out = spawn(&dir, "dropped", "native_after_a_dropped_journal_is_a_gap");
+    assert!(
+        out.contains("NATIVE_CASE dropped tag=world/converge-gap-v1 reason=native-uncommitted"),
+        "{out}"
+    );
+    let _ = fs::remove_dir_all(dir);
 }
