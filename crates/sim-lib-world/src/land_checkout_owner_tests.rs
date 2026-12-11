@@ -562,7 +562,11 @@ fn provision(root: &Path) -> sim_kernel::Datum {
 
 fn fresh_parent(name: &str) -> PathBuf {
     let id = super::NEXT.fetch_add(1, Ordering::Relaxed);
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-{name}-{id}"))
+    let parent =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/lc07-{name}-{id}"));
+    // Overwrite keeps birth time, so a leftover directory is not a fresh tree.
+    let _ = fs::remove_dir_all(&parent);
+    parent
 }
 
 fn names(dir: &Path) -> Vec<String> {
