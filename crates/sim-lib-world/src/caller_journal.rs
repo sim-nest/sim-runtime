@@ -69,6 +69,7 @@ fn owns_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
 }
 
 fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
+    let _owner_write = mask::OwnerWrite::hold();
     if !super::native_store::ensure_private_root(root) {
         return false;
     }
@@ -155,6 +156,9 @@ fn named(kind: &str, case: &str) -> bool {
             && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
     })
 }
+
+#[path = "caller_journal_mask.rs"]
+mod mask;
 
 #[path = "caller_journal_bind.rs"]
 mod bind;

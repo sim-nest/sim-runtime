@@ -11,7 +11,7 @@ publish = true
 
 [dependencies]
 nix = { version = "0.29", default-features = false, features = ["signal"] }
-rustix = { version = "1.1.4", features = ["fs", "net"] }
+rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
 sha2 = "0.10"
 sim-artifact-facet = "0.2.0"
 sim-conformance-core = "0.3.0"
