@@ -64,7 +64,7 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     if change.is_some_and(|id| !caller_journal::change_id(id)) {
         return Ok(gap(case, "native-unretained", ""));
     }
-    if case == "native" && !memory::has_ready_other("native") {
+    if case == "native" && !memory::other_law_owned(case) {
         return Ok(native_record(false));
     }
     let reserved = match change {
@@ -168,10 +168,11 @@ fn receive(case: &str) -> Datum {
     }
 }
 
-/// A native case records zero work when another revision law is ready.
+/// A native case records zero work when another revision law is committed.
 ///
 /// It does not call a revision law and it does not publish its own key.
-/// An early native case, before any other law is ready, is a gap.
+/// A Ready slot left by an earlier call is not that commit. An early
+/// native case, before any other law is committed, is a gap.
 fn retained_zero(case: &str) -> Datum {
     success(
         case,

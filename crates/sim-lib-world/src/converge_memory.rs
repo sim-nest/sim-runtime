@@ -103,37 +103,13 @@ impl Drop for Claim {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static FORCE_UNREADY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(super) fn force_unready(value: bool) {
-    FORCE_UNREADY.set(value);
-}
-
-/// Another committed revision law, in this process or in the caller journal.
+/// Another revision law committed in the caller journal.
 ///
-/// Native publishes no key of its own. A later process still records zero
-/// work once preserve, invalidate, oscillate, parallel, or honest is owned.
-/// A world-writable directory, a symlink, or a planted marker is not owned.
-pub(super) fn has_ready_other(case: &str) -> bool {
-    #[cfg(test)]
-    if FORCE_UNREADY.get() {
-        return false;
-    }
-    let remembered = {
-        let guard = lock();
-        guard
-            .slots
-            .iter()
-            .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
-    };
-    remembered || other_law_owned(case)
-}
-
-fn other_law_owned(case: &str) -> bool {
+/// A Ready slot in this process is not that commit. Native records zero
+/// work only while preserve, invalidate, oscillate, parallel, or honest
+/// remains owned. A world-writable directory, a symlink, or a planted
+/// marker is not owned.
+pub(super) fn other_law_owned(case: &str) -> bool {
     ["preserve", "invalidate", "oscillate", "parallel", "honest"]
         .into_iter()
         .any(|law| law != case && super::caller_journal::owns("converge", law, None))
