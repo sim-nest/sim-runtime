@@ -371,7 +371,10 @@ fn a_seal_stays_when_the_lock_detaches_during_sync() {
     ));
     super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -522,7 +525,10 @@ fn a_seal_stays_when_the_lock_detaches_before_restore() {
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert_eq!(fs::metadata(&seal).expect("seal").ino(), inode);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let _ = fs::remove_dir_all(dir);
 }
 

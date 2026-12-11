@@ -31,6 +31,7 @@ fn succession_log(native: bool) -> String {
     format!(
         "\
 WORLD_VERSION 0.1.32
+#(world/land-checkout-gap-v1 (case \"checkout\") (evidence \"\") (head \"\") (reason \"provisioned\") (writes 0))
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0))
 #(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
