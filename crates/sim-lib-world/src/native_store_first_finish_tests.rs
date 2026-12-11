@@ -305,3 +305,205 @@ fn receipt_write_is_settled_on_its_durable_open_inode() {
         fs::remove_dir_all(dir).expect("scratch");
     }
 }
+
+#[test]
+fn a_split_open_hold_finishes_on_the_original_head() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_split_open_hold_finishes_on_the_original_head");
+    let dir = super::super::scratch("split-open");
+    let opened = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_unretained(&opened, "open before the split");
+    let head = plain_head(&dir);
+    let faulted = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLIC_REBIND", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1"),
+        ],
+    ));
+    assert_unretained(&faulted, "faulted split open");
+    assert_eq!(plain_head(&dir), head, "the fault changed the journal head");
+    let (public, hold, public_ino, hold_ino) = repair_names(&dir);
+    assert_ne!(public_ino, hold_ino, "the public name and the hold are different inodes");
+    assert!(public.starts_with(b"open "), "public={public:?}");
+    assert_eq!(public, hold, "both names read the same open");
+    assert!(dir.join("repair-deliver-native.hold").exists());
+    assert_cold_uncommitted(&dir, &test, "reader before retry");
+    assert_eq!(plain_head(&dir), head, "reader left the journal head");
+    let writer = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(
+        super::super::value(&writer, "tag"),
+        "world/deliver-v1",
+        "{writer}"
+    );
+    assert_eq!(super::super::value(&writer, "effects"), "0", "{writer}");
+    assert_ne!(super::super::value(&writer, "reason"), "native-unretained", "{writer}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "tag"), "world/deliver-v1", "{cold}");
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert!(!dir.join("repair-deliver-native.hold").exists(), "hold name remains");
+    assert_eq!(plain_head(&dir), head, "retry changed the journal head");
+    println!("split open faulted={faulted} writer={writer} cold={cold} head={head:?}");
+    fs::remove_dir_all(&dir).expect("scratch");
+}
+
+#[test]
+fn a_failed_hold_unlink_leaves_one_inode_for_the_next_writer() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_failed_hold_unlink_leaves_one_inode_for_the_next_writer");
+    let dir = super::super::scratch("same-inode-unlink");
+    let opened = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_unretained(&opened, "open before the same-inode unlink");
+    let head = plain_head(&dir);
+    let faulted = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1")],
+    ));
+    assert_unretained(&faulted, "same inode unlink");
+    assert_eq!(plain_head(&dir), head, "the fault changed the journal head");
+    let (public, hold, public_ino, hold_ino) = repair_names(&dir);
+    assert_eq!(public_ino, hold_ino, "a failed unlink keeps one inode");
+    assert!(public.starts_with(b"open "), "public={public:?}");
+    assert_eq!(public, hold);
+    assert_cold_uncommitted(&dir, &test, "same inode before retry");
+    let writer = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(super::super::value(&writer, "tag"), "world/deliver-v1", "{writer}");
+    assert_eq!(super::super::value(&writer, "effects"), "0", "{writer}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert!(!dir.join("repair-deliver-native.hold").exists());
+    assert_eq!(plain_head(&dir), head);
+    println!("same inode unlink faulted={faulted} writer={writer} cold={cold}");
+    fs::remove_dir_all(&dir).expect("scratch");
+}
+
+#[test]
+fn a_foreign_hold_stays_unretained() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_foreign_hold_stays_unretained");
+    for (label, body) in [("different id", &b"open 2\n"[..]), ("unreadable", &b"nope\n"[..])] {
+        let dir = super::super::scratch(&format!("foreign-hold-{label}"));
+        let opened = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "native",
+            &test,
+            &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+        ));
+        assert_unretained(&opened, label);
+        let head = plain_head(&dir);
+        let faulted = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "native",
+            &test,
+            &[
+                ("SIM_WORLD_NATIVE_FAIL_PUBLIC_REBIND", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1"),
+            ],
+        ));
+        assert_unretained(&faulted, label);
+        assert_eq!(plain_head(&dir), head, "{label} fault changed the journal head");
+        let (public, _, public_ino, hold_ino) = repair_names(&dir);
+        assert_ne!(public_ino, hold_ino, "{label}");
+        fs::write(dir.join("repair-deliver-native.hold"), body).expect("foreign hold");
+        let writer = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_unretained(&writer, label);
+        assert_cold_uncommitted(&dir, &test, label);
+        assert_eq!(fs::read(dir.join("repair-deliver-native")).expect("public"), public);
+        assert_eq!(fs::read(dir.join("repair-deliver-native.hold")).expect("hold"), body);
+        assert_eq!(plain_head(&dir), head);
+        println!("foreign {label} writer={writer}");
+        fs::remove_dir_all(&dir).expect("scratch");
+    }
+}
+
+#[test]
+fn a_failed_split_unlink_leaves_both_open_inodes() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("a_failed_split_unlink_leaves_both_open_inodes");
+    let dir = super::super::scratch("split-unlink");
+    let opened = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_unretained(&opened, "open before the split");
+    let head = plain_head(&dir);
+    let faulted = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLIC_REBIND", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1"),
+        ],
+    ));
+    assert_unretained(&faulted, "faulted split open");
+    assert_eq!(plain_head(&dir), head, "the fault changed the journal head");
+    let (public, hold, public_ino, hold_ino) = repair_names(&dir);
+    assert_ne!(public_ino, hold_ino, "the split is two inodes");
+    assert!(public.starts_with(b"open "), "public={public:?}");
+    assert_eq!(public, hold, "both names read the same open");
+    let refused = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1")],
+    ));
+    assert_unretained(&refused, "unlink of an existing split");
+    assert_eq!(super::super::value(&refused, "effects"), "0", "{refused}");
+    let (again_public, again_hold, again_public_ino, again_hold_ino) = repair_names(&dir);
+    assert_eq!(again_public, public, "the public body changed");
+    assert_eq!(again_hold, hold, "the hold body changed");
+    assert_eq!(again_public_ino, public_ino, "the public inode changed");
+    assert_eq!(again_hold_ino, hold_ino, "the hold inode changed");
+    assert_cold_uncommitted(&dir, &test, "reader after the refused unlink");
+    assert_eq!(plain_head(&dir), head, "the refusal changed the journal head");
+    let writer = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(super::super::value(&writer, "tag"), "world/deliver-v1", "{writer}");
+    assert_eq!(super::super::value(&writer, "effects"), "0", "{writer}");
+    assert_ne!(super::super::value(&writer, "reason"), "native-unretained", "{writer}");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(super::super::value(&cold, "effects"), "0", "{cold}");
+    assert!(!dir.join("repair-deliver-native.hold").exists(), "hold name remains");
+    assert_eq!(plain_head(&dir), head, "retry changed the journal head");
+    println!("split unlink refused={refused} writer={writer} cold={cold} head={head:?}");
+    fs::remove_dir_all(&dir).expect("scratch");
+}
+
+fn repair_names(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>, u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let public = dir.join("repair-deliver-native");
+    let hold = dir.join("repair-deliver-native.hold");
+    (
+        fs::read(&public).expect("public receipt"),
+        fs::read(&hold).expect("hold"),
+        fs::metadata(&public).expect("public metadata").ino(),
+        fs::metadata(&hold).expect("hold metadata").ino(),
+    )
+}

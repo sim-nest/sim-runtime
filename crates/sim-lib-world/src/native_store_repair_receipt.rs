@@ -57,6 +57,9 @@ pub(super) fn finish_first(
     };
     let open = File::from(fd);
     let pending = format!("open {id}\n");
+    if super::hold::split_open(dir, kind, case) {
+        return collapse_split_open(dir, kind, case, id, &|| call.still_selects(publication));
+    }
     if super::read_limited(&open, 32).as_deref() != Some(pending.as_bytes())
         || !super::same_name(dir, &name, &open)
         || super::hold::foreign_hold(dir, kind, case)
@@ -157,6 +160,46 @@ pub(super) fn finish_record(
     let _restored = matches!(pwrite(recovery_fd, b"open", 0), Ok(4))
         && super::read_limited(&record, 32).as_deref() == Some(pending.as_bytes());
     false
+}
+
+/// Collapse two durable `open N` names for this attempt.
+///
+/// Sync the public inode, unlink the hold, sync the directory, then
+/// finish on that same public inode. A failed unlink leaves both names.
+/// A foreign hold is not renamed onto the public name and is not finished.
+pub(super) fn collapse_split_open(
+    dir: &File,
+    kind: &str,
+    case: &str,
+    id: u64,
+    selected: &dyn Fn() -> bool,
+) -> bool {
+    let name = super::record_name(kind, case);
+    let pending = format!("open {id}\n");
+    if !super::hold::split_open(dir, kind, case) {
+        return false;
+    }
+    let Ok(fd) = super::hold::open_named(dir, &name) else {
+        return false;
+    };
+    let open = File::from(fd);
+    if super::read_limited(&open, 32).as_deref() != Some(pending.as_bytes())
+        || !super::same_name(dir, &name, &open)
+        || !super::super::sync_file(&open)
+    {
+        return false;
+    }
+    let hold = format!("{name}.hold");
+    #[cfg(test)]
+    let path_fd = test_directory(dir, "SIM_WORLD_NATIVE_RELEASE_PATH_FD");
+    #[cfg(test)]
+    let release = path_fd.as_ref().unwrap_or(dir);
+    #[cfg(not(test))]
+    let release = dir;
+    if !super::hold::unlink_hold(release, &hold) || !super::super::sync_directory(release) {
+        return false;
+    }
+    finish_record(dir, &name, &open, id, selected)
 }
 
 #[cfg(test)]

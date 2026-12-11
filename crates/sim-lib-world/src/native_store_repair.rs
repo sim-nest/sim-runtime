@@ -440,6 +440,9 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
 }
 
 fn close_repair(dir: &File, kind: &str, case: &str, id: u64, selected: &dyn Fn() -> bool) -> bool {
+    if hold::split_open(dir, kind, case) {
+        return receipt::collapse_split_open(dir, kind, case, id, selected);
+    }
     let name = record_name(kind, case);
     let open = format!("open {id}\n");
     match store_checked(dir, &name, &format!("done {id}\n"), selected) {

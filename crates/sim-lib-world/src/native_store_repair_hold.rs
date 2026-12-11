@@ -20,7 +20,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::StoreOutcome::{self, Failed, Settled, Unsettled};
+use super::StoreOutcome::{self, Failed, Settled};
 
 #[path = "native_store_repair_hold_probe.rs"]
 mod probe;
@@ -28,6 +28,11 @@ mod probe;
 #[cfg(test)]
 #[path = "native_store_repair_hold_hooks.rs"]
 mod hooks;
+
+#[path = "native_store_repair_hold_attempt.rs"]
+mod attempt;
+
+pub(super) use attempt::{split_open, unlink_hold};
 
 enum Hold {
     Absent,
@@ -182,28 +187,7 @@ fn drop_confirmed(
     pending: &str,
     selected: &dyn Fn() -> bool,
 ) -> StoreOutcome {
-    let super::Record::Open(id) = super::parse_record(pending.as_bytes()) else {
-        return Failed;
-    };
-    // Persist the pending body while the hold still excludes cold credit.
-    // Once this succeeds, either crash image of the unlink is uncommitted.
-    if !super::same_name(dir, name, kept) || !super::rewrite_fd(kept, pending) {
-        return Failed;
-    }
-    #[cfg(test)]
-    let path_fd = super::receipt::test_directory(dir, "SIM_WORLD_NATIVE_RELEASE_PATH_FD");
-    #[cfg(test)]
-    let release_dir = path_fd.as_ref().unwrap_or(dir);
-    #[cfg(not(test))]
-    let release_dir = dir;
-    if !unlink_name(release_dir, hold) || !super::super::sync_directory(release_dir) {
-        return Unsettled;
-    }
-    if super::receipt::finish_record(dir, name, kept, id, selected) {
-        Settled
-    } else {
-        Unsettled
-    }
+    attempt::release_held_open(dir, name, hold, kept, pending, selected)
 }
 
 fn unlink_name(dir: &File, name: &str) -> bool {
@@ -645,12 +629,16 @@ fn readable_regular(mode: u32) -> bool {
     mode & 0o777 != 0 && rustix::fs::FileType::from_raw_mode(mode).is_file()
 }
 
-fn hold_mode(fd: &rustix::fd::OwnedFd) -> Result<u32, Errno> {
+pub(super) fn hold_mode(fd: impl rustix::fd::AsFd) -> Result<u32, Errno> {
     #[cfg(test)]
     if std::env::var_os("SIM_WORLD_NATIVE_HOLD_MODE_ZERO").is_some() {
         return Ok(0);
     }
     Ok(fstat(fd)?.st_mode)
+}
+
+pub(super) fn rewrite_pending(file: &mut File, bytes: &str) -> bool {
+    super::rewrite_fd(file, bytes)
 }
 
 fn same_attempt(dir: &File, name: &str) -> bool {

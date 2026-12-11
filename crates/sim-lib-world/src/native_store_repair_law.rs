@@ -415,7 +415,9 @@ pub(crate) fn publication_record(
         super::Record::Open(id) if prepared && !same_done => {
             if super::hold::hold_absent(dir, kind, case) {
                 P::Open { id, pinned: false }
-            } else if super::hold::same_hold(dir, kind, case) {
+            } else if super::hold::same_hold(dir, kind, case)
+                || super::hold::split_open(dir, kind, case)
+            {
                 P::Open { id, pinned: true }
             } else {
                 P::Blocked
