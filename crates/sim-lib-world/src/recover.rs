@@ -64,6 +64,11 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     if change.is_some_and(|id| !crate::converge::caller_journal::change_id(id)) {
         return Ok(gap(case, "native-unretained", ""));
     }
+    if case == "native" && change.is_some() {
+        return Ok(native_record(crate::converge::caller_journal::owns(
+            "deliver", "native", change,
+        )));
+    }
     if case == "native" && !memory::has_ready_other("native") {
         return Ok(native_record(false));
     }

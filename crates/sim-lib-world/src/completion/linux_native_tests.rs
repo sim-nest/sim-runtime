@@ -27,6 +27,7 @@ fn succession_log(native: bool) -> String {
         "#(world/fresh-gap-v1 (effects 0) (reason \"construction-specimen\") (resident true) (seal \"unclaimed\") (subprocesses 0))\n".to_owned()
     };
     let (recover_case, recover_second) = if native { ("native", 0) } else { ("stop", 8) };
+    let replay_change = CHANGE_ID;
     format!(
         "\
 WORLD_VERSION 0.1.32
@@ -40,7 +41,7 @@ WORLD_VERSION 0.1.32
 #(world/converge-v1 (case \"preserve\") (effects 0) (invokes 5) (resident true) (subprocesses 0))
 #(world/converge-v1 (case \"{second_case}\") (effects 0) (invokes {second_invokes}) (resident true) (subprocesses 0))
 #(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop false) (realization \"native\") (resident true) (subprocesses 0))
-#(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop {noop}) (realization \"{realization}\") (resident true) (subprocesses 0))
+#(world/deliver-v1 (change \"{replay_change}\") (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop {noop}) (publication \"deliver/native/{replay_change}\") (realization \"{realization}\") (resident true) (subprocesses 0))
 #(world/recover-v1 (case \"stop\") (effects 0) (invokes 8) (resident true) (subprocesses 0))
 #(world/recover-v1 (case \"{recover_case}\") (effects 0) (invokes {recover_second}) (resident true) (subprocesses 0))
 "

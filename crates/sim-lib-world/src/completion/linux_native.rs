@@ -125,6 +125,7 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_linux(&fresh, &succession, gaps);
     support_specimen(&fresh, &specimen, &succession, gaps);
     support_second_pass(&converge, &deliver, gaps);
+    support_named_delivery(&succession, &deliver, gaps);
     support_succession_quiet(&succession, gaps);
     support_recover(&recover, gaps);
     support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
@@ -354,6 +355,43 @@ fn shade_change(record: &Datum, tag: &str) -> bool {
         .and_then(|fields| string_field(fields, "change"))
         .as_deref()
         == Some("shade-1")
+}
+
+fn support_named_delivery(
+    succession: &[&Datum],
+    deliver: &[&Datum],
+    gaps: &mut Vec<CompletionGap>,
+) {
+    let Some(selected) = selected_change(succession) else {
+        return;
+    };
+    let matched = pair(deliver, "world/deliver-v1").is_some_and(|[_, replay]| {
+        string_field(replay, "change").as_deref() == Some(selected.as_str())
+            && string_field(replay, "publication").as_deref()
+                == Some(format!("deliver/native/{selected}").as_str())
+    });
+    if !matched {
+        gaps.push(CompletionGap {
+            claim: 4,
+            reason: format!("delivery-replay:{selected}"),
+        });
+    }
+}
+
+fn selected_change(succession: &[&Datum]) -> Option<String> {
+    let mut selected = None;
+    for record in succession {
+        let fields = row(record, "world/succession-v1")?;
+        let id = string_field(fields, "change-id")?;
+        if !is_hex(&id, 64) {
+            return None;
+        }
+        if selected.as_ref().is_some_and(|found| found != &id) {
+            return None;
+        }
+        selected = Some(id);
+    }
+    selected
 }
 
 fn support_second_pass(converge: &[&Datum], deliver: &[&Datum], gaps: &mut Vec<CompletionGap>) {

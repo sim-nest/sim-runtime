@@ -689,3 +689,6 @@ mod later_fresh;
 
 #[path = "linux_native_tests.rs"]
 mod linux_native_tests;
+
+#[path = "named_delivery_trial.rs"]
+mod named_delivery_trial;

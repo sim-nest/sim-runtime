@@ -42,7 +42,7 @@ pub(super) fn catalog(realization: &str, change: Option<&str>) -> Result<Datum, 
             }
             _ => false,
         };
-        return super::attach_view(fixed_record(ready));
+        return super::attach_view(fixed_record(ready, change));
     }
     let Some(selection) = selection else {
         return Ok(unretained_gap());
@@ -50,7 +50,7 @@ pub(super) fn catalog(realization: &str, change: Option<&str>) -> Result<Datum, 
     let named_parent = match &selection {
         Delivery::Durable(call) if change.is_some() => match native_store::named_delivery(call) {
             Observation::Owned(..) => {
-                return super::attach_view(retained_record("native"));
+                return super::attach_view(retained_record("native", change));
             }
             empty @ (Observation::Absent | Observation::Empty) => {
                 Some(PreparedWrite::new(empty, None))
@@ -105,9 +105,9 @@ pub(super) fn force_catalog_unseen(value: bool) {
     FORCE_UNSEEN.set(value);
 }
 
-fn fixed_record(ready: bool) -> Datum {
+fn fixed_record(ready: bool, change: Option<&str>) -> Datum {
     if ready {
-        retained_record("native")
+        retained_record("native", change)
     } else {
         caller_gap("native", "native-uncommitted")
     }
@@ -120,7 +120,7 @@ pub(super) fn retained(realization: &str, change: Option<&str>) -> Option<Datum>
         return Some(caller_gap(realization, "native-unretained"));
     }
     if crate::converge::caller_journal::owns("deliver", realization, Some(id)) {
-        return Some(retained_record(realization));
+        return Some(retained_record(realization, Some(id)));
     }
     None
 }
@@ -138,18 +138,26 @@ pub(super) fn publish_caller(realization: &str, change: Option<&str>, record: &D
     crate::converge::caller_journal::publish("deliver", realization, Some(id))
 }
 
-fn retained_record(realization: &str) -> Datum {
+fn retained_record(realization: &str, change: Option<&str>) -> Datum {
+    let mut fields = vec![
+        (Symbol::new("actions"), Datum::Vector(Vec::new())),
+        (Symbol::new("disclosure"), string(DISCLOSURE_FACT)),
+        (Symbol::new("effects"), query::count_datum(0)),
+        (Symbol::new("noop"), Datum::Bool(true)),
+        (Symbol::new("realization"), string(realization)),
+        (Symbol::new("resident"), Datum::Bool(true)),
+        (Symbol::new("subprocesses"), query::count_datum(0)),
+    ];
+    if let Some(id) = change {
+        fields.push((Symbol::new("change"), string(id)));
+        fields.push((
+            Symbol::new("publication"),
+            string(&format!("deliver/{realization}/{id}")),
+        ));
+    }
     Datum::Node {
         tag: Symbol::qualified("world", "deliver-v1"),
-        fields: vec![
-            (Symbol::new("actions"), Datum::Vector(Vec::new())),
-            (Symbol::new("disclosure"), string(DISCLOSURE_FACT)),
-            (Symbol::new("effects"), query::count_datum(0)),
-            (Symbol::new("noop"), Datum::Bool(true)),
-            (Symbol::new("realization"), string(realization)),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
+        fields,
     }
 }
 

@@ -27,7 +27,7 @@ mod run;
 #[path = "deliver_view.rs"]
 mod view;
 
-pub(crate) use view::parse_datum;
+pub(crate) use view::{open as open_delivery_view, parse_datum};
 
 const PRIVATE_MARKERS: &[&str] = &[
     "bo-private",
