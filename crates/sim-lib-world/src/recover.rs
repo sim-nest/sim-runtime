@@ -35,24 +35,114 @@ const MARKERS: &[&str] = &[
 /// # Errors
 /// Returns an error when the recovery record cannot be represented.
 pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
-    if leaked(case) {
+    run_for(case, None)
+}
+
+/// Runs the command arguments after the recover verb.
+///
+/// The optional second argument is the selected change.
+///
+/// # Errors
+/// Returns an error when the recovery record cannot be represented.
+pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
+    let Some(case) = argv.first() else {
+        return Ok(gap("", "unknown-case", ""));
+    };
+    match argv.get(1).map(String::as_str) {
+        None => run(case),
+        Some(id) => run_for(case, Some(id)),
+    }
+}
+
+fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
+    if leaked(case) || change.is_some_and(leaked) {
         return Ok(gap("", "private-leakage", ""));
     }
     if !known(case) {
         return Ok(gap(case, "unknown-case", ""));
     }
-    let claim = match memory::claim(case) {
+    if change.is_some_and(|id| !crate::converge::caller_journal::change_id(id)) {
+        return Ok(gap(case, "native-unretained", ""));
+    }
+    if case == "native" && change.is_some() {
+        return Ok(native_record(crate::converge::caller_journal::owns(
+            "deliver", "native", change,
+        )));
+    }
+    if case == "native" && !memory::has_ready_other("native") {
+        return Ok(native_record(false));
+    }
+    let reserved = match change {
+        Some(id) => format!("{case}\n{id}"),
+        None => case.to_owned(),
+    };
+    let claim = match memory::claim(&reserved) {
         memory::Reservation::Ready(found) => return Ok(found),
         memory::Reservation::Mine(claim) => claim,
     };
+    if case != "native"
+        && crate::converge::caller_journal::owns("recover", canonical_case(case), change)
+    {
+        let rendered = retained_zero(canonical_case(case));
+        claim.commit(&rendered);
+        return Ok(rendered);
+    }
     let rendered = receive(canonical_case(case));
+    if !durable_commit(case, change, &rendered) {
+        return Ok(gap(case, "native-unretained", ""));
+    }
     claim.commit(&rendered);
     Ok(rendered)
 }
 
+/// Records a committed recovery for a later process.
+///
+/// A native case and a gap write nothing. A failed record is not retained.
+/// The selected change is part of the journal identity.
+fn durable_commit(case: &str, change: Option<&str>, rendered: &Datum) -> bool {
+    if case == "native" {
+        return true;
+    }
+    match rendered {
+        Datum::Node { tag, .. } if tag.as_qualified_str() == "world/recover-v1" => {
+            let case = canonical_case(case);
+            if !crate::converge::native_store::note_committed("recover", case) {
+                return false;
+            }
+            stop_before_switch();
+            let published = crate::converge::caller_journal::publish("recover", case, change);
+            stop_after_switch(published);
+            published
+        }
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+fn stop_before_switch() {
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_before_switch() {}
+
+#[cfg(test)]
+fn stop_after_switch(published: bool) {
+    if published && std::env::var_os("SIM_WORLD_NATIVE_EXIT_AFTER_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_after_switch(_: bool) {}
+
 fn known(case: &str) -> bool {
-    matches!(case, "stop" | "admit" | "descent" | "image" | "plan")
-        || cfg!(test) && case == "recover-memory-race"
+    matches!(
+        case,
+        "stop" | "admit" | "descent" | "image" | "plan" | "native"
+    ) || cfg!(test) && case == "recover-memory-race"
 }
 
 /// Maps the reservation-race case onto the ambiguous stop.
@@ -68,6 +158,9 @@ fn canonical_case(case: &str) -> &str {
 }
 
 fn receive(case: &str) -> Datum {
+    if case == "native" {
+        return native_record(true);
+    }
     let law = match case {
         "stop" => drive::stop(),
         "admit" => drive::admit(),
@@ -80,6 +173,33 @@ fn receive(case: &str) -> Datum {
         Ok(law) => success(case, &law),
         Err(fault) => gap(case, fault.code(), ""),
     }
+}
+
+/// A native recovery records zero work only for its own journal commit.
+///
+/// It does not call a recovery law. Another recovery is a different
+/// operation. An early native case is a gap and is not retained.
+fn retained_zero(case: &str) -> Datum {
+    success(
+        case,
+        &drive::Law {
+            detail: "retained".to_owned(),
+            invokes: 0,
+        },
+    )
+}
+
+fn native_record(ready: bool) -> Datum {
+    if !ready {
+        return gap("native", "native-uncommitted", "");
+    }
+    success(
+        "native",
+        &drive::Law {
+            detail: "fixed".to_owned(),
+            invokes: 0,
+        },
+    )
 }
 
 fn success(case: &str, law: &drive::Law) -> Datum {
@@ -125,3 +245,7 @@ fn shown(value: &str) -> String {
 fn string(value: impl Into<String>) -> Datum {
     Datum::String(value.into())
 }
+
+#[cfg(test)]
+#[path = "recover_native_tests.rs"]
+mod native_tests;

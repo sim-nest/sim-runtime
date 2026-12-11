@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Distinguish a missing law journal from a journal that cannot be read.
+//!
+//! A snapshot error is not evidence that the law was never published.
+//! Repair tracking refuses that call instead of treating it as a first
+//! install.
+
+#[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
+pub(super) fn drop_verified_journal(root: &std::path::Path, kind: &str, case: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if std::env::var_os("SIM_WORLD_NATIVE_DROP_VERIFIED_JOURNAL").is_none()
+        || ONCE.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(super::operation_dir(root, kind, case, None));
+}
+
+/// The first plain lookup of a lost-head retry is not the publication.
+#[cfg(test)]
+pub(super) fn skip_plain_lookup() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    std::env::var_os("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD").is_some()
+        && !ONCE.swap(true, Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOSE_AFTER_HEAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Arms the next plain payload read to remove the journal.
+#[cfg(test)]
+pub(super) fn arm_lost_head() {
+    if std::env::var_os("SIM_WORLD_NATIVE_LOSE_PLAIN_HEAD").is_some() {
+        LOSE_AFTER_HEAD.with(|cell| cell.set(true));
+    }
+}
+
+/// Removes the plain journal after the writer has already seen its head.
+#[cfg(test)]
+pub(super) fn drop_named_journal(kind: &str, case: &str) {
+    if !LOSE_AFTER_HEAD.with(|cell| cell.replace(false)) {
+        return;
+    }
+    let super::Bind::Directory(root) = super::bind() else {
+        return;
+    };
+    let _ = std::fs::remove_dir_all(super::operation_dir(&root, kind, case, None));
+}
+
+#[cfg(test)]
+pub(super) fn pause_note() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_NOTE").is_none() {
+        return;
+    }
+    let Some(root) = std::env::var_os("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TICKET: AtomicUsize = AtomicUsize::new(0);
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("note-arrived-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        let release = std::fs::read_to_string(root.join("note-release"))
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        let named = root.join(format!("note-release-{ticket}")).exists();
+        if release > ticket || named {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("note release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pause_state() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_HELD").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TICKET: AtomicUsize = AtomicUsize::new(0);
+    let ticket = TICKET.fetch_add(1, Ordering::SeqCst);
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("held-arrived-{ticket}")), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join(format!("held-release-{ticket}")).exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("held release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pause_absent() {
+    if std::env::var_os("SIM_WORLD_NATIVE_PAUSE_ABSENT").is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("absent-arrived"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("absent-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("absent release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let _ = std::fs::write(root.join("absent-blocking"), b"1\n");
+}
+
+/// The locked classification agrees with the id prepared before the lock.
+pub(super) fn locked_open_matches(prepared: Option<u64>, classified: Option<u64>) -> bool {
+    let same = prepared.is_none_or(|id| classified == Some(id));
+    #[cfg(test)]
+    if same && prepared.is_some() && std::env::var_os("SIM_WORLD_NATIVE_MARK_OPEN_MATCH").is_some()
+    {
+        mark_locked_open();
+    }
+    same
+}
+
+#[cfg(test)]
+fn mark_locked_open() {
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let _ = std::fs::write(
+        std::path::Path::new(&root).join("locked-open-matched"),
+        b"1\n",
+    );
+}
+
+/// Removes a journal after its payload was read and did not match.
+#[cfg(test)]
+pub(super) fn drop_observed_mismatch(kind: &str, case: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if (std::env::var_os("SIM_WORLD_NATIVE_DROP_MISMATCH").is_none()
+        && std::env::var_os("SIM_WORLD_NATIVE_DROP_OWNED_MISMATCH").is_none())
+        || ONCE.swap(true, Ordering::Relaxed)
+    {
+        return;
+    }
+    let super::Bind::Directory(root) = super::bind() else {
+        return;
+    };
+    let dir = super::operation_dir(&root, kind, case, None);
+    let _ = std::fs::remove_dir_all(&dir);
+    if !dir.exists() {
+        let _ = std::fs::write(root.join("mismatch-removed"), b"1\n");
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pause_empty() {
+    pause_publication("SIM_WORLD_NATIVE_PAUSE_EMPTY", "empty");
+}
+
+#[cfg(test)]
+pub(super) fn pause_first_observation() {
+    pause_publication(
+        "SIM_WORLD_NATIVE_PAUSE_FIRST_OBSERVATION",
+        "first-observation",
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn pause_publication(flag: &str, marker: &str) {
+    if std::env::var_os(flag).is_none() {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join(format!("{marker}-arrived")), b"1\n");
+    let release = root.join(format!("{marker}-release"));
+    let started = std::time::Instant::now();
+    loop {
+        if release.exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("{marker} release timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+pub(super) fn generation_suffix(payload: &[u8], identity: &[u8]) -> Option<(String, String)> {
+    let rest = payload.strip_prefix(identity)?.strip_prefix(b"\n")?;
+    let split = rest.iter().position(|byte| *byte == b'\n')?;
+    let name = std::str::from_utf8(&rest[..split]).ok()?;
+    let digest = std::str::from_utf8(&rest[split + 1..]).ok()?;
+    (generation_name(name) && digest_hex(digest)).then(|| (name.to_owned(), digest.to_owned()))
+}
+
+fn generation_name(name: &str) -> bool {
+    let mut parts = name.split('.');
+    parts.next() == Some("")
+        && parts.next() == Some("n")
+        && digit_part(parts.next())
+        && digit_part(parts.next())
+        && parts.next().is_none()
+}
+
+fn digit_part(part: Option<&str>) -> bool {
+    part.is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn digest_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}

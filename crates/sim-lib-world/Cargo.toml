@@ -1,6 +1,6 @@
 [package]
 name = "sim-lib-world"
-version = "0.1.31"
+version = "0.1.32"
 edition.workspace = true
 license.workspace = true
 readme = "README.md"
@@ -11,7 +11,7 @@ publish = true
 
 [dependencies]
 nix = { version = "0.29", default-features = false, features = ["signal"] }
-rustix = { version = "1.1.4", features = ["fs", "net"] }
+rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
 sha2 = "0.10"
 sim-artifact-facet = "0.2.0"
 sim-conformance-core = "0.3.0"
@@ -20,6 +20,7 @@ sim-incremental-core = { version = "0.5.3", path = "../sim-incremental-core" }
 sim-kernel = { version = "0.4.0" }
 sim-lib-index = "0.4.5"
 sim-lib-journal = "0.3.2"
+sim-table-fs = { version = "0.2.3", default-features = false }
 sim-lib-operation-gate = { version = "0.5.0", path = "../sim-lib-operation-gate" }
 sim-lib-roadmap-runner = "0.3.0"
 sim-roadmap-core = "0.3.0"
@@ -27,6 +28,11 @@ sim-roadmap-exec-core = "0.3.0"
 sim-run-core = { version = "0.5.0" }
 sim-source-deck = "0.2.0"
 sim-work-core = "0.3.0"
+
+[features]
+# Completion tests admit the owner catalog through this feature.
+# Production builds leave it off. Enabling it does not derive a seal.
+test-support = []
 
 [dev-dependencies]
 rustix = { version = "1.1.4", features = ["fs", "process"] }

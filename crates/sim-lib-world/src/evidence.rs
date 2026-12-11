@@ -410,7 +410,7 @@ fn current(_: &CheckerReceiptId) -> RevocationStatus {
     RevocationStatus::Current
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn fixture_bound(
     leaf: &sim_lib_roadmap_runner::ProofLeaf,
     template: &sim_lib_roadmap_runner::EvidenceClaim,
@@ -419,14 +419,16 @@ fn fixture_bound(
     closure::input_closure(leaf, template, selected)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "evidence_completion.rs"]
 mod completion_link;
 
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use completion_link::scoped_release;
+
 #[cfg(test)]
 pub(crate) use completion_link::{
-    scoped_release, scoped_release_results, scoped_release_with_foreign_support,
-    scoped_release_with_shared_support,
+    scoped_release_results, scoped_release_with_foreign_support, scoped_release_with_shared_support,
 };
 
 /// Grade decision the published catalog returns for one named case.

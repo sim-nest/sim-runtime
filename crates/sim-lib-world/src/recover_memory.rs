@@ -103,6 +103,31 @@ impl Drop for Claim {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_UNREADY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn force_unready(value: bool) {
+    FORCE_UNREADY.set(value);
+}
+
+pub(super) fn has_ready_other(case: &str) -> bool {
+    #[cfg(test)]
+    if FORCE_UNREADY.get() {
+        return false;
+    }
+    let remembered = {
+        let guard = lock();
+        guard
+            .slots
+            .iter()
+            .any(|(name, slot)| name != case && matches!(slot, Slot::Ready(_)))
+    };
+    remembered || crate::converge::caller_journal::owns("recover", case, None)
+}
+
 fn lock() -> std::sync::MutexGuard<'static, Table> {
     TABLE
         .0

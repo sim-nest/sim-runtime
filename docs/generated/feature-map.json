@@ -193,7 +193,13 @@
       "package": "sim-lib-study"
     },
     {
-      "features": [],
+      "features": [
+        {
+          "edges": [],
+          "name": "test-support",
+          "workspace_edges": []
+        }
+      ],
       "group": "workspace",
       "package": "sim-lib-world"
     },

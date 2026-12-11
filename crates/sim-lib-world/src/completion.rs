@@ -13,15 +13,19 @@
 //! a warm checkout, and a selected release with neither registry
 //! publication nor exact source-release evidence stay gaps. Exact
 //! source-release evidence is the identity claim 21's verified receipt
-//! names. Linux completion stays outside this seal.
+//! names. Linux completion is a separate domain of this owner. A portable
+//! closure does not prove it, and a model record cannot.
 //! The final-world catalog is filled from the admitted phase union and
 //! the caller release input. Filling that catalog does not derive a seal.
 
 mod assemble;
 mod check;
 mod fresh_set;
+mod linux_native;
 mod owner_admit;
 mod seal;
+
+pub use linux_native::native_bundle_from_log;
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;
@@ -106,11 +110,13 @@ pub struct CompletionSealId {
     pub value: String,
 }
 
-/// Domain of a derived portable seal.
+/// Domain of a derived seal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SealDomain {
     /// The selected portable claims are proved.
     PortableClosed,
+    /// The selected Linux native records qualify the ten completion supports.
+    LinuxNative,
 }
 
 /// One claim carried by a derived seal.
@@ -139,8 +145,23 @@ pub struct CompletionSeal {
     pub authority_transfers: Vec<AuthorityTransferId>,
     /// Digest of the proving inputs.
     pub digest: CompletionSealId,
-    /// Seal domain. This derivation returns only the portable domain.
+    /// Seal domain. Portable closure and Linux native completion differ.
     pub domain: SealDomain,
+}
+
+impl CompletionSeal {
+    /// Ten Linux completion supports.
+    ///
+    /// `None` on a portable seal. `Some` only after the native records
+    /// qualified every support. The numbers are the completion conditions
+    /// in order, from selection through cold succession.
+    #[must_use]
+    pub fn linux_supports(&self) -> Option<[u8; 10]> {
+        match self.domain {
+            SealDomain::LinuxNative => Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+            SealDomain::PortableClosed => None,
+        }
+    }
 }
 
 /// One selected claim that the supplied inputs do not prove.
@@ -240,6 +261,8 @@ pub enum LinuxBoundary {
     Absent,
     /// Linux was selected and is unfinished.
     SelectedUnfinished,
+    /// Linux native records are the selected subject.
+    Native,
 }
 
 /// Evidence catalog for one final subject.
@@ -338,6 +361,12 @@ pub struct AuthorityTransfer {
 /// seal string, or an unpublished release obligation returns gaps. This
 /// function has no override that turns those inputs into a seal.
 ///
+/// [`LinuxBoundary::Absent`] returns [`SealDomain::PortableClosed`].
+/// [`LinuxBoundary::Native`] returns [`SealDomain::LinuxNative`] only when
+/// the fresh value is a native bundle whose records qualify the ten Linux
+/// supports. Linux absent, a model realization, a construction specimen,
+/// and a second pass that still invokes work stay gaps.
+///
 /// # Examples
 ///
 /// ```
@@ -410,6 +439,41 @@ pub fn derive_completion(
     }
     Ok(seal::from_proved(
         selected, state, evidence, checks, transfers,
+    ))
+}
+
+/// Test catalog that admits claims 1 through 25 for `world`.
+///
+/// Callers enable `test-support`. The catalog binds those claims to `world`.
+/// It does not read a succession log and it does not derive a seal. A Linux
+/// result still comes from [`derive_completion`] on the native records.
+///
+/// # Errors
+///
+/// Returns an error when the owner catalog rejects the subject.
+#[cfg(feature = "test-support")]
+pub fn scoped_completion_claims(
+    world: &str,
+) -> Result<(Vec<ClaimAdmission>, CheckerCatalog), crate::WorldError> {
+    let scoped = crate::evidence::scoped_release(world, "scope/completion")
+        .map_err(|_| crate::WorldError::Qualification("completion claims refused".to_owned()))?;
+    let admissions = scoped
+        .admissions
+        .into_iter()
+        .map(|(claim, admitted, checker)| ClaimAdmission {
+            claim,
+            admitted,
+            checker,
+        })
+        .collect();
+    Ok((
+        admissions,
+        CheckerCatalog {
+            catalog: scoped.catalog,
+            scope: scoped.scope,
+            revocations: scoped.revocations,
+            owners: BTreeMap::new(),
+        },
     ))
 }
 

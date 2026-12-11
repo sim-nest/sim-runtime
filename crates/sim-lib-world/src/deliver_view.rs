@@ -28,7 +28,7 @@ pub(super) fn export(record: &Datum) -> Result<String, WorldError> {
     Ok(format!("{HEADER} {digest} {body}"))
 }
 
-pub(super) fn open(text: &str) -> Result<Option<Datum>, WorldError> {
+pub(crate) fn open(text: &str) -> Result<Option<Datum>, WorldError> {
     let Some((stated, body)) = split(text) else {
         return Ok(None);
     };
@@ -56,7 +56,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
     Some((revision, body))
 }
 
-fn parse_datum(text: &str) -> Option<Datum> {
+pub(crate) fn parse_datum(text: &str) -> Option<Datum> {
     let mut cursor = Cursor { text, at: 0 };
     let value = parse_value(&mut cursor)?;
     cursor.skip();
