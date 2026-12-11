@@ -63,10 +63,13 @@ fn relax_owner_write() -> Option<Mode> {
     let Some(mask) = process_mask() else {
         return Some(umask(Mode::from_raw_mode(0o022)));
     };
-    if mask & 0o200 == 0 {
+    // Keep a normal group and other mask. 0200 becomes 0022, so a new
+    // directory is 0755 and a new file is 0644. 0077 stays 0077.
+    let relaxed = (mask | 0o022) & !0o200;
+    if relaxed == mask {
         return None;
     }
-    Some(umask(Mode::from_raw_mode(mask & !0o200)))
+    Some(umask(Mode::from_raw_mode(relaxed)))
 }
 
 fn process_mask() -> Option<u32> {
