@@ -119,10 +119,10 @@ impl NativeStageProof {
         )
     }
 
-    /// Inverse of `digest_token` when the token still carries both execution bonds.
+    /// Inverse of `digest_token` when this process issued both execution bonds.
     ///
-    /// A floors string, or a bond that does not match the executed fields,
-    /// is not that token.
+    /// A floors string, a copied digest, or a token parsed in a process that
+    /// did not run the checks is not that token.
     #[must_use]
     pub fn parse_token(token: &str) -> Option<Self> {
         let mut parts = token.split(':');

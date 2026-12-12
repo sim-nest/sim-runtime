@@ -5,21 +5,48 @@
 
 //! Bond a stage function issues when its check holds.
 //!
-//! Qualification reads this value back. A caller-built stage does not match it.
+//! Qualification reads this value back. The mac is recorded in the process
+//! that ran the check. A copied digest, and a token parsed in another
+//! process, do not match it.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use sha2::{Digest, Sha256};
 
 /// Bond a stage function issues when its check holds.
 ///
-/// Qualification reads this value back. A caller-built stage does not match it.
+/// Qualification reads this value back. The mac is recorded in the process
+/// that ran the check. A copied digest, and a token parsed in another
+/// process, do not match it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExecutionBond {
     mac: [u8; 32],
 }
 
 impl ExecutionBond {
-    pub(crate) fn issue(body: &str) -> Self {
-        Self { mac: mac(body) }
+    pub(super) fn issue(body: &str) -> Self {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut hasher = Sha256::new();
+        hasher.update(b"sim-lib-world.stage-execution-bond.v1");
+        hasher.update([0]);
+        hasher.update(n.to_le_bytes());
+        hasher.update(body.as_bytes());
+        let digest = hasher.finalize();
+        let mut mac = [0u8; 32];
+        mac.copy_from_slice(&digest);
+        registry()
+            .lock()
+            .expect("stage bond registry")
+            .insert(mac, body.to_owned());
+        Self { mac }
+    }
+
+    /// Hash of `body` without recording an execution.
+    #[cfg(test)]
+    pub(crate) fn digest_hex(body: &str) -> String {
+        encode_mac(pure_mac(body))
     }
 
     pub(crate) fn invalid() -> Self {
@@ -27,11 +54,15 @@ impl ExecutionBond {
     }
 
     pub(crate) fn matches(&self, body: &str) -> bool {
-        self.mac == mac(body)
+        registry()
+            .lock()
+            .expect("stage bond registry")
+            .get(&self.mac)
+            .is_some_and(|saved| saved == body)
     }
 
     pub(crate) fn encode(&self) -> String {
-        self.mac.iter().map(|byte| format!("{byte:02x}")).collect()
+        encode_mac(self.mac)
     }
 
     pub(crate) fn decode(hex: &str) -> Option<Self> {
@@ -46,7 +77,20 @@ impl ExecutionBond {
     }
 }
 
-fn mac(body: &str) -> [u8; 32] {
+fn registry() -> &'static Mutex<HashMap<[u8; 32], String>> {
+    static REGISTRY: LazyLock<Mutex<HashMap<[u8; 32], String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    &REGISTRY
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn encode_mac(mac: [u8; 32]) -> String {
+    mac.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+fn pure_mac(body: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"sim-lib-world.stage-execution-bond.v1");
     hasher.update([0]);

@@ -187,15 +187,25 @@ fn hex(byte: char) -> String {
 }
 
 #[test]
-fn an_issued_bond_round_trips_through_the_stage_token() {
-    let proof = issued_proof();
-    assert_eq!(
-        super::super::NativeStageProof::parse_token(&proof.digest_token()).as_ref(),
-        Some(&proof)
+fn a_copied_stage_digest_does_not_seal() {
+    let proof = copied_digest_proof();
+    assert!(!proof.stage_one.stage.execution_holds());
+    assert!(!proof.stage_one.refusals_hold());
+    assert!(!proof.cold.stage.execution_holds());
+    assert!(!proof.cold.refusals_hold());
+    assert!(super::super::NativeStageProof::parse_token(&proof.digest_token()).is_none());
+    let mut inputs = super::linux_native_tests::native_inputs(&forged_stage_log());
+    inputs.2.stages = Some(proof);
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("a copied digest is not the execution");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.claim == 6 && gap.reason == "support-6"),
+        "{gaps:?}"
     );
 }
 
-fn issued_proof() -> NativeStageProof {
+fn copied_digest_proof() -> NativeStageProof {
     let subject = hex('a');
     let author = hex('b');
     let reviewer = hex('c');
@@ -211,10 +221,9 @@ fn issued_proof() -> NativeStageProof {
             d4: 7_000,
             frozen: true,
         },
-        &crate::stage_one::ExecutionBond::issue(&stage_body).encode(),
+        &crate::stage_one::ExecutionBond::digest_hex(&stage_body),
     )
     .expect("stage draft");
-    let cold_body = "cold-stage|29|0|10000|9500|7000|true";
     let cold = crate::cold_stage::ColdStage::rehydrate(
         29,
         0,
@@ -222,30 +231,31 @@ fn issued_proof() -> NativeStageProof {
         9_500,
         7_000,
         true,
-        &crate::stage_one::ExecutionBond::issue(cold_body).encode(),
+        &crate::stage_one::ExecutionBond::digest_hex("cold-stage|29|0|10000|9500|7000|true"),
     )
     .expect("cold draft");
+    let digest = crate::stage_one::ExecutionBond::digest_hex;
     NativeStageProof {
         stage_one: StageOneObservation {
             claim: 8,
             scope: "completion/stage-one".to_owned(),
             stage,
-            copied_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::COPIED_BODY),
-            roles_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::ROLES_BODY),
-            freeze_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::FREEZE_BODY),
-            short_bound_refused: crate::stage_one::ExecutionBond::issue(
-                crate::stage_one::SHORT_BODY,
-            ),
-            swapped_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::SWAPPED_BODY),
+            copied_refused: decode_digest(digest(crate::stage_one::COPIED_BODY)),
+            roles_refused: decode_digest(digest(crate::stage_one::ROLES_BODY)),
+            freeze_refused: decode_digest(digest(crate::stage_one::FREEZE_BODY)),
+            short_bound_refused: decode_digest(digest(crate::stage_one::SHORT_BODY)),
+            swapped_refused: decode_digest(digest(crate::stage_one::SWAPPED_BODY)),
         },
         cold: ColdStageObservation {
             claim: 9,
             scope: "completion/cold-stage".to_owned(),
             stage: cold,
-            scripted_refused: crate::stage_one::ExecutionBond::issue(
-                crate::cold_stage::SCRIPTED_BODY,
-            ),
-            basis_refused: crate::stage_one::ExecutionBond::issue(crate::cold_stage::BASIS_BODY),
+            scripted_refused: decode_digest(digest(crate::cold_stage::SCRIPTED_BODY)),
+            basis_refused: decode_digest(digest(crate::cold_stage::BASIS_BODY)),
         },
     }
+}
+
+fn decode_digest(hex: String) -> crate::stage_one::ExecutionBond {
+    crate::stage_one::ExecutionBond::decode(&hex).expect("digest hex")
 }

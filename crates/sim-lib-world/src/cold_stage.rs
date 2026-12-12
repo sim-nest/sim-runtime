@@ -79,7 +79,7 @@ impl ColdStage {
 /// Returns an error when the denominator is incomplete or the loaded records
 /// miss the frozen bounds.
 pub fn execute() -> Result<ColdStage, WorldError> {
-    let observed = super::union::execute_cold_stage()?;
+    let observed = super::super::union::execute_cold_stage()?;
     let mut stage = ColdStage {
         denominator: observed.denominator,
         false_reuse: observed.false_reuse,
@@ -98,7 +98,7 @@ pub fn execute() -> Result<ColdStage, WorldError> {
 /// # Errors
 /// Returns an error when that receipt is admitted.
 pub fn scripted_receipt_is_refused(leaf: &str) -> Result<ExecutionBond, WorldError> {
-    super::scripted_receipt_is_refused(leaf)?;
+    super::super::scripted_receipt_is_refused(leaf)?;
     Ok(ExecutionBond::issue(&format!("scripted-refused|{leaf}")))
 }
 
@@ -107,6 +107,6 @@ pub fn scripted_receipt_is_refused(leaf: &str) -> Result<ExecutionBond, WorldErr
 /// # Errors
 /// Returns an error when the disagreement is not counted.
 pub fn contradictory_basis_is_false_reuse() -> Result<ExecutionBond, WorldError> {
-    super::union::contradictory_basis_is_false_reuse()?;
+    super::super::union::contradictory_basis_is_false_reuse()?;
     Ok(ExecutionBond::issue(BASIS_BODY))
 }

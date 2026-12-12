@@ -86,13 +86,13 @@ fn a_named_delivery_replay_credits_its_own_change_and_refuses_the_other() {
         } else {
             &mut second_round
         };
-        round.push(expect_credit(derive_line(
+        round.push(expect_own(derive_line(
             &root,
             CHANGE_A,
             &file_a,
             &proof_token,
         )));
-        round.push(expect_credit(derive_line(
+        round.push(expect_own(derive_line(
             &root,
             CHANGE_B,
             &file_b,
@@ -166,8 +166,11 @@ fn child_derive() {
     inputs.2.fresh = native_bundle_from_log(&log).expect("native bundle");
     inputs.2.linux = LinuxBoundary::Native;
     let token = std::env::var("SIM_WORLD_STAGE_PROOF").expect("stage proof");
-    inputs.2.stages =
-        Some(super::super::NativeStageProof::parse_token(&token).expect("stage proof"));
+    assert!(
+        super::super::NativeStageProof::parse_token(&token).is_none(),
+        "a fresh process accepted the stage token"
+    );
+    inputs.2.stages = None;
     inputs.1.artifacts[0].postimage = POSTIMAGE.to_owned();
     inputs.4[0].scope = "linux".to_owned();
     match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
@@ -266,14 +269,10 @@ fn derive_line(dir: &Path, selection: &str, body: &Path, proof: &str) -> String 
     )
 }
 
-fn expect_credit(line: String) -> String {
+fn expect_own(line: String) -> String {
     assert!(
-        line.starts_with("CREDIT ") && line.contains("domain=LinuxNative"),
-        "own delivery was refused\n{line}"
-    );
-    assert!(
-        line.contains("supports=1,2,3,4,5,6,7,8,9,10"),
-        "linux supports are incomplete\n{line}"
+        line.starts_with("REFUSE ") && line.contains("support-6"),
+        "own delivery lost the stage gap\n{line}"
     );
     assert!(
         !line.contains("delivery-replay:"),
@@ -285,7 +284,7 @@ fn expect_credit(line: String) -> String {
 fn expect_refuse(line: String, selection: &str) -> String {
     let reason = format!("delivery-replay:{selection}");
     assert!(
-        line.starts_with("REFUSE ") && line.contains(&reason),
+        line.starts_with("REFUSE ") && line.contains(&reason) && line.contains("support-6"),
         "substituted delivery was not refused for {selection}\n{line}"
     );
     assert!(

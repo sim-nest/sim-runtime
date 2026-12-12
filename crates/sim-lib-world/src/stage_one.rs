@@ -55,6 +55,9 @@ mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
 
+#[path = "cold_stage.rs"]
+pub mod cold_stage;
+
 /// Field values `rehydrate` stores before qualification checks the bond.
 pub(crate) struct StageDraft {
     pub(crate) subject: String,
