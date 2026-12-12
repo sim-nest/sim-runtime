@@ -14,6 +14,9 @@ use sim_kernel::{Datum, Symbol};
 
 use super::CompletionGap;
 
+#[path = "linux_stage.rs"]
+mod linux_stage;
+
 const POLICY: &str = "policy/no-v3-disclosure";
 
 /// Parses `#(world/...)` records from a succession log into one bundle.
@@ -38,6 +41,8 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut recover = Vec::new();
     let specimen = Vec::new();
     let mut succession = Vec::new();
+    let mut stage_rows = Vec::new();
+    let mut cold_rows = Vec::new();
     let mut world_version = String::new();
     let mut saw_version = false;
     let mut saw_record = false;
@@ -78,6 +83,8 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
             "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
+            "world/stage-one-v1" => stage_rows.push(record),
+            "world/cold-stage-v1" => cold_rows.push(record),
             _ => {}
         }
     }
@@ -87,12 +94,14 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     Ok(node(
         "linux-native-v1",
         vec![
+            ("cold-stage", Datum::Vector(cold_rows)),
             ("converge", Datum::Vector(converge)),
             ("deliver", Datum::Vector(deliver)),
             ("fresh", Datum::Vector(fresh)),
             ("land", Datum::Vector(land)),
             ("recover", Datum::Vector(recover)),
             ("specimen", Datum::Vector(specimen)),
+            ("stage-one", Datum::Vector(stage_rows)),
             ("succession", Datum::Vector(succession)),
             ("world-version", Datum::String(world_version)),
         ],
@@ -111,6 +120,8 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     let recover = nodes(fields, "recover");
     let specimen = nodes(fields, "specimen");
     let succession = nodes(fields, "succession");
+    let stage_one = nodes(fields, "stage-one");
+    let cold_stage = nodes(fields, "cold-stage");
     let specimen_fields = fields
         .iter()
         .filter(|(symbol, _)| symbol.as_qualified_str() == "specimen")
@@ -135,6 +146,7 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_recover(&recover, gaps);
     support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
     support_release(&fresh, &succession, &version, gaps);
+    linux_stage::support(&stage_one, &cold_stage, gaps);
 }
 
 pub(super) fn bind_state(

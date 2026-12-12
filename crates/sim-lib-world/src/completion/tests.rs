@@ -688,7 +688,10 @@ fn the_final_catalog_assembler_does_not_derive_a_seal() {
 mod later_fresh;
 
 #[path = "linux_native_tests.rs"]
-mod linux_native_tests;
+pub(super) mod linux_native_tests;
 
 #[path = "named_delivery_trial.rs"]
 mod named_delivery_trial;
+
+#[path = "linux_stage_lines.rs"]
+pub(super) mod linux_stage_lines;

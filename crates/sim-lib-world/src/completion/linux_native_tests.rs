@@ -10,7 +10,7 @@ const POSTIMAGE: &str = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd14731
 const HEAD: &str = "e178aeacff702e626af81f3e92f9bd7facd17b2a";
 const CHANGE_ID: &str = "e6fd7b2628f1ec1fdc643e42ce0b43cfa29426a3debfdf67aa4222c46f8d02ce";
 
-fn succession_log(native: bool) -> String {
+pub(super) fn succession_log(native: bool) -> String {
     let (linux, succession, closed) = if native {
         ("native", "native", "linux")
     } else {
@@ -49,7 +49,7 @@ WORLD_VERSION 0.1.32
     )
 }
 
-fn native_inputs(
+pub(super) fn native_inputs(
     log: &str,
 ) -> (
     super::super::SelectedRoadmap,
@@ -100,7 +100,7 @@ fn the_retained_guest_log_is_not_a_native_seal() {
 
 #[test]
 fn the_qualified_native_log_derives_only_the_linux_domain() {
-    let inputs = native_inputs(&succession_log(true));
+    let inputs = native_inputs(&super::linux_stage_lines::qualified_succession());
     let seal = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
         .expect("qualified native log");
     let again = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
@@ -116,7 +116,7 @@ fn the_qualified_native_log_derives_only_the_linux_domain() {
 
 #[test]
 fn a_changed_evidence_identity_changes_the_native_digest() {
-    let inputs = native_inputs(&succession_log(true));
+    let inputs = native_inputs(&super::linux_stage_lines::qualified_succession());
     let sealed = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
         .expect("qualified native log");
     let mut changed = inputs;
@@ -681,7 +681,7 @@ fn the_retained_guest_log_is_refused_until_ten_supports_qualify() {
         gaps.iter().any(|gap| gap.reason == "model-seal"),
         "{gaps:?}"
     );
-    let qualified = native_inputs(&succession_log(true));
+    let qualified = native_inputs(&super::linux_stage_lines::qualified_succession());
     let seal = derive_completion(
         &qualified.0,
         &qualified.1,

@@ -187,7 +187,7 @@ fn child_recover() {
 }
 
 fn qualified_log(selection: &str, replay: &str) -> String {
-    format!(
+    super::linux_stage_lines::append_stages(&format!(
         "\
 WORLD_VERSION 0.1.32
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
@@ -203,7 +203,7 @@ WORLD_VERSION 0.1.32
 #(world/recover-v1 (case \"stop\") (effects 0) (invokes 8) (resident true) (subprocesses 0))
 #(world/recover-v1 (case \"native\") (effects 0) (invokes 0) (resident true) (subprocesses 0))
 "
-    )
+    ))
 }
 
 fn commit(dir: &Path, change: &str) {
@@ -344,11 +344,14 @@ fn string_field(record: &Datum, name: &str) -> Option<String> {
 }
 
 fn spawn(dir: &Path, role: &str, extra: &[(&str, &str)]) -> String {
+    let (stage_one, cold_stage) = super::linux_stage_lines::command_pair();
     let mut command = Command::new(std::env::current_exe().expect("test executable"));
     command
         .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", role)
         .env("SIM_WORLD_NATIVE_DIR", dir)
+        .env("SIM_WORLD_STAGE_ONE", stage_one)
+        .env("SIM_WORLD_STAGE_COLD", cold_stage)
         .stdin(Stdio::null());
     for (key, value) in extra {
         command.env(key, value);
