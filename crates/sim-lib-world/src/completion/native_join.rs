@@ -33,13 +33,14 @@ pub fn complete_native(
     pause: Duration,
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
     let occurrence = evidence.final_world.value.clone();
-    if let Some(line) = &evidence.stage_evidence
-        && !crate::stage_evidence::admitted_for(line, &occurrence)
-    {
-        return Err(vec![CompletionGap {
-            claim: 8,
-            reason: "support-missing".to_owned(),
-        }]);
+    if let Some(line) = &evidence.stage_evidence {
+        let held = crate::stage_evidence::retained(&occurrence);
+        if held.as_ref() != Some(line) || !crate::stage_evidence::admitted_for(line, &occurrence) {
+            return Err(vec![CompletionGap {
+                claim: 8,
+                reason: "support-missing".to_owned(),
+            }]);
+        }
     }
     let issued = match stages {
         Some(proof) => Some(proof.clone()),

@@ -178,6 +178,9 @@ pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
         return Err(gap("stage-one-sets"));
     }
     stage.bond = ExecutionBond::issue(&stage.bond_body());
+    if crate::stage_evidence::is_token(occurrence) {
+        crate::stage_evidence::retain(occurrence, &crate::stage_evidence::line(occurrence));
+    }
     Ok(stage)
 }
 
