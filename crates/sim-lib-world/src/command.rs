@@ -434,7 +434,7 @@ impl WorldEntrypoint {
                 crate::completion::note_fresh_command(&argv[2], &argv[3]);
                 Ok(Outcome::Value(record))
             }
-            Some("succeed") if argv.len() == 4 => succeed::run(&argv[2], &argv[3])
+            Some("succeed") if argv.len() == 4 => succeed::retain_and_bind(&argv[2], &argv[3])
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("transfer") if argv.len() == 3 => transfer::run(&argv[2])

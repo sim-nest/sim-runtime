@@ -108,6 +108,14 @@ pub(super) fn recorded_for(occurrence: &str) -> bool {
     observation::recorded_stage_one(occurrence)
 }
 
+pub(crate) fn write_succession(bytes: &str) -> bool {
+    observation::write_succession(bytes)
+}
+
+pub(crate) fn read_succession() -> Option<String> {
+    observation::read_succession()
+}
+
 fn encode_mac(mac: [u8; 32]) -> String {
     mac.iter().map(|byte| format!("{byte:02x}")).collect()
 }

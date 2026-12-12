@@ -6,8 +6,9 @@
 //! Stage-one and cold-stage proof commands.
 //!
 //! `stage-one` reviews the oracle, freezes the baseline, and runs the
-//! mutant refusals. `cold-stage` runs the loaded cold comparison with
-//! reuse disabled and then runs its mutant refusals.
+//! mutant refusals for the occurrence the succession owner retained.
+//! A caller-chosen occurrence is refused. `cold-stage` runs the loaded
+//! cold comparison with reuse disabled and then runs its mutant refusals.
 
 use sim_kernel::{Datum, Symbol};
 
@@ -22,7 +23,14 @@ pub(super) fn stage_one_for(occurrence: &str) -> Result<Datum, WorldError> {
     if occurrence.is_empty() {
         return Err(WorldError::Qualification("occurrence".to_owned()));
     }
-    let stage = crate::stage_one::execute_for(occurrence)?;
+    let Some(retained) = crate::stage_one::read_succession() else {
+        return Err(WorldError::Qualification("occurrence".to_owned()));
+    };
+    let owner = crate::succeed::occurrence_of(&retained);
+    if occurrence != owner {
+        return Err(WorldError::Qualification("usage".to_owned()));
+    }
+    let stage = crate::stage_one::execute_for(&owner)?;
     crate::stage_one::copied_prediction_is_refused("affected conclusion/01")?;
     crate::stage_one::same_role_is_refused()?;
     crate::stage_one::unreviewed_freeze_is_refused()?;
@@ -151,46 +159,28 @@ mod tests {
         panic!("missing {name}");
     }
 
+    struct ClearRoot;
+
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            crate::stage_one::set_stage_observation_root(None);
+        }
+    }
+
     #[test]
-    fn the_stage_one_command_freezes_the_reviewed_oracle() {
+    fn the_stage_one_command_refuses_a_caller_chosen_occurrence() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
         let missing = ProveCommandLib::new()
             .run(&argv(&["prove", "run", "stage-one"]))
             .expect_err("missing occurrence");
         assert!(missing.to_string().contains("occurrence"));
-        let datum = ProveCommandLib::new()
+        let chosen = ProveCommandLib::new()
             .run(&argv(&["prove", "run", "stage-one", "pine-glow-9"]))
-            .expect("stage one");
-        assert_eq!(
-            text_field(&datum, "world/stage-one-v1", "occurrence"),
-            "pine-glow-9"
-        );
-        assert_eq!(number(&datum, "world/stage-one-v1", "denominator"), 40);
-        assert_eq!(number(&datum, "world/stage-one-v1", "d1"), 10_000);
-        assert_eq!(number(&datum, "world/stage-one-v1", "d2"), 9_500);
-        assert_eq!(number(&datum, "world/stage-one-v1", "d4"), 7_000);
-        assert!(flag(&datum, "world/stage-one-v1", "frozen"));
-        assert_eq!(
-            text_field(&datum, "world/stage-one-v1", "copied"),
-            "refused"
-        );
-        assert_eq!(text_field(&datum, "world/stage-one-v1", "roles"), "refused");
-        assert_eq!(
-            text_field(&datum, "world/stage-one-v1", "freeze"),
-            "refused"
-        );
-        assert_eq!(
-            text_field(&datum, "world/stage-one-v1", "short-bound"),
-            "refused"
-        );
-        assert_eq!(
-            text_field(&datum, "world/stage-one-v1", "swapped"),
-            "refused"
-        );
-        assert_ne!(
-            text_field(&datum, "world/stage-one-v1", "author"),
-            text_field(&datum, "world/stage-one-v1", "reviewer")
-        );
-        let error = ProveCommandLib::new()
+            .expect_err("caller occurrence");
+        assert!(chosen.to_string().contains("occurrence"));
+        let view = ProveCommandLib::new()
             .run(&argv(&[
                 "prove",
                 "run",
@@ -198,7 +188,9 @@ mod tests {
                 "sim-world-proof-view-v1",
             ]))
             .expect_err("view");
-        assert!(error.to_string().contains("usage"));
+        assert!(view.to_string().contains("usage"));
+        crate::stage_one::set_stage_observation_root(None);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -237,5 +229,156 @@ mod tests {
             ]))
             .expect_err("view");
         assert!(error.to_string().contains("usage"));
+    }
+
+    const RECONSTRUCTED: &str =
+        "CHANGE_TEXT pine-glow-9 bramble cedar/lane observed amber\nWORLD_VERSION 1\n";
+    const OWNER_TEST: &str = "prove_command::prove_stage::tests::the_guest_records_its_succession_and_a_fresh_process_reads_claim_8";
+
+    fn export_text() -> String {
+        "\
+export world/succession-export-v1
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project lantern
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+"
+        .to_owned()
+    }
+
+    fn evidence(log: &str) -> String {
+        let mut text = String::from("sim-world-completion-evidence-v1\nsuccession\n");
+        text.push_str(log);
+        text.push('.');
+        text.push('\n');
+        text.push_str("edge 4 5\nedge 1 2\n");
+        text
+    }
+
+    fn complete(document: &str) -> Datum {
+        ProveCommandLib::new()
+            .run(&argv(&["prove", "complete", document]))
+            .expect("complete")
+    }
+
+    fn completion_field(value: &Datum, name: &str) -> String {
+        let Datum::Node { tag, fields } = value else {
+            panic!("not a node");
+        };
+        assert_eq!(tag.as_qualified_str(), "world/completion-return-v1");
+        for (field, inner) in fields {
+            if field.to_string() == name {
+                let Datum::String(text) = inner else {
+                    panic!("{name} is not text");
+                };
+                return text.clone();
+            }
+        }
+        panic!("missing {name}");
+    }
+
+    fn fresh_owner() {
+        let root = std::env::var("LC11_OWNER_ROOT").expect("owner root");
+        crate::stage_one::set_stage_observation_root(Some(std::path::PathBuf::from(&root)));
+        let retained = crate::stage_one::read_succession().expect("retained record");
+        let owner = crate::succeed::occurrence_of(&retained);
+        let recon = crate::succeed::occurrence_of(RECONSTRUCTED);
+        let owner_result = complete(&evidence(&retained));
+        let recon_result = complete(&evidence(RECONSTRUCTED));
+        let owner_missing = completion_field(&owner_result, "missing");
+        let recon_missing = completion_field(&recon_result, "missing");
+        let carried = !owner_missing
+            .lines()
+            .any(|line| line.starts_with("claim 8 "));
+        assert!(carried, "{owner_missing}");
+        assert_eq!(completion_field(&owner_result, "occurrence"), owner);
+        assert_eq!(recon_missing, "claim 8 support-missing");
+        assert_ne!(owner, recon);
+        println!("FRESH_ARGV prove complete <sim-world-completion-evidence-v1>");
+        println!("FRESH_OWNER_OCCURRENCE {owner}");
+        println!("FRESH_RECON_OCCURRENCE {recon}");
+        println!("FRESH_OWNER_CLAIM_8 {}", u8::from(!carried));
+        println!(
+            "FRESH_OWNER_DOMAIN {}",
+            completion_field(&owner_result, "domain")
+        );
+        println!("FRESH_OWNER_MISSING {}", owner_missing.replace('\n', " | "));
+        println!("FRESH_RECON_MISSING {recon_missing}");
+    }
+
+    #[test]
+    fn the_guest_records_its_succession_and_a_fresh_process_reads_claim_8() {
+        if std::env::var_os("LC11_OWNER_CHILD").is_some() {
+            fresh_owner();
+            return;
+        }
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
+        let recon = crate::succeed::occurrence_of(RECONSTRUCTED);
+        let before_stage = ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "stage-one", &recon]))
+            .expect_err("stage before the record");
+        assert!(before_stage.to_string().contains("occurrence"));
+        let before = complete(&evidence(RECONSTRUCTED));
+        assert_eq!(
+            completion_field(&before, "missing"),
+            "claim 8 support-missing"
+        );
+        println!("BEFORE_STAGE_ARGV sim prove run stage-one {recon}");
+        println!("BEFORE_RECON {}", completion_field(&before, "missing"));
+        let _ = crate::observe::take_declared_calls();
+        let change = "shade-1 lantern provider/shade observed shade-next";
+        let export = export_text();
+        crate::WorldCommandLib::new()
+            .expect("command")
+            .run(&argv(&["sim", "succeed", export.as_str(), change]))
+            .expect("succeed");
+        let retained = crate::stage_one::read_succession().expect("owner record");
+        assert!(retained.starts_with(&format!("WORLD_VERSION {}\n", env!("CARGO_PKG_VERSION"))));
+        assert!(retained.ends_with('\n'));
+        assert!(!retained.contains("SUCCESSION_SSH"));
+        assert!(retained.contains("#(world/succession-v1 "));
+        let owner = crate::succeed::occurrence_of(&retained);
+        assert_ne!(owner, recon);
+        let after_stage = ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "stage-one", &recon]))
+            .expect_err("reconstruction after the record");
+        assert!(after_stage.to_string().contains("usage"));
+        let after = complete(&evidence(RECONSTRUCTED));
+        assert_eq!(
+            completion_field(&after, "missing"),
+            "claim 8 support-missing"
+        );
+        println!("OWNER_ARGV sim succeed <export world/succession-export-v1> <{change}>");
+        println!("OWNER_OCCURRENCE {owner}");
+        println!("RECON_OCCURRENCE {recon}");
+        println!("AFTER_STAGE usage");
+        println!("AFTER_RECON {}", completion_field(&after, "missing"));
+        let exe = std::env::current_exe().expect("exe");
+        let child = std::process::Command::new(&exe)
+            .env("LC11_OWNER_CHILD", "1")
+            .env("LC11_OWNER_ROOT", &root)
+            .arg("--exact")
+            .arg(OWNER_TEST)
+            .arg("--nocapture")
+            .arg("--test-threads=1")
+            .output()
+            .expect("fresh process");
+        let child_out = String::from_utf8_lossy(&child.stdout);
+        let child_err = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success(),
+            "fresh process status {}\n{child_out}\n{child_err}",
+            child.status
+        );
+        assert!(child_out.contains(&format!("FRESH_OWNER_OCCURRENCE {owner}")));
+        assert!(child_out.contains("FRESH_OWNER_CLAIM_8 0"));
+        assert!(child_out.contains("FRESH_RECON_MISSING claim 8 support-missing"));
+        println!("{child_out}");
+        crate::stage_one::set_stage_observation_root(None);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -56,6 +56,7 @@ pub struct StageOne {
 mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
+pub(crate) use stage_bond::{read_succession, write_succession};
 
 /// Points stage recording at one private native directory for this thread.
 #[cfg(test)]

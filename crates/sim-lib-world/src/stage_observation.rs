@@ -226,6 +226,56 @@ fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+const SUCCESSION_FILE: &str = "succession-record";
+const SUCCESSION_LIMIT: u64 = 65_536;
+
+thread_local! {
+    static SUCCESSION: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(super) fn write_succession(bytes: &str) -> bool {
+    if bytes.len() as u64 > SUCCESSION_LIMIT {
+        return false;
+    }
+    let Some(root) = root_path() else {
+        SUCCESSION.with(|slot| *slot.borrow_mut() = Some(bytes.to_owned()));
+        return true;
+    };
+    let Some(dir) = open_private_dir(&root) else {
+        return false;
+    };
+    write_atomic(&dir, SUCCESSION_FILE, bytes.as_bytes())
+}
+
+pub(super) fn read_succession() -> Option<String> {
+    let Some(root) = root_path() else {
+        return SUCCESSION.with(|slot| slot.borrow().clone());
+    };
+    let dir = open_private_dir(&root)?;
+    let bytes = read_named(&dir, SUCCESSION_FILE, SUCCESSION_LIMIT)?;
+    String::from_utf8(bytes).ok()
+}
+
+fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if !private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > limit {
+        return None;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    if file.read(&mut bytes).ok()? != bytes.len() {
+        return None;
+    }
+    Some(bytes)
+}
+
 pub(super) fn recorded_stage_one(occurrence: &str) -> bool {
     if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
         return false;
