@@ -33,8 +33,19 @@ pub fn complete_native(
     pause: Duration,
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
     let occurrence = evidence.final_world.value.clone();
+    if let Some(line) = &evidence.stage_evidence
+        && !crate::stage_evidence::admitted_for(line, &occurrence)
+    {
+        return Err(vec![CompletionGap {
+            claim: 8,
+            reason: "support-missing".to_owned(),
+        }]);
+    }
     let issued = match stages {
         Some(proof) => Some(proof.clone()),
+        // The admitted stage line is claim 8. It is not the support 6 bond.
+        // Issuing a new assay here would hide that open support.
+        None if evidence.stage_evidence.is_some() => None,
         None => issue_for(&occurrence).ok(),
     };
     let cleanup = super::native_cleanup::observe_hold(&occurrence, pause).ok();

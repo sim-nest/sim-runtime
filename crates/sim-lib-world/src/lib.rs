@@ -206,7 +206,7 @@ pub use product::{
     WorldError, WorldProduct, WorldProjection,
 };
 pub use prove::{cold_stage, consumers, stage_one};
-pub use prove_command::{PROVE_VERB, ProveCommandLib};
+pub use prove_command::{PROVE_VERB, ProveCommandLib, stage_evidence};
 pub use seal::{captured_inputs, workspace_root};
 #[cfg(test)]
 #[path = "../build/activate.rs"]

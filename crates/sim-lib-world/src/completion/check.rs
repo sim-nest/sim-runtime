@@ -329,6 +329,14 @@ fn prove_claim(
     world: &super::WorldSealId,
     gaps: &mut Vec<CompletionGap>,
 ) {
+    if claim == 8
+        && let Some(line) = &evidence.stage_evidence
+    {
+        if !crate::stage_evidence::admitted_for(line, &world.value) {
+            gaps.push(gap(8, "support-missing"));
+        }
+        return;
+    }
     let found: Vec<_> = evidence
         .admissions
         .iter()

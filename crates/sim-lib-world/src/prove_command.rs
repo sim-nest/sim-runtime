@@ -17,8 +17,12 @@ use crate::command::{self, ModelDomainLoad};
 use crate::grant::ModelDomainGrant;
 use crate::prove::{self, Measured};
 
+#[path = "prove_complete.rs"]
+mod prove_complete;
 #[path = "prove_stage.rs"]
 mod prove_stage;
+#[path = "stage_evidence.rs"]
+pub mod stage_evidence;
 
 /// CLI verb contributed by this loaded library.
 pub const PROVE_VERB: &str = "prove";
@@ -216,6 +220,21 @@ impl ProveEntrypoint {
                     reason: "occurrence".to_owned(),
                 });
             }
+            Some("complete") if argv.len() == 3 => {
+                if is_view_segment(&argv[2]) || argv[2].is_empty() {
+                    return Ok(Outcome::Refused {
+                        call: "complete".to_owned(),
+                        reason: "usage".to_owned(),
+                    });
+                }
+                prove_complete::complete_from(&argv[2])
+            }
+            Some("complete") => {
+                return Ok(Outcome::Refused {
+                    call: "complete".to_owned(),
+                    reason: "occurrence".to_owned(),
+                });
+            }
             Some("run") if argv.len() == 3 => prove::run(&argv[2], None),
             Some("run") if argv.len() >= 4 && is_view_segment(&argv[3]) => {
                 let view = join_segments(&argv[3..]);
@@ -379,4 +398,4 @@ fn envelope_args(cx: &mut Cx, envelope: Option<&Value>) -> Result<Vec<String>> {
         .collect()
 }
 
-const USAGE: &str = "usage: sim prove plan [CONTINUATION|VIEW] [VIEW] | catalog RELEASES | run cold|proof|stage-one OCCURRENCE|cold-stage OCCURRENCE|D1|D2|D3|D4|D5|D6 [VIEW] | status [VIEW] | why DELTA LEAF [VIEW] | frontier [LEAF|VIEW] [VIEW] | resume CONTINUATION [VIEW] | measure status|why";
+const USAGE: &str = "usage: sim prove plan [CONTINUATION|VIEW] [VIEW] | catalog RELEASES | run cold|proof|stage-one OCCURRENCE|cold-stage OCCURRENCE|D1|D2|D3|D4|D5|D6 [VIEW] | complete EVIDENCE | status [VIEW] | why DELTA LEAF [VIEW] | frontier [LEAF|VIEW] [VIEW] | resume CONTINUATION [VIEW] | measure status|why";
