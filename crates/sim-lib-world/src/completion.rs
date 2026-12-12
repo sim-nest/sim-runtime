@@ -21,11 +21,13 @@
 mod assemble;
 mod check;
 mod fresh_set;
+mod guest_entries;
 mod linux_native;
 mod native_cleanup;
 mod owner_admit;
 mod seal;
 
+pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
 };
@@ -386,6 +388,9 @@ pub struct AuthorityTransfer {
 /// Linux absent, a model realization, a construction specimen, and a second
 /// pass that still invokes work stay gaps.
 ///
+/// The gaps or the seal are stored for `evidence.final_world.value` at
+/// this return. A caller that does not enter this function is not stored.
+///
 /// # Examples
 ///
 /// ```
@@ -452,15 +457,19 @@ pub fn derive_completion(
     checks: &CheckerCatalog,
     transfers: &[AuthorityTransfer],
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
+    let subject = evidence.final_world.value.clone();
     let mut gaps = check::gaps(selected, state, evidence, checks, transfers);
-    if !gaps.is_empty() {
+    let result = if gaps.is_empty() {
+        Ok(seal::from_proved(
+            selected, state, evidence, checks, transfers,
+        ))
+    } else {
         gaps.sort();
         gaps.dedup();
-        return Err(gaps);
-    }
-    Ok(seal::from_proved(
-        selected, state, evidence, checks, transfers,
-    ))
+        Err(gaps)
+    };
+    guest_entries::record(&subject, &result);
+    result
 }
 
 /// Test catalog that admits claims 1 through 25 for `world`.
