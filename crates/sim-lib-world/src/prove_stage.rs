@@ -18,8 +18,11 @@ use crate::query;
 ///
 /// # Errors
 /// Returns an error when the freeze or any mutant refusal fails.
-pub(super) fn stage_one() -> Result<Datum, WorldError> {
-    let stage = crate::stage_one::execute()?;
+pub(super) fn stage_one_for(occurrence: &str) -> Result<Datum, WorldError> {
+    if occurrence.is_empty() {
+        return Err(WorldError::Qualification("occurrence".to_owned()));
+    }
+    let stage = crate::stage_one::execute_for(occurrence)?;
     crate::stage_one::copied_prediction_is_refused("affected conclusion/01")?;
     crate::stage_one::same_role_is_refused()?;
     crate::stage_one::unreviewed_freeze_is_refused()?;
@@ -36,6 +39,7 @@ pub(super) fn stage_one() -> Result<Datum, WorldError> {
             ("denominator", count(stage.denominator)),
             ("freeze", text("refused")),
             ("frozen", Datum::Bool(stage.frozen)),
+            ("occurrence", text(occurrence)),
             ("reviewer", text(&stage.reviewer)),
             ("roles", text("refused")),
             ("short-bound", text("refused")),
@@ -49,8 +53,11 @@ pub(super) fn stage_one() -> Result<Datum, WorldError> {
 ///
 /// # Errors
 /// Returns an error when the comparison or any mutant refusal fails.
-pub(super) fn cold_stage() -> Result<Datum, WorldError> {
-    let stage = crate::cold_stage::execute()?;
+pub(super) fn cold_stage_for(occurrence: &str) -> Result<Datum, WorldError> {
+    if occurrence.is_empty() {
+        return Err(WorldError::Qualification("occurrence".to_owned()));
+    }
+    let stage = crate::cold_stage::execute_for(occurrence)?;
     crate::cold_stage::scripted_receipt_is_refused("conclusion/01")?;
     crate::cold_stage::contradictory_basis_is_false_reuse()?;
     Ok(node(
@@ -62,6 +69,7 @@ pub(super) fn cold_stage() -> Result<Datum, WorldError> {
             ("d4", count(stage.d4)),
             ("denominator", count(stage.denominator)),
             ("false-reuse", count(stage.false_reuse)),
+            ("occurrence", text(occurrence)),
             ("reuse-disabled", Datum::Bool(stage.reuse_disabled)),
             ("scripted", text("refused")),
         ],
@@ -145,9 +153,17 @@ mod tests {
 
     #[test]
     fn the_stage_one_command_freezes_the_reviewed_oracle() {
-        let datum = ProveCommandLib::new()
+        let missing = ProveCommandLib::new()
             .run(&argv(&["prove", "run", "stage-one"]))
+            .expect_err("missing occurrence");
+        assert!(missing.to_string().contains("occurrence"));
+        let datum = ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "stage-one", "pine-glow-9"]))
             .expect("stage one");
+        assert_eq!(
+            text_field(&datum, "world/stage-one-v1", "occurrence"),
+            "pine-glow-9"
+        );
         assert_eq!(number(&datum, "world/stage-one-v1", "denominator"), 40);
         assert_eq!(number(&datum, "world/stage-one-v1", "d1"), 10_000);
         assert_eq!(number(&datum, "world/stage-one-v1", "d2"), 9_500);
@@ -175,16 +191,29 @@ mod tests {
             text_field(&datum, "world/stage-one-v1", "reviewer")
         );
         let error = ProveCommandLib::new()
-            .run(&argv(&["prove", "run", "stage-one", "view"]))
+            .run(&argv(&[
+                "prove",
+                "run",
+                "stage-one",
+                "sim-world-proof-view-v1",
+            ]))
             .expect_err("view");
         assert!(error.to_string().contains("usage"));
     }
 
     #[test]
     fn the_cold_stage_command_keeps_reuse_disabled() {
-        let datum = ProveCommandLib::new()
+        let missing = ProveCommandLib::new()
             .run(&argv(&["prove", "run", "cold-stage"]))
+            .expect_err("missing occurrence");
+        assert!(missing.to_string().contains("occurrence"));
+        let datum = ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "cold-stage", "pine-glow-9"]))
             .expect("cold stage");
+        assert_eq!(
+            text_field(&datum, "world/cold-stage-v1", "occurrence"),
+            "pine-glow-9"
+        );
         assert_eq!(number(&datum, "world/cold-stage-v1", "denominator"), 29);
         assert_eq!(number(&datum, "world/cold-stage-v1", "false-reuse"), 0);
         assert_eq!(number(&datum, "world/cold-stage-v1", "d1"), 10_000);
@@ -200,7 +229,12 @@ mod tests {
             "refused"
         );
         let error = ProveCommandLib::new()
-            .run(&argv(&["prove", "run", "cold-stage", "view"]))
+            .run(&argv(&[
+                "prove",
+                "run",
+                "cold-stage",
+                "sim-world-proof-view-v1",
+            ]))
             .expect_err("view");
         assert!(error.to_string().contains("usage"));
     }
