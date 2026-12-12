@@ -178,10 +178,16 @@ pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
         return Err(gap("stage-one-sets"));
     }
     stage.bond = ExecutionBond::issue(&stage.bond_body());
-    if crate::stage_evidence::is_token(occurrence) {
-        crate::stage_evidence::retain(occurrence, &crate::stage_evidence::line(occurrence));
-    }
     Ok(stage)
+}
+
+/// Reports whether the stage owner recorded a stage-one bond for `occurrence`.
+///
+/// The record is the bond file under the native stage-observations directory.
+/// An in-memory line a caller stores is not this record.
+#[must_use]
+pub fn owner_recorded(occurrence: &str) -> bool {
+    stage_bond::recorded_for(occurrence)
 }
 
 /// Refuses a prediction used as the authored oracle.

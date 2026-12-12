@@ -6,11 +6,12 @@
 //! `sim prove complete` reads one evidence document and calls the owner.
 //!
 //! The occurrence is a field of that document. The command does not take
-//! it as a separate argument. Claim 8's line is the record the stage owner
-//! retained for that occurrence. A stage line written in the document does
-//! not replace that record. Support edges are read and reported, and they
-//! do not decide claim 8. `derive_completion` stays pure. This command
-//! selects the retained line and `complete_native` attaches the cleanup hold.
+//! it as a separate argument. Claim 8's line is admitted only when the
+//! stage owner recorded a stage-one bond for that occurrence. A stage line
+//! written in the document does not replace that bond. Support edges are
+//! read and reported, and they do not decide claim 8. `derive_completion`
+//! stays pure. This command selects the recorded line and `complete_native`
+//! attaches the cleanup hold.
 
 use std::time::Duration;
 
@@ -154,10 +155,10 @@ fn parse(document: &str) -> Result<Document, WorldError> {
 }
 
 fn selected_stage(document: &Document) -> Option<String> {
-    let held = stage_evidence::retained(&document.occurrence)?;
-    if !stage_evidence::admitted_for(&held, &document.occurrence) {
+    if !crate::stage_one::owner_recorded(&document.occurrence) {
         return None;
     }
+    let held = stage_evidence::line(&document.occurrence);
     match &document.stage {
         Some(supplied) if supplied != &held => None,
         Some(_) | None => Some(held),
@@ -240,6 +241,14 @@ mod tests {
     use super::super::ProveCommandLib;
     use super::super::stage_evidence;
 
+    struct ClearRoot;
+
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            crate::stage_one::set_stage_observation_root(None);
+        }
+    }
+
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
@@ -285,16 +294,16 @@ mod tests {
     fn complete_evidence_carries_claim_8_and_names_the_open_support() {
         // Prediction, written before the run.
         // 1. The command reads occurrence pine-glow-9 from the document.
-        // 2. The stage owner retains the assay line. The document does not
-        //    carry that line. Claim 8 is carried. Support 6 stays open
-        //    because this document has no stage bond. The edges stay 1-2
-        //    and 4-5.
-        // 3. A document that writes the assay line, while nothing is
-        //    retained, identifies claim 8 as support-missing.
-        // 4. A retained diagnostic line, and a document that writes
-        //    diagnostic-line over a retained assay line, each identify
-        //    claim 8 as support-missing.
-        stage_evidence::forget("pine-glow-9");
+        // 2. Before execute_for, no stage-one bond is recorded. A document
+        //    that writes the assay line identifies claim 8 as support-missing.
+        // 3. execute_for records the bond. The document omits the stage line.
+        //    Claim 8 is carried. Support 6 stays open because this document
+        //    has no support-6 bond. The edges stay 1-2 and 4-5.
+        // 4. A document that writes diagnostic-line, or the oracle-skipped
+        //    mutation, identifies claim 8 as support-missing.
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
         let genuine_stage = stage_evidence::line("pine-glow-9");
         let substituted = ProveCommandLib::new()
             .run(&argv(&[
@@ -304,7 +313,7 @@ mod tests {
             ]))
             .expect("substituted");
         assert_eq!(field(&substituted, "missing"), "claim 8 support-missing");
-        stage_evidence::retain("pine-glow-9", &genuine_stage);
+        crate::stage_one::execute_for("pine-glow-9").expect("stage owner");
         let genuine = ProveCommandLib::new()
             .run(&argv(&[
                 "prove",
@@ -331,31 +340,19 @@ mod tests {
         assert_eq!(field(&diagnostic, "edges"), edges);
         assert_eq!(field(&diagnostic, "domain"), "");
         assert_eq!(field(&diagnostic, "missing"), "claim 8 support-missing");
-        stage_evidence::retain("pine-glow-9", "diagnostic-line");
-        let held_diagnostic = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", None),
-            ]))
-            .expect("held diagnostic");
-        assert_eq!(
-            field(&held_diagnostic, "missing"),
-            "claim 8 support-missing"
-        );
         let skipped = genuine_stage.replace("oracle-reviewed", "oracle-skipped");
-        stage_evidence::retain("pine-glow-9", &skipped);
         let mutated = ProveCommandLib::new()
             .run(&argv(&[
                 "prove",
                 "complete",
-                &document("pine-glow-9", None),
+                &document("pine-glow-9", Some(&skipped)),
             ]))
             .expect("mutated");
         assert_eq!(field(&mutated, "occurrence"), occurrence);
         assert_eq!(field(&mutated, "edges"), edges);
         assert_eq!(field(&mutated, "missing"), "claim 8 support-missing");
-        stage_evidence::forget("pine-glow-9");
+        crate::stage_one::set_stage_observation_root(None);
+        let _ = std::fs::remove_dir_all(&root);
         println!(
             "CANDIDATE_BIN {}",
             std::env::current_exe().expect("exe").display()

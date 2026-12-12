@@ -34,8 +34,8 @@ pub fn complete_native(
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
     let occurrence = evidence.final_world.value.clone();
     if let Some(line) = &evidence.stage_evidence {
-        let held = crate::stage_evidence::retained(&occurrence);
-        if held.as_ref() != Some(line) || !crate::stage_evidence::admitted_for(line, &occurrence) {
+        let recorded = crate::stage_one::owner_recorded(&occurrence);
+        if !recorded || !crate::stage_evidence::admitted_for(line, &occurrence) {
             return Err(vec![CompletionGap {
                 claim: 8,
                 reason: "support-missing".to_owned(),

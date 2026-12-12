@@ -104,6 +104,10 @@ pub(super) fn set_observation_root(path: Option<std::path::PathBuf>) {
     observation::set_root(path);
 }
 
+pub(super) fn recorded_for(occurrence: &str) -> bool {
+    observation::recorded_stage_one(occurrence)
+}
+
 fn encode_mac(mac: [u8; 32]) -> String {
     mac.iter().map(|byte| format!("{byte:02x}")).collect()
 }

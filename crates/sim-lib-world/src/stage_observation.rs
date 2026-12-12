@@ -226,6 +226,43 @@ fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+pub(super) fn recorded_stage_one(occurrence: &str) -> bool {
+    if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
+        return false;
+    }
+    let Some(root) = root_path() else {
+        return false;
+    };
+    let prefix = format!("stage-one|{occurrence}|");
+    let Some(parent) = open_private_dir(&root) else {
+        return false;
+    };
+    let Some(dir) = open_observations(&parent) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(root.join("stage-observations")) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Some(bytes) = read_private(&dir, &name) else {
+            continue;
+        };
+        let Some((counter, body)) = parse_record(&bytes) else {
+            continue;
+        };
+        if body.starts_with(&prefix) && super::encode_mac(super::mac_for(counter, &body)) == name {
+            return true;
+        }
+    }
+    false
+}
+
 fn parse_record(bytes: &[u8]) -> Option<(u64, String)> {
     if bytes.iter().filter(|byte| **byte == b'\n').count() != 2 {
         return None;
