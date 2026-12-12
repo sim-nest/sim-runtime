@@ -290,15 +290,55 @@ mod tests {
         assert!(view.to_string().contains("usage"));
     }
 
+    fn fresh_process(root: &std::path::Path) {
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.to_path_buf()));
+        let genuine = ProveCommandLib::new()
+            .run(&argv(&[
+                "prove",
+                "complete",
+                &document("pine-glow-9", None),
+            ]))
+            .expect("fresh genuine");
+        let diagnostic = ProveCommandLib::new()
+            .run(&argv(&[
+                "prove",
+                "complete",
+                &document("pine-glow-9", Some("diagnostic-line")),
+            ]))
+            .expect("fresh diagnostic");
+        let missing = field(&genuine, "missing");
+        let claim_8 = missing.lines().any(|line| line.starts_with("claim 8 "));
+        let support_6 = missing.lines().any(|line| line == "claim 6 support-6");
+        assert_eq!(field(&genuine, "occurrence"), "pine-glow-9");
+        assert_eq!(field(&genuine, "edges"), "1-2 4-5");
+        assert_eq!(field(&genuine, "domain"), "");
+        assert!(support_6);
+        assert!(!claim_8);
+        assert_eq!(field(&diagnostic, "missing"), "claim 8 support-missing");
+        println!("FRESH_DOMAIN {}", field(&genuine, "domain"));
+        println!("FRESH_HAS_SUPPORT_6 {}", u8::from(support_6));
+        println!("FRESH_HAS_CLAIM_8 {}", u8::from(claim_8));
+        println!(
+            "FRESH_DIAGNOSTIC {}",
+            field(&diagnostic, "missing").replace('\n', " ")
+        );
+    }
+
     #[test]
     fn complete_evidence_carries_claim_8_and_names_the_open_support() {
+        if std::env::var_os("LC11_BOND_CHILD").is_some() {
+            let root = std::env::var("LC11_BOND_ROOT").expect("bond root");
+            fresh_process(std::path::Path::new(&root));
+            return;
+        }
         // Prediction, written before the run.
         // 1. The command reads occurrence pine-glow-9 from the document.
         // 2. Before execute_for, no stage-one bond is recorded. A document
         //    that writes the assay line identifies claim 8 as support-missing.
-        // 3. execute_for records the bond. The document omits the stage line.
-        //    Claim 8 is carried. Support 6 stays open because this document
-        //    has no support-6 bond. The edges stay 1-2 and 4-5.
+        // 3. execute_for records the bond. A second process, with an empty
+        //    bond registry, reads that file and omits the stage line. Claim 8
+        //    is carried. Support 6 stays open. The edges stay 1-2 and 4-5.
         // 4. A document that writes diagnostic-line, or the oracle-skipped
         //    mutation, identifies claim 8 as support-missing.
         let root = crate::converge::native_store::private_hold_dir();
@@ -314,6 +354,28 @@ mod tests {
             .expect("substituted");
         assert_eq!(field(&substituted, "missing"), "claim 8 support-missing");
         crate::stage_one::execute_for("pine-glow-9").expect("stage owner");
+        let exe = std::env::current_exe().expect("exe");
+        let child = std::process::Command::new(&exe)
+            .env("LC11_BOND_CHILD", "1")
+            .env("LC11_BOND_ROOT", &root)
+            .arg("--exact")
+            .arg(
+                "prove_command::prove_complete::tests::complete_evidence_carries_claim_8_and_names_the_open_support",
+            )
+            .arg("--nocapture")
+            .output()
+            .expect("fresh process");
+        let child_out = String::from_utf8_lossy(&child.stdout);
+        let child_err = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success(),
+            "fresh process status {}\n{child_out}\n{child_err}",
+            child.status
+        );
+        assert!(child_out.contains("FRESH_HAS_CLAIM_8 0"));
+        assert!(child_out.contains("FRESH_HAS_SUPPORT_6 1"));
+        assert!(child_out.contains("FRESH_DIAGNOSTIC claim 8 support-missing"));
+        println!("FRESH_CHILD_OK");
         let genuine = ProveCommandLib::new()
             .run(&argv(&[
                 "prove",
