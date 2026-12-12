@@ -5,16 +5,18 @@
 
 //! `sim prove complete` reads one evidence document and calls the owner.
 //!
-//! The occurrence is a field of that document. The command does not take
-//! it as a separate argument. Claim 8's line is admitted only when the
-//! stage owner recorded a stage-one bond for that occurrence. A stage line
-//! written in the document does not replace that bond. Support edges are
-//! read and reported, and they do not decide claim 8. `derive_completion`
-//! stays pure. This command selects the recorded line and `complete_native`
+//! One succession block is both the log and the occurrence. The occurrence
+//! is the SHA-256 of that block. An occurrence field or a log field is
+//! refused. Claim 8's line is admitted only when the stage owner recorded
+//! a stage-one bond for that occurrence. A stage line written in the
+//! document does not replace that bond. Support edges are read and
+//! reported, and they do not decide claim 8. `derive_completion` stays
+//! pure. This command selects the recorded line and `complete_native`
 //! attaches the cleanup hold.
 
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
 
 use super::stage_evidence;
@@ -30,14 +32,14 @@ struct Document {
     occurrence: String,
     stage: Option<String>,
     edges: Vec<(u8, u8)>,
-    log: Option<String>,
+    log: String,
 }
 
 /// Reads `document` and returns the completion owner's result.
 ///
 /// # Errors
 /// Returns an error when the document is not the completion evidence header
-/// or omits the occurrence.
+/// or omits the succession block.
 pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     let document = parse(document)?;
     let Some(stage) = selected_stage(&document) else {
@@ -49,11 +51,8 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
             }]),
         ));
     };
-    let fresh = match &document.log {
-        Some(log) => crate::completion::native_bundle_from_log(log)
-            .map_err(|_| WorldError::Qualification("usage".to_owned()))?,
-        None => Datum::Nil,
-    };
+    let fresh = crate::completion::native_bundle_from_log(&document.log)
+        .map_err(|_| WorldError::Qualification("usage".to_owned()))?;
     let world = WorldSealId {
         value: document.occurrence.clone(),
     };
@@ -112,46 +111,70 @@ fn parse(document: &str) -> Result<Document, WorldError> {
     if lines.next().unwrap_or("").trim() != HEADER {
         return Err(usage());
     }
-    let mut occurrence = None;
     let mut stage = None;
     let mut edges = Vec::new();
-    let mut log = None;
+    let mut body: Option<Vec<String>> = None;
+    let mut open = false;
     for line in lines {
-        let line = line.trim();
-        if line.is_empty() {
+        if open {
+            if line == "." {
+                open = false;
+                continue;
+            }
+            let Some(rows) = body.as_mut() else {
+                return Err(usage());
+            };
+            rows.push(line.to_owned());
             continue;
         }
-        if let Some(token) = line.strip_prefix("occurrence ") {
-            if occurrence.is_some() || !stage_evidence::is_token(token) {
+        let field = line.trim();
+        if field.is_empty() {
+            continue;
+        }
+        if field == "succession" {
+            if body.is_some() {
                 return Err(usage());
             }
-            occurrence = Some(token.to_owned());
-        } else if let Some(text) = line.strip_prefix("stage-evidence ") {
-            if stage.is_some() || text.is_empty() || text.contains('\n') {
+            body = Some(Vec::new());
+            open = true;
+            continue;
+        }
+        if field.starts_with("occurrence ") || field.starts_with("log ") {
+            return Err(usage());
+        }
+        if let Some(text) = field.strip_prefix("stage-evidence ") {
+            if stage.is_some() || text.is_empty() {
                 return Err(usage());
             }
             stage = Some(text.to_owned());
-        } else if let Some(pair) = line.strip_prefix("edge ") {
+        } else if let Some(pair) = field.strip_prefix("edge ") {
             edges.push(edge(pair)?);
-        } else if let Some(text) = line.strip_prefix("log ") {
-            if log.is_some() || text.is_empty() {
-                return Err(usage());
-            }
-            log = Some(text.to_owned());
         } else {
             return Err(usage());
         }
     }
-    let Some(occurrence) = occurrence else {
+    if open {
+        return Err(usage());
+    }
+    let Some(rows) = body else {
         return Err(usage());
     };
     edges.sort_unstable();
+    let log = format!("{}\n", rows.join("\n"));
+    let occurrence = succession_id(&log);
+    if !stage_evidence::is_token(&occurrence) {
+        return Err(usage());
+    }
     Ok(Document {
         occurrence,
         stage,
         edges,
         log,
     })
+}
+
+fn succession_id(log: &str) -> String {
+    hex(Sha256::digest(log.as_bytes()).as_slice())
 }
 
 fn selected_stage(document: &Document) -> Option<String> {
@@ -183,6 +206,16 @@ fn edge(pair: &str) -> Result<(u8, u8), WorldError> {
 
 fn usage() -> WorldError {
     WorldError::Qualification("usage".to_owned())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
 fn report(document: &Document, derived: Result<CompletionSeal, Vec<CompletionGap>>) -> Datum {
@@ -240,6 +273,11 @@ mod tests {
 
     use super::super::ProveCommandLib;
     use super::super::stage_evidence;
+    use super::succession_id;
+
+    const GENUINE_LOG: &str =
+        "CHANGE_TEXT pine-glow-9 bramble cedar/lane observed amber\nWORLD_VERSION 1\n";
+    const FIXTURE_LOG: &str = "WORLD_VERSION 1\n";
 
     struct ClearRoot;
 
@@ -253,13 +291,29 @@ mod tests {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
-    fn document(occurrence: &str, stage: Option<&str>) -> String {
-        let mut text = format!("sim-world-completion-evidence-v1\noccurrence {occurrence}\n");
+    fn document(log: &str, stage: Option<&str>) -> String {
+        let mut text = String::from("sim-world-completion-evidence-v1\nsuccession\n");
+        text.push_str(log);
+        text.push('.');
+        text.push('\n');
         if let Some(stage) = stage {
-            text.push_str(&format!("stage-evidence {stage}\n"));
+            text.push_str("stage-evidence ");
+            text.push_str(stage);
+            text.push('\n');
         }
-        text.push_str("edge 4 5\nedge 1 2\nlog WORLD_VERSION 1\n");
+        text.push_str("edge 4 5\nedge 1 2\n");
         text
+    }
+
+    fn independent() -> String {
+        "sim-world-completion-evidence-v1\noccurrence pine-glow-9\nedge 4 5\nedge 1 2\nlog WORLD_VERSION 1\n"
+            .to_owned()
+    }
+
+    fn run(document: &str) -> Datum {
+        ProveCommandLib::new()
+            .run(&argv(&["prove", "complete", document]))
+            .expect("complete")
     }
 
     fn field(value: &Datum, name: &str) -> String {
@@ -288,40 +342,42 @@ mod tests {
             .run(&argv(&["prove", "complete", "sim-world-proof-view-v1"]))
             .expect_err("view");
         assert!(view.to_string().contains("usage"));
+        let split = ProveCommandLib::new()
+            .run(&argv(&["prove", "complete", &independent()]))
+            .expect_err("independent fields");
+        assert!(split.to_string().contains("usage"));
     }
 
     fn fresh_process(root: &std::path::Path) {
         let _clear = ClearRoot;
         crate::stage_one::set_stage_observation_root(Some(root.to_path_buf()));
-        let genuine = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", None),
-            ]))
-            .expect("fresh genuine");
-        let diagnostic = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", Some("diagnostic-line")),
-            ]))
-            .expect("fresh diagnostic");
+        let genuine = run(&document(GENUINE_LOG, None));
+        let diagnostic = run(&document(GENUINE_LOG, Some("diagnostic-line")));
+        let fixture = run(&document(FIXTURE_LOG, None));
         let missing = field(&genuine, "missing");
         let claim_8 = missing.lines().any(|line| line.starts_with("claim 8 "));
         let support_6 = missing.lines().any(|line| line == "claim 6 support-6");
-        assert_eq!(field(&genuine, "occurrence"), "pine-glow-9");
+        let support_9 = missing.lines().any(|line| line == "claim 20 support-9");
+        assert_eq!(field(&genuine, "occurrence"), succession_id(GENUINE_LOG));
+        assert_ne!(field(&fixture, "occurrence"), succession_id(GENUINE_LOG));
         assert_eq!(field(&genuine, "edges"), "1-2 4-5");
         assert_eq!(field(&genuine, "domain"), "");
         assert!(support_6);
+        assert!(support_9);
         assert!(!claim_8);
         assert_eq!(field(&diagnostic, "missing"), "claim 8 support-missing");
+        assert_eq!(field(&fixture, "missing"), "claim 8 support-missing");
         println!("FRESH_DOMAIN {}", field(&genuine, "domain"));
         println!("FRESH_HAS_SUPPORT_6 {}", u8::from(support_6));
+        println!("FRESH_HAS_SUPPORT_9 {}", u8::from(support_9));
         println!("FRESH_HAS_CLAIM_8 {}", u8::from(claim_8));
         println!(
             "FRESH_DIAGNOSTIC {}",
             field(&diagnostic, "missing").replace('\n', " ")
+        );
+        println!(
+            "FRESH_FIXTURE {}",
+            field(&fixture, "missing").replace('\n', " ")
         );
     }
 
@@ -333,27 +389,27 @@ mod tests {
             return;
         }
         // Prediction, written before the run.
-        // 1. The command reads occurrence pine-glow-9 from the document.
-        // 2. Before execute_for, no stage-one bond is recorded. A document
-        //    that writes the assay line identifies claim 8 as support-missing.
-        // 3. execute_for records the bond. A second process, with an empty
-        //    bond registry, reads that file and omits the stage line. Claim 8
-        //    is carried. Support 6 stays open. The edges stay 1-2 and 4-5.
-        // 4. A document that writes diagnostic-line, or the oracle-skipped
-        //    mutation, identifies claim 8 as support-missing.
+        // 1. The occurrence is the SHA-256 of the succession block. That
+        //    same block is the log. An occurrence field beside a log field
+        //    is usage, including after a genuine bond exists.
+        // 2. Before execute_for, no stage-one bond is recorded. The genuine
+        //    succession document identifies claim 8 as support-missing.
+        // 3. execute_for records the bond for that digest. A second process,
+        //    with an empty bond registry, reads that file and does not call
+        //    execute_for. Claim 8 is carried. Support 6 and support 9 stay
+        //    open. The edges stay 1-2 and 4-5. The domain stays empty.
+        // 4. A succession block of only WORLD_VERSION 1 is a different
+        //    digest. Claim 8 stays support-missing.
+        // 5. diagnostic-line and the oracle-skipped mutation identify claim
+        //    8 as support-missing.
+        let occurrence = succession_id(GENUINE_LOG);
         let root = crate::converge::native_store::private_hold_dir();
         let _clear = ClearRoot;
         crate::stage_one::set_stage_observation_root(Some(root.clone()));
-        let genuine_stage = stage_evidence::line("pine-glow-9");
-        let substituted = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", Some(&genuine_stage)),
-            ]))
-            .expect("substituted");
+        let genuine_stage = stage_evidence::line(&occurrence);
+        let substituted = run(&document(GENUINE_LOG, Some(&genuine_stage)));
         assert_eq!(field(&substituted, "missing"), "claim 8 support-missing");
-        crate::stage_one::execute_for("pine-glow-9").expect("stage owner");
+        crate::stage_one::execute_for(&occurrence).expect("stage owner");
         let exe = std::env::current_exe().expect("exe");
         let child = std::process::Command::new(&exe)
             .env("LC11_BOND_CHILD", "1")
@@ -374,42 +430,33 @@ mod tests {
         );
         assert!(child_out.contains("FRESH_HAS_CLAIM_8 0"));
         assert!(child_out.contains("FRESH_HAS_SUPPORT_6 1"));
+        assert!(child_out.contains("FRESH_HAS_SUPPORT_9 1"));
         assert!(child_out.contains("FRESH_DIAGNOSTIC claim 8 support-missing"));
+        assert!(child_out.contains("FRESH_FIXTURE claim 8 support-missing"));
         println!("FRESH_CHILD_OK");
-        let genuine = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", None),
-            ]))
-            .expect("genuine");
-        let diagnostic = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", Some("diagnostic-line")),
-            ]))
-            .expect("diagnostic");
-        let occurrence = field(&genuine, "occurrence");
+        let refused = ProveCommandLib::new()
+            .run(&argv(&["prove", "complete", &independent()]))
+            .expect_err("independent after the bond");
+        assert!(refused.to_string().contains("usage"));
+        let genuine = run(&document(GENUINE_LOG, None));
+        let diagnostic = run(&document(GENUINE_LOG, Some("diagnostic-line")));
+        let fixture = run(&document(FIXTURE_LOG, None));
         let edges = field(&genuine, "edges");
         let missing = field(&genuine, "missing");
-        assert_eq!(occurrence, "pine-glow-9");
+        assert_eq!(field(&genuine, "occurrence"), occurrence);
         assert_eq!(edges, "1-2 4-5");
         assert_eq!(field(&genuine, "domain"), "");
         assert!(missing.lines().any(|line| line == "claim 6 support-6"));
+        assert!(missing.lines().any(|line| line == "claim 20 support-9"));
         assert!(missing.lines().all(|line| !line.starts_with("claim 8 ")));
         assert_eq!(field(&diagnostic, "occurrence"), occurrence);
         assert_eq!(field(&diagnostic, "edges"), edges);
         assert_eq!(field(&diagnostic, "domain"), "");
         assert_eq!(field(&diagnostic, "missing"), "claim 8 support-missing");
+        assert_ne!(field(&fixture, "occurrence"), occurrence);
+        assert_eq!(field(&fixture, "missing"), "claim 8 support-missing");
         let skipped = genuine_stage.replace("oracle-reviewed", "oracle-skipped");
-        let mutated = ProveCommandLib::new()
-            .run(&argv(&[
-                "prove",
-                "complete",
-                &document("pine-glow-9", Some(&skipped)),
-            ]))
-            .expect("mutated");
+        let mutated = run(&document(GENUINE_LOG, Some(&skipped)));
         assert_eq!(field(&mutated, "occurrence"), occurrence);
         assert_eq!(field(&mutated, "edges"), edges);
         assert_eq!(field(&mutated, "missing"), "claim 8 support-missing");
@@ -428,5 +475,6 @@ mod tests {
             "CANDIDATE_DIAGNOSTIC_MISSING {}",
             field(&diagnostic, "missing")
         );
+        println!("CANDIDATE_FIXTURE_MISSING {}", field(&fixture, "missing"));
     }
 }
