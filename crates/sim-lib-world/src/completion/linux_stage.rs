@@ -7,11 +7,12 @@
 //!
 //! The completion caller passes the stage-one run and the cold run it
 //! already checked. A succession-log line is not that observation. A
-//! missing observation, a refused mutant, or a floor miss is the same gap.
+//! constructed proof with the same floors is not that observation either.
+//! A missing observation, a refused mutant, or a floor miss is the same gap.
 
 use super::super::CompletionGap;
 use crate::cold_stage::ColdStage;
-use crate::stage_one::StageOne;
+use crate::stage_one::{ExecutionBond, StageOne};
 
 /// Stage-one run the owner checked, with the mutant outcomes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -22,16 +23,30 @@ pub struct StageOneObservation {
     pub scope: String,
     /// Numbers and review roles `stage_one::execute` returned.
     pub stage: StageOne,
-    /// `copied_prediction_is_refused` returned `Ok`.
-    pub copied_refused: bool,
-    /// `same_role_is_refused` returned `Ok`.
-    pub roles_refused: bool,
-    /// `unreviewed_freeze_is_refused` returned `Ok`.
-    pub freeze_refused: bool,
-    /// `short_bound_is_refused` returned `Ok`.
-    pub short_bound_refused: bool,
-    /// `swapped_set_is_refused` returned `Ok`.
-    pub swapped_refused: bool,
+    /// Bond `copied_prediction_is_refused` issued.
+    pub copied_refused: ExecutionBond,
+    /// Bond `same_role_is_refused` issued.
+    pub roles_refused: ExecutionBond,
+    /// Bond `unreviewed_freeze_is_refused` issued.
+    pub freeze_refused: ExecutionBond,
+    /// Bond `short_bound_is_refused` issued.
+    pub short_bound_refused: ExecutionBond,
+    /// Bond `swapped_set_is_refused` issued.
+    pub swapped_refused: ExecutionBond,
+}
+
+impl StageOneObservation {
+    /// Reports whether each mutant refusal still carries the bond that call issued.
+    #[must_use]
+    pub fn refusals_hold(&self) -> bool {
+        self.copied_refused.matches(crate::stage_one::COPIED_BODY)
+            && self.roles_refused.matches(crate::stage_one::ROLES_BODY)
+            && self.freeze_refused.matches(crate::stage_one::FREEZE_BODY)
+            && self
+                .short_bound_refused
+                .matches(crate::stage_one::SHORT_BODY)
+            && self.swapped_refused.matches(crate::stage_one::SWAPPED_BODY)
+    }
 }
 
 /// Cold run the owner checked, with the mutant outcomes.
@@ -43,10 +58,20 @@ pub struct ColdStageObservation {
     pub scope: String,
     /// Numbers `cold_stage::execute` returned.
     pub stage: ColdStage,
-    /// `scripted_receipt_is_refused` returned `Ok`.
-    pub scripted_refused: bool,
-    /// `contradictory_basis_is_false_reuse` returned `Ok`.
-    pub basis_refused: bool,
+    /// Bond `scripted_receipt_is_refused` issued.
+    pub scripted_refused: ExecutionBond,
+    /// Bond `contradictory_basis_is_false_reuse` issued.
+    pub basis_refused: ExecutionBond,
+}
+
+impl ColdStageObservation {
+    /// Reports whether each mutant refusal still carries the bond that call issued.
+    #[must_use]
+    pub fn refusals_hold(&self) -> bool {
+        self.scripted_refused
+            .matches(crate::cold_stage::SCRIPTED_BODY)
+            && self.basis_refused.matches(crate::cold_stage::BASIS_BODY)
+    }
 }
 
 /// Both owner observations support 6 requires together.
@@ -63,7 +88,7 @@ impl NativeStageProof {
     #[must_use]
     pub fn digest_token(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.stage_one.claim,
             self.stage_one.scope,
             self.stage_one.stage.subject,
@@ -74,11 +99,12 @@ impl NativeStageProof {
             self.stage_one.stage.d2,
             self.stage_one.stage.d4,
             self.stage_one.stage.frozen,
-            self.stage_one.copied_refused,
-            self.stage_one.roles_refused,
-            self.stage_one.freeze_refused,
-            self.stage_one.short_bound_refused,
-            self.stage_one.swapped_refused,
+            self.stage_one.stage.bond_hex(),
+            self.stage_one.copied_refused.encode(),
+            self.stage_one.roles_refused.encode(),
+            self.stage_one.freeze_refused.encode(),
+            self.stage_one.short_bound_refused.encode(),
+            self.stage_one.swapped_refused.encode(),
             self.cold.claim,
             self.cold.scope,
             self.cold.stage.denominator,
@@ -87,12 +113,16 @@ impl NativeStageProof {
             self.cold.stage.d2,
             self.cold.stage.d4,
             self.cold.stage.reuse_disabled,
-            self.cold.scripted_refused,
-            self.cold.basis_refused,
+            self.cold.stage.bond_hex(),
+            self.cold.scripted_refused.encode(),
+            self.cold.basis_refused.encode(),
         )
     }
 
-    /// Inverse of `digest_token` for a process that already ran both stages.
+    /// Inverse of `digest_token` when the token still carries both execution bonds.
+    ///
+    /// A floors string, or a bond that does not match the executed fields,
+    /// is not that token.
     #[must_use]
     pub fn parse_token(token: &str) -> Option<Self> {
         let mut parts = token.split(':');
@@ -100,38 +130,42 @@ impl NativeStageProof {
             stage_one: StageOneObservation {
                 claim: parts.next()?.parse().ok()?,
                 scope: parts.next()?.to_owned(),
-                stage: StageOne {
-                    subject: parts.next()?.to_owned(),
-                    author: parts.next()?.to_owned(),
-                    reviewer: parts.next()?.to_owned(),
-                    denominator: parts.next()?.parse().ok()?,
-                    d1: parts.next()?.parse().ok()?,
-                    d2: parts.next()?.parse().ok()?,
-                    d4: parts.next()?.parse().ok()?,
-                    frozen: flag(parts.next()?)?,
-                },
-                copied_refused: flag(parts.next()?)?,
-                roles_refused: flag(parts.next()?)?,
-                freeze_refused: flag(parts.next()?)?,
-                short_bound_refused: flag(parts.next()?)?,
-                swapped_refused: flag(parts.next()?)?,
+                stage: StageOne::rehydrate(
+                    crate::stage_one::StageDraft {
+                        subject: parts.next()?.to_owned(),
+                        author: parts.next()?.to_owned(),
+                        reviewer: parts.next()?.to_owned(),
+                        denominator: parts.next()?.parse().ok()?,
+                        d1: parts.next()?.parse().ok()?,
+                        d2: parts.next()?.parse().ok()?,
+                        d4: parts.next()?.parse().ok()?,
+                        frozen: flag(parts.next()?)?,
+                    },
+                    parts.next()?,
+                )?,
+                copied_refused: ExecutionBond::decode(parts.next()?)?,
+                roles_refused: ExecutionBond::decode(parts.next()?)?,
+                freeze_refused: ExecutionBond::decode(parts.next()?)?,
+                short_bound_refused: ExecutionBond::decode(parts.next()?)?,
+                swapped_refused: ExecutionBond::decode(parts.next()?)?,
             },
             cold: ColdStageObservation {
                 claim: parts.next()?.parse().ok()?,
                 scope: parts.next()?.to_owned(),
-                stage: ColdStage {
-                    denominator: parts.next()?.parse().ok()?,
-                    false_reuse: parts.next()?.parse().ok()?,
-                    d1: parts.next()?.parse().ok()?,
-                    d2: parts.next()?.parse().ok()?,
-                    d4: parts.next()?.parse().ok()?,
-                    reuse_disabled: flag(parts.next()?)?,
-                },
-                scripted_refused: flag(parts.next()?)?,
-                basis_refused: flag(parts.next()?)?,
+                stage: ColdStage::rehydrate(
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse().ok()?,
+                    flag(parts.next()?)?,
+                    parts.next()?,
+                )?,
+                scripted_refused: ExecutionBond::decode(parts.next()?)?,
+                basis_refused: ExecutionBond::decode(parts.next()?)?,
             },
         };
-        parts.next().is_none().then_some(proof)
+        (parts.next().is_none() && holds(&proof)).then_some(proof)
     }
 }
 
@@ -143,7 +177,11 @@ fn flag(value: &str) -> Option<bool> {
     }
 }
 
-/// Refuses a native bundle whose owner did not pass both stage observations.
+/// Refuses support 6 unless both observations carry the bonds execute issued.
+///
+/// A missing proof, a floor miss, a refused mutant, or a bond that does not
+/// match those executions is claim 6, reason `support-6`. A matching log
+/// line does not clear that gap.
 pub(super) fn support(proof: Option<&NativeStageProof>, gaps: &mut Vec<CompletionGap>) {
     if !proof.is_some_and(holds) {
         gaps.push(CompletionGap {
@@ -158,6 +196,8 @@ fn holds(proof: &NativeStageProof) -> bool {
     let cold = &proof.cold.stage;
     proof.stage_one.claim == 8
         && proof.stage_one.scope == "completion/stage-one"
+        && stage.execution_holds()
+        && proof.stage_one.refusals_hold()
         && stage.denominator == 40
         && stage.d1 == 10_000
         && stage.d2 >= 9_500
@@ -167,21 +207,16 @@ fn holds(proof: &NativeStageProof) -> bool {
         && hex64(&stage.reviewer)
         && hex64(&stage.subject)
         && stage.author != stage.reviewer
-        && proof.stage_one.copied_refused
-        && proof.stage_one.roles_refused
-        && proof.stage_one.freeze_refused
-        && proof.stage_one.short_bound_refused
-        && proof.stage_one.swapped_refused
         && proof.cold.claim == 9
         && proof.cold.scope == "completion/cold-stage"
+        && cold.execution_holds()
+        && proof.cold.refusals_hold()
         && cold.denominator == 29
         && cold.false_reuse == 0
         && cold.d1 == 10_000
         && cold.d2 == 9_500
         && cold.d4 == 7_000
         && cold.reuse_disabled
-        && proof.cold.scripted_refused
-        && proof.cold.basis_refused
 }
 
 fn hex64(value: &str) -> bool {

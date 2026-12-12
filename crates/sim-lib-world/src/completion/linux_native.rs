@@ -9,7 +9,8 @@
 //! bundle is built from the guest succession log. Qualification reads
 //! those records, including a failed attempt in that pass. It does not
 //! trust a counter the fresh command printed on its own. Support 6 reads
-//! the owner stage observation. A log line does not supply that observation.
+//! the owner stage observation. A log line or a constructed proof does not
+//! supply that observation.
 
 use sim_kernel::{Datum, Symbol};
 

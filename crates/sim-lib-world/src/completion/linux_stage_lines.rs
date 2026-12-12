@@ -33,32 +33,38 @@ pub(super) fn observed_proof() -> NativeStageProof {
     PROOF
         .get_or_init(|| {
             let stage = crate::stage_one::execute().expect("stage one");
-            crate::stage_one::copied_prediction_is_refused("affected conclusion/01")
-                .expect("copied prediction");
-            crate::stage_one::same_role_is_refused().expect("same role");
-            crate::stage_one::unreviewed_freeze_is_refused().expect("unreviewed freeze");
-            crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000).expect("short bound");
-            crate::stage_one::swapped_set_is_refused().expect("swapped set");
+            let copied_refused =
+                crate::stage_one::copied_prediction_is_refused("affected conclusion/01")
+                    .expect("copied prediction");
+            let roles_refused = crate::stage_one::same_role_is_refused().expect("same role");
+            let freeze_refused =
+                crate::stage_one::unreviewed_freeze_is_refused().expect("unreviewed freeze");
+            let short_bound_refused =
+                crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000)
+                    .expect("short bound");
+            let swapped_refused = crate::stage_one::swapped_set_is_refused().expect("swapped set");
             let cold = crate::cold_stage::execute().expect("cold stage");
-            crate::cold_stage::scripted_receipt_is_refused("conclusion/01").expect("scripted");
-            crate::cold_stage::contradictory_basis_is_false_reuse().expect("basis");
+            let scripted_refused =
+                crate::cold_stage::scripted_receipt_is_refused("conclusion/01").expect("scripted");
+            let basis_refused =
+                crate::cold_stage::contradictory_basis_is_false_reuse().expect("basis");
             NativeStageProof {
                 stage_one: StageOneObservation {
                     claim: 8,
                     scope: "completion/stage-one".to_owned(),
                     stage,
-                    copied_refused: true,
-                    roles_refused: true,
-                    freeze_refused: true,
-                    short_bound_refused: true,
-                    swapped_refused: true,
+                    copied_refused,
+                    roles_refused,
+                    freeze_refused,
+                    short_bound_refused,
+                    swapped_refused,
                 },
                 cold: ColdStageObservation {
                     claim: 9,
                     scope: "completion/cold-stage".to_owned(),
                     stage: cold,
-                    scripted_refused: true,
-                    basis_refused: true,
+                    scripted_refused,
+                    basis_refused,
                 },
             }
         })
@@ -105,7 +111,7 @@ fn matching_stage_text_does_not_clear_a_missing_observation() {
 #[test]
 fn a_refused_observation_stays_a_gap_when_the_log_matches() {
     let mut proof = observed_proof();
-    proof.stage_one.copied_refused = false;
+    proof.stage_one.copied_refused = crate::stage_one::ExecutionBond::invalid();
     let mut inputs = super::linux_native_tests::native_inputs(&forged_stage_log());
     inputs.2.stages = Some(proof);
     let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
@@ -115,4 +121,131 @@ fn a_refused_observation_stays_a_gap_when_the_log_matches() {
             .any(|gap| gap.claim == 6 && gap.reason == "support-6"),
         "{gaps:?}"
     );
+}
+
+#[test]
+fn a_constructed_proof_with_the_same_floors_does_not_seal() {
+    let proof = constructed_proof();
+    assert!(!proof.stage_one.stage.execution_holds());
+    assert!(!proof.stage_one.refusals_hold());
+    assert!(!proof.cold.stage.execution_holds());
+    assert!(!proof.cold.refusals_hold());
+    assert!(super::super::NativeStageProof::parse_token(&proof.digest_token()).is_none());
+    let mut inputs = super::linux_native_tests::native_inputs(&forged_stage_log());
+    inputs.2.stages = Some(proof);
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("a constructed proof is not the execution");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.claim == 6 && gap.reason == "support-6"),
+        "{gaps:?}"
+    );
+}
+
+fn constructed_proof() -> NativeStageProof {
+    let stage = crate::stage_one::StageOne::rehydrate(
+        crate::stage_one::StageDraft {
+            subject: hex('a'),
+            denominator: 40,
+            author: hex('b'),
+            reviewer: hex('c'),
+            d1: 10_000,
+            d2: 9_500,
+            d4: 7_000,
+            frozen: true,
+        },
+        &"0".repeat(64),
+    )
+    .expect("stage draft");
+    let cold =
+        crate::cold_stage::ColdStage::rehydrate(29, 0, 10_000, 9_500, 7_000, true, &"0".repeat(64))
+            .expect("cold draft");
+    let bond = crate::stage_one::ExecutionBond::invalid();
+    NativeStageProof {
+        stage_one: StageOneObservation {
+            claim: 8,
+            scope: "completion/stage-one".to_owned(),
+            stage,
+            copied_refused: bond,
+            roles_refused: bond,
+            freeze_refused: bond,
+            short_bound_refused: bond,
+            swapped_refused: bond,
+        },
+        cold: ColdStageObservation {
+            claim: 9,
+            scope: "completion/cold-stage".to_owned(),
+            stage: cold,
+            scripted_refused: bond,
+            basis_refused: bond,
+        },
+    }
+}
+
+fn hex(byte: char) -> String {
+    byte.to_string().repeat(64)
+}
+
+#[test]
+fn an_issued_bond_round_trips_through_the_stage_token() {
+    let proof = issued_proof();
+    assert_eq!(
+        super::super::NativeStageProof::parse_token(&proof.digest_token()).as_ref(),
+        Some(&proof)
+    );
+}
+
+fn issued_proof() -> NativeStageProof {
+    let subject = hex('a');
+    let author = hex('b');
+    let reviewer = hex('c');
+    let stage_body = format!("stage-one|{subject}|40|{author}|{reviewer}|10000|9500|7000|true");
+    let stage = crate::stage_one::StageOne::rehydrate(
+        crate::stage_one::StageDraft {
+            subject,
+            denominator: 40,
+            author,
+            reviewer,
+            d1: 10_000,
+            d2: 9_500,
+            d4: 7_000,
+            frozen: true,
+        },
+        &crate::stage_one::ExecutionBond::issue(&stage_body).encode(),
+    )
+    .expect("stage draft");
+    let cold_body = "cold-stage|29|0|10000|9500|7000|true";
+    let cold = crate::cold_stage::ColdStage::rehydrate(
+        29,
+        0,
+        10_000,
+        9_500,
+        7_000,
+        true,
+        &crate::stage_one::ExecutionBond::issue(cold_body).encode(),
+    )
+    .expect("cold draft");
+    NativeStageProof {
+        stage_one: StageOneObservation {
+            claim: 8,
+            scope: "completion/stage-one".to_owned(),
+            stage,
+            copied_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::COPIED_BODY),
+            roles_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::ROLES_BODY),
+            freeze_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::FREEZE_BODY),
+            short_bound_refused: crate::stage_one::ExecutionBond::issue(
+                crate::stage_one::SHORT_BODY,
+            ),
+            swapped_refused: crate::stage_one::ExecutionBond::issue(crate::stage_one::SWAPPED_BODY),
+        },
+        cold: ColdStageObservation {
+            claim: 9,
+            scope: "completion/cold-stage".to_owned(),
+            stage: cold,
+            scripted_refused: crate::stage_one::ExecutionBond::issue(
+                crate::cold_stage::SCRIPTED_BODY,
+            ),
+            basis_refused: crate::stage_one::ExecutionBond::issue(crate::cold_stage::BASIS_BODY),
+        },
+    }
 }
