@@ -7,10 +7,11 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use sim_kernel::Datum;
 
-use super::super::{LinuxBoundary, SealDomain, derive_completion, native_bundle_from_log};
+use super::super::{LinuxBoundary, SealDomain, native_bundle_from_log};
 use super::proved;
 
 const TEST: &str = "completion::tests::named_delivery_trial::a_named_delivery_replay_credits_its_own_change_and_refuses_the_other";
@@ -71,11 +72,36 @@ fn a_named_delivery_replay_credits_its_own_change_and_refuses_the_other() {
     assert!(body_b.contains(CHANGE_B) && !body_b.contains(CHANGE_A));
     let file_a = root.join(format!("replay-{CHANGE_A}.body"));
     let file_b = root.join(format!("replay-{CHANGE_B}.body"));
-    let proof = super::linux_stage_lines::observed_proof();
+    let _clear = ClearObservationRoot;
+    crate::stage_one::set_stage_observation_root(Some(root.clone()));
+    let proof = super::linux_stage_lines::issue_observed_proof("world-final");
+    let other = super::linux_stage_lines::issue_observed_proof("other-occurrence");
+    crate::stage_one::set_stage_observation_root(None);
     let proof_token = proof.digest_token();
+    let other_token = other.digest_token();
     assert_eq!(
         super::super::NativeStageProof::parse_token(&proof_token).as_ref(),
         Some(&proof)
+    );
+    assert_ne!(
+        proof.stage_one.stage.occurrence,
+        other.stage_one.stage.occurrence
+    );
+    let (silence, fast) = silence_line(&root, CHANGE_A, &file_a, &proof_token);
+    assert!(
+        silence.starts_with("REFUSE ")
+            && silence.contains("support-9")
+            && silence.contains("PARSED"),
+        "five-second silence did not leave support 9\n{silence}"
+    );
+    let fast_max: u128 = fast
+        .strip_prefix("max=")
+        .unwrap_or(&fast)
+        .parse()
+        .expect("fast max");
+    assert!(
+        fast_max < 5_000_000_000,
+        "later acquisition of the same lock was not fast\n{fast}"
     );
 
     let mut first_round = Vec::new();
@@ -106,6 +132,12 @@ fn a_named_delivery_replay_credits_its_own_change_and_refuses_the_other() {
             derive_line(&root, CHANGE_B, &file_a, &proof_token),
             CHANGE_B,
         ));
+        round.push(expect_other(derive_line(
+            &root,
+            CHANGE_A,
+            &file_a,
+            &other_token,
+        )));
     }
     assert_eq!(first_round, second_round, "the repeated trial changed");
     for (index, line) in first_round.iter().enumerate() {
@@ -166,14 +198,28 @@ fn child_derive() {
     inputs.2.fresh = native_bundle_from_log(&log).expect("native bundle");
     inputs.2.linux = LinuxBoundary::Native;
     let token = std::env::var("SIM_WORLD_STAGE_PROOF").expect("stage proof");
-    assert!(
-        super::super::NativeStageProof::parse_token(&token).is_none(),
-        "a fresh process accepted the stage token"
-    );
-    inputs.2.stages = None;
+    let parsed = super::super::NativeStageProof::parse_token(&token);
+    let mark = if parsed.is_some() {
+        "PARSED"
+    } else {
+        "MISSING"
+    };
+    let pause = if std::env::var_os("SIM_WORLD_CLEANUP_SILENCE").is_some() {
+        Duration::from_secs(5)
+    } else {
+        Duration::ZERO
+    };
     inputs.1.artifacts[0].postimage = POSTIMAGE.to_owned();
     inputs.4[0].scope = "linux".to_owned();
-    match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
+    match crate::ProveCommandLib::complete_native(
+        &inputs.0,
+        &inputs.1,
+        &inputs.2,
+        &inputs.3,
+        &inputs.4,
+        parsed.as_ref(),
+        pause,
+    ) {
         Ok(seal) => {
             assert_eq!(seal.domain, SealDomain::LinuxNative);
             let supports = seal
@@ -187,7 +233,7 @@ fn child_derive() {
                 })
                 .unwrap_or_else(|| "none".to_owned());
             println!(
-                "TRIAL_DERIVE CREDIT domain={:?} supports={supports} digest={}",
+                "TRIAL_DERIVE CREDIT domain={:?} supports={supports} digest={} {mark}",
                 seal.domain, seal.digest.value
             );
         }
@@ -197,9 +243,17 @@ fn child_derive() {
                 .map(|gap| gap.reason.as_str())
                 .collect::<Vec<_>>()
                 .join("|");
-            println!("TRIAL_DERIVE REFUSE {reasons}");
+            println!("TRIAL_DERIVE REFUSE {reasons} {mark}");
         }
     }
+    if pause.is_zero() {
+        return;
+    }
+    let intervals =
+        crate::converge::native_store::measure_lock_hold(&journal_dir(), Duration::ZERO)
+            .expect("later acquisition");
+    let max = intervals.iter().copied().max().unwrap_or(u128::MAX);
+    println!("TRIAL_FAST max={max}");
 }
 
 fn child_recover() {
@@ -251,6 +305,26 @@ fn replay(dir: &Path, change: &str) -> String {
     body
 }
 
+fn silence_line(dir: &Path, selection: &str, body: &Path, proof: &str) -> (String, String) {
+    let stdout = spawn(
+        dir,
+        "derive",
+        &[
+            ("SIM_WORLD_TRIAL_SELECTION", selection),
+            (
+                "SIM_WORLD_TRIAL_BODY_FILE",
+                body.to_str().expect("body path"),
+            ),
+            ("SIM_WORLD_STAGE_PROOF", proof),
+            ("SIM_WORLD_CLEANUP_SILENCE", "1"),
+        ],
+    );
+    (
+        marker(&stdout, "TRIAL_DERIVE "),
+        marker(&stdout, "TRIAL_FAST "),
+    )
+}
+
 fn derive_line(dir: &Path, selection: &str, body: &Path, proof: &str) -> String {
     marker(
         &spawn(
@@ -271,8 +345,8 @@ fn derive_line(dir: &Path, selection: &str, body: &Path, proof: &str) -> String 
 
 fn expect_own(line: String) -> String {
     assert!(
-        line.starts_with("REFUSE ") && line.contains("support-6"),
-        "own delivery lost the stage gap\n{line}"
+        line.starts_with("CREDIT ") && line.contains("PARSED"),
+        "own delivery was not credited from parsed stage evidence\n{line}"
     );
     assert!(
         !line.contains("delivery-replay:"),
@@ -284,7 +358,7 @@ fn expect_own(line: String) -> String {
 fn expect_refuse(line: String, selection: &str) -> String {
     let reason = format!("delivery-replay:{selection}");
     assert!(
-        line.starts_with("REFUSE ") && line.contains(&reason) && line.contains("support-6"),
+        line.starts_with("REFUSE ") && line.contains(&reason) && line.contains("PARSED"),
         "substituted delivery was not refused for {selection}\n{line}"
     );
     assert!(
@@ -292,6 +366,30 @@ fn expect_refuse(line: String, selection: &str) -> String {
         "substituted delivery was credited\n{line}"
     );
     line
+}
+
+fn expect_other(line: String) -> String {
+    assert!(
+        line.starts_with("REFUSE ") && line.contains("support-6") && line.contains("PARSED"),
+        "another occurrence cleared support 6 or did not parse\n{line}"
+    );
+    assert!(
+        !line.contains("delivery-replay:"),
+        "another occurrence was charged a replay gap\n{line}"
+    );
+    assert!(
+        !line.starts_with("CREDIT "),
+        "another occurrence was credited\n{line}"
+    );
+    line
+}
+
+struct ClearObservationRoot;
+
+impl Drop for ClearObservationRoot {
+    fn drop(&mut self) {
+        crate::stage_one::set_stage_observation_root(None);
+    }
 }
 
 fn recover_line(dir: &Path, change: &str) -> String {

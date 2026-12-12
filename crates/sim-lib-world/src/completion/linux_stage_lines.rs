@@ -44,7 +44,9 @@ pub(super) fn qualified_inputs() -> (
 fn shared_cleanup() -> super::super::NativeCleanup {
     static HELD: OnceLock<super::super::NativeCleanup> = OnceLock::new();
     HELD.get_or_init(|| {
-        super::super::observe_native_cleanup("world-final").expect("native cleanup")
+        super::super::native_cleanup::with_native_dir(|| {
+            super::super::observe_native_cleanup("world-final").expect("native cleanup")
+        })
     })
     .clone()
 }
@@ -52,44 +54,12 @@ fn shared_cleanup() -> super::super::NativeCleanup {
 pub(super) fn observed_proof() -> NativeStageProof {
     static PROOF: OnceLock<NativeStageProof> = OnceLock::new();
     PROOF
-        .get_or_init(|| {
-            let stage = crate::stage_one::execute_for("world-final").expect("stage one");
-            let copied_refused =
-                crate::stage_one::copied_prediction_is_refused("affected conclusion/01")
-                    .expect("copied prediction");
-            let roles_refused = crate::stage_one::same_role_is_refused().expect("same role");
-            let freeze_refused =
-                crate::stage_one::unreviewed_freeze_is_refused().expect("unreviewed freeze");
-            let short_bound_refused =
-                crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000)
-                    .expect("short bound");
-            let swapped_refused = crate::stage_one::swapped_set_is_refused().expect("swapped set");
-            let cold = crate::cold_stage::execute_for("world-final").expect("cold stage");
-            let scripted_refused =
-                crate::cold_stage::scripted_receipt_is_refused("conclusion/01").expect("scripted");
-            let basis_refused =
-                crate::cold_stage::contradictory_basis_is_false_reuse().expect("basis");
-            NativeStageProof {
-                stage_one: StageOneObservation {
-                    claim: 8,
-                    scope: "completion/stage-one".to_owned(),
-                    stage,
-                    copied_refused,
-                    roles_refused,
-                    freeze_refused,
-                    short_bound_refused,
-                    swapped_refused,
-                },
-                cold: ColdStageObservation {
-                    claim: 9,
-                    scope: "completion/cold-stage".to_owned(),
-                    stage: cold,
-                    scripted_refused,
-                    basis_refused,
-                },
-            }
-        })
+        .get_or_init(|| issue_observed_proof("world-final"))
         .clone()
+}
+
+pub(super) fn issue_observed_proof(occurrence: &str) -> NativeStageProof {
+    super::super::native_join::issue_for(occurrence).expect("stage owners")
 }
 
 fn forged_stage_log() -> String {
@@ -316,8 +286,9 @@ fn another_subjects_observation_stays_support_6() {
 #[test]
 fn a_cleanup_for_another_subject_keeps_support_9_open() {
     let mut inputs = qualified_inputs();
-    inputs.2.cleanup =
-        Some(super::super::observe_native_cleanup("other-subject").expect("other cleanup"));
+    inputs.2.cleanup = Some(super::super::native_cleanup::with_native_dir(|| {
+        super::super::observe_native_cleanup("other-subject").expect("other cleanup")
+    }));
     let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
         .expect_err("cleanup for another subject");
     assert!(

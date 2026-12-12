@@ -11,6 +11,7 @@
 //! not claim process death.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use sim_kernel::{Datum, Symbol};
@@ -233,14 +234,15 @@ fn beat_gap(earlier: u64, later: u64) -> Result<(), WorldError> {
     }
 }
 
-/// Times one owned resource from admission through release.
+/// Times the modeled Session disk ask of amount 1 from admission through release.
 ///
-/// `pause` is slept while the resource is still held. The portable
-/// logical-tick command does not call this.
+/// `pause` is slept while that ask stays admitted. Support 9 reads the
+/// native store flock through `observe_for`.
 ///
 /// # Errors
 /// Returns an error when the resource is missing, a heartbeat runs after
 /// release, or release leaves the resource held.
+#[cfg(test)]
 pub(crate) fn measure_held_intervals(pause: Duration) -> Result<Vec<u128>, WorldError> {
     let mut session = open_holder()?;
     stop_at(&mut session, 0)?;

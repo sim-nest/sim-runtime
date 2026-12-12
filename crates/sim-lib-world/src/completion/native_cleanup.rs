@@ -5,11 +5,12 @@
 
 //! Monotonic cleanup trace for one native occurrence.
 //!
-//! The portable cleanup command still counts logical ticks. This trace
-//! times the cleanup owner's held resource with `Instant`: start, each
-//! heartbeat while that resource stays held, and the instant after
-//! release. Support 9 reads the value `observe_for` returns. Quiet effect
-//! counts do not, and a file created after release does not.
+//! Support 9 reads the intervals `observe_for` measured while the exclusive
+//! flock on the native store lock stayed held. The samples are the instant
+//! the flock was taken, a heartbeat before release, and the instant after
+//! release. Quiet effect counts leave the gap open. A missing native
+//! directory leaves it open. Five seconds of silence while the flock stays
+//! held leaves it open.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,6 +51,10 @@ impl NativeCleanup {
     }
 
     /// Identity mixed into the seal digest.
+    ///
+    /// The seal records that the measured hold stayed under five seconds.
+    /// The raw samples stay on this trace for that check and are not part
+    /// of the digest, so a later healthy measurement does not rename the seal.
     #[must_use]
     pub fn digest_token(&self) -> String {
         self.body()
@@ -66,38 +71,130 @@ impl NativeCleanup {
     }
 
     fn body(&self) -> String {
-        let listed = self
-            .intervals_ns
-            .iter()
-            .map(u128::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        format!("native-cleanup|{}|{listed}", self.occurrence)
+        format!("native-cleanup|{}|under-5s", self.occurrence)
     }
 }
 
-/// Measures one healthy trace for `occurrence` while its resource is held.
+/// Measures one healthy trace for `occurrence` while the native store flock is held.
 ///
-/// The samples start after the cleanup owner has admitted the resource,
-/// include a heartbeat taken before release, and end after release.
+/// The samples start when the exclusive flock is acquired, include the sync
+/// performed on that hold, and end after release.
 ///
 /// # Errors
-/// Returns an error when the resource is not held, release leaves it held,
-/// or any interval reaches five seconds.
+/// Returns an error when `SIM_WORLD_NATIVE_DIR` is unset, the flock is not
+/// held, or any interval reaches five seconds.
 pub fn observe_for(occurrence: &str) -> Result<NativeCleanup, WorldError> {
+    observe_hold(occurrence, Duration::ZERO)
+}
+
+/// Measures `occurrence` while its exclusive flock stays held for `pause`.
+///
+/// The clock includes the sync on that hold. A later acquisition is a
+/// different operation and does not replace this trace.
+///
+/// # Errors
+/// Returns an error when the native directory is missing, the flock is not
+/// held, or any interval reaches five seconds.
+pub(super) fn observe_hold(occurrence: &str, pause: Duration) -> Result<NativeCleanup, WorldError> {
+    let root = native_root()?;
     classify(
         occurrence,
-        &crate::cleanup_beats::measure_held_intervals(Duration::ZERO)?,
+        &crate::converge::native_store::measure_lock_hold(&root, pause)?,
     )
 }
 
-/// Holds the owned resource, stays silent for five seconds, and refuses that trace.
+fn native_root() -> Result<std::path::PathBuf, WorldError> {
+    #[cfg(test)]
+    {
+        let chosen = CLEANUP_DIR.with(|slot| match &*slot.borrow() {
+            CleanupChoice::Inherit => None,
+            CleanupChoice::Absent => Some(Err(())),
+            CleanupChoice::Dir(path) => Some(Ok(path.clone())),
+        });
+        if let Some(chosen) = chosen {
+            return chosen.map_err(|()| fault("native flock was not held"));
+        }
+    }
+    let root = std::env::var("SIM_WORLD_NATIVE_DIR").unwrap_or_default();
+    if root.is_empty() {
+        return Err(fault("native flock was not held"));
+    }
+    Ok(std::path::PathBuf::from(root))
+}
+
+#[cfg(test)]
+enum CleanupChoice {
+    Inherit,
+    Absent,
+    Dir(std::path::PathBuf),
+}
+
+#[cfg(test)]
+thread_local! {
+    static CLEANUP_DIR: std::cell::RefCell<CleanupChoice> =
+        const { std::cell::RefCell::new(CleanupChoice::Inherit) };
+}
+
+#[cfg(test)]
+struct RestoreCleanup {
+    previous: CleanupChoice,
+    created: Option<std::path::PathBuf>,
+}
+
+#[cfg(test)]
+impl Drop for RestoreCleanup {
+    fn drop(&mut self) {
+        let previous = std::mem::replace(&mut self.previous, CleanupChoice::Inherit);
+        CLEANUP_DIR.with(|slot| *slot.borrow_mut() = previous);
+        if let Some(dir) = self.created.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+#[cfg(test)]
+fn current_choice() -> CleanupChoice {
+    CLEANUP_DIR.with(|slot| match &*slot.borrow() {
+        CleanupChoice::Inherit => CleanupChoice::Inherit,
+        CleanupChoice::Absent => CleanupChoice::Absent,
+        CleanupChoice::Dir(path) => CleanupChoice::Dir(path.clone()),
+    })
+}
+
+/// Runs `body` against a private native directory on this thread.
+#[cfg(test)]
+pub(super) fn with_native_dir<T>(body: impl FnOnce() -> T) -> T {
+    let dir = crate::converge::native_store::private_hold_dir();
+    let previous = current_choice();
+    CLEANUP_DIR.with(|slot| *slot.borrow_mut() = CleanupChoice::Dir(dir.clone()));
+    let _restore = RestoreCleanup {
+        previous,
+        created: Some(dir),
+    };
+    body()
+}
+
+/// Runs `body` with the native directory hidden on this thread.
+#[cfg(test)]
+pub(super) fn without_native_dir<T>(body: impl FnOnce() -> T) -> T {
+    let previous = current_choice();
+    CLEANUP_DIR.with(|slot| *slot.borrow_mut() = CleanupChoice::Absent);
+    let _restore = RestoreCleanup {
+        previous,
+        created: None,
+    };
+    body()
+}
+
+/// Holds the native store flock, stays silent for five seconds, and refuses that trace.
 ///
 /// # Errors
-/// Returns an error when that silence is accepted or the resource is not held.
+/// Returns an error when that silence is accepted or the flock is not held.
 #[cfg(test)]
 pub(crate) fn silence_is_refused() -> Result<(), WorldError> {
-    let intervals = crate::cleanup_beats::measure_held_intervals(LIMIT)?;
+    let dir = crate::converge::native_store::private_hold_dir();
+    let intervals = crate::converge::native_store::measure_lock_hold(&dir, LIMIT)?;
+    let _ = std::fs::remove_dir_all(&dir);
     match classify("silence-subject", &intervals) {
         Err(error) if error.to_string().contains("cleanup-silence") => Ok(()),
         Ok(_) => Err(fault("five-second silence was accepted")),
@@ -159,3 +256,29 @@ fn registry() -> &'static Mutex<HashMap<[u8; 32], String>> {
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(test)]
+mod tests {
+    use super::observe_for;
+
+    #[test]
+    fn native_flock_missing_directory_leaves_support_9_open() {
+        let missing = super::without_native_dir(|| observe_for("world-final"));
+        let modeled = crate::cleanup_beats::measure_held_intervals(std::time::Duration::ZERO);
+        let error = missing.expect_err("missing directory cleared support 9");
+        assert!(
+            error.to_string().contains("native flock was not held"),
+            "{error}"
+        );
+        assert!(modeled.is_ok(), "modeled session ask failed: {modeled:?}");
+    }
+
+    #[test]
+    fn native_flock_short_hold_binds_the_selected_occurrence() {
+        let cleanup =
+            super::with_native_dir(|| observe_for("world-final").expect("short flock hold"));
+        assert!(cleanup.holds());
+        assert!(cleanup.bound_to("world-final"));
+        assert!(!cleanup.bound_to("other-occurrence"));
+    }
+}

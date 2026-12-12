@@ -72,6 +72,25 @@ impl ProveCommandLib {
             ))),
         }
     }
+
+    /// Joins one stage observation with this library cleanup hold and derives.
+    ///
+    /// The loaded prove command exposes this path. `derive_completion` stays
+    /// pure. `pause` is silence on the selected cleanup flock after its sync.
+    pub fn complete_native(
+        selected: &crate::completion::SelectedRoadmap,
+        state: &crate::completion::RebuiltExecution,
+        evidence: &crate::completion::EvidenceCatalog,
+        checks: &crate::completion::CheckerCatalog,
+        transfers: &[crate::completion::AuthorityTransfer],
+        stages: Option<&crate::completion::NativeStageProof>,
+        pause: std::time::Duration,
+    ) -> std::result::Result<crate::completion::CompletionSeal, Vec<crate::completion::CompletionGap>>
+    {
+        crate::completion::complete_native(
+            selected, state, evidence, checks, transfers, stages, pause,
+        )
+    }
 }
 
 fn require_field(name: &str, value: &str) -> std::result::Result<(), WorldError> {

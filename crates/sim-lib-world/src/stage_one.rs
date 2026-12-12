@@ -57,6 +57,12 @@ mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
 
+/// Points stage recording at one private native directory for this thread.
+#[cfg(test)]
+pub(crate) fn set_stage_observation_root(path: Option<std::path::PathBuf>) {
+    stage_bond::set_observation_root(path);
+}
+
 #[path = "cold_stage.rs"]
 pub mod cold_stage;
 

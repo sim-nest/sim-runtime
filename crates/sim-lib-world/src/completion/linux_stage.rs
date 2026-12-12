@@ -121,10 +121,11 @@ impl NativeStageProof {
         )
     }
 
-    /// Inverse of `digest_token` when this process issued both execution bonds.
+    /// Inverse of `digest_token` when the stage owner recorded both bonds.
     ///
-    /// A floors string, a copied digest, or a token parsed in a process that
-    /// did not run the checks is not that token.
+    /// A floors string or a copied digest is not that token. A fresh process
+    /// matches the token when the stage owner recorded it under the native
+    /// directory. A process with no record of the bond does not.
     #[must_use]
     pub fn parse_token(token: &str) -> Option<Self> {
         let mut parts = token.split(':');
