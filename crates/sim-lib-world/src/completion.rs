@@ -22,12 +22,14 @@ mod assemble;
 mod check;
 mod fresh_set;
 mod linux_native;
+mod native_cleanup;
 mod owner_admit;
 mod seal;
 
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
 };
+pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;
@@ -294,8 +296,15 @@ pub struct EvidenceCatalog {
     ///
     /// Support 6 reads this value. Absent, or a refused observation, stays
     /// a gap when the boundary is native. A succession-log line does not
-    /// fill it.
+    /// fill it. The observation has to be bound to `final_world`.
     pub stages: Option<NativeStageProof>,
+    /// Monotonic cleanup trace support 9 reads.
+    ///
+    /// The samples are taken while the cleanup owner still holds the
+    /// resource, and once more after release. Quiet effect counts do not
+    /// fill this. A trace for another subject does not fill this. A missing
+    /// trace stays claim 20, reason `support-9`, when the boundary is native.
+    pub cleanup: Option<NativeCleanup>,
 }
 
 /// Owner checker catalog for one final subject.
@@ -424,6 +433,7 @@ pub struct AuthorityTransfer {
 ///     linux: LinuxBoundary::Unselected,
 ///     model_provider_credential: false,
 ///     stages: None,
+///     cleanup: None,
 /// };
 /// let gaps = derive_completion(
 ///     &selected,
@@ -545,6 +555,7 @@ fn unproved_fresh(
         linux: LinuxBoundary::Unselected,
         model_provider_credential: false,
         stages: None,
+        cleanup: None,
     };
     (
         selected,

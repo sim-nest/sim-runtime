@@ -24,15 +24,36 @@ pub(super) fn qualified_inputs() -> (
 ) {
     let mut inputs =
         super::linux_native_tests::native_inputs(&super::linux_native_tests::succession_log(true));
+    let occurrence = inputs.2.final_world.value.clone();
     inputs.2.stages = Some(observed_proof());
+    assert_eq!(
+        inputs
+            .2
+            .stages
+            .as_ref()
+            .expect("stage proof")
+            .stage_one
+            .stage
+            .occurrence,
+        occurrence
+    );
+    inputs.2.cleanup = Some(shared_cleanup());
     inputs
+}
+
+fn shared_cleanup() -> super::super::NativeCleanup {
+    static HELD: OnceLock<super::super::NativeCleanup> = OnceLock::new();
+    HELD.get_or_init(|| {
+        super::super::observe_native_cleanup("world-final").expect("native cleanup")
+    })
+    .clone()
 }
 
 pub(super) fn observed_proof() -> NativeStageProof {
     static PROOF: OnceLock<NativeStageProof> = OnceLock::new();
     PROOF
         .get_or_init(|| {
-            let stage = crate::stage_one::execute().expect("stage one");
+            let stage = crate::stage_one::execute_for("world-final").expect("stage one");
             let copied_refused =
                 crate::stage_one::copied_prediction_is_refused("affected conclusion/01")
                     .expect("copied prediction");
@@ -43,7 +64,7 @@ pub(super) fn observed_proof() -> NativeStageProof {
                 crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000)
                     .expect("short bound");
             let swapped_refused = crate::stage_one::swapped_set_is_refused().expect("swapped set");
-            let cold = crate::cold_stage::execute().expect("cold stage");
+            let cold = crate::cold_stage::execute_for("world-final").expect("cold stage");
             let scripted_refused =
                 crate::cold_stage::scripted_receipt_is_refused("conclusion/01").expect("scripted");
             let basis_refused =
@@ -145,6 +166,7 @@ fn a_constructed_proof_with_the_same_floors_does_not_seal() {
 fn constructed_proof() -> NativeStageProof {
     let stage = crate::stage_one::StageOne::rehydrate(
         crate::stage_one::StageDraft {
+            occurrence: "world-final".to_owned(),
             subject: hex('a'),
             denominator: 40,
             author: hex('b'),
@@ -157,9 +179,19 @@ fn constructed_proof() -> NativeStageProof {
         &"0".repeat(64),
     )
     .expect("stage draft");
-    let cold =
-        crate::cold_stage::ColdStage::rehydrate(29, 0, 10_000, 9_500, 7_000, true, &"0".repeat(64))
-            .expect("cold draft");
+    let cold = crate::cold_stage::ColdStage::rehydrate(
+        crate::cold_stage::ColdDraft {
+            occurrence: "world-final".to_owned(),
+            denominator: 29,
+            false_reuse: 0,
+            d1: 10_000,
+            d2: 9_500,
+            d4: 7_000,
+            reuse_disabled: true,
+        },
+        &"0".repeat(64),
+    )
+    .expect("cold draft");
     let bond = crate::stage_one::ExecutionBond::invalid();
     NativeStageProof {
         stage_one: StageOneObservation {
@@ -206,12 +238,15 @@ fn a_copied_stage_digest_does_not_seal() {
 }
 
 fn copied_digest_proof() -> NativeStageProof {
+    let occurrence = "world-final".to_owned();
     let subject = hex('a');
     let author = hex('b');
     let reviewer = hex('c');
-    let stage_body = format!("stage-one|{subject}|40|{author}|{reviewer}|10000|9500|7000|true");
+    let stage_body =
+        format!("stage-one|{occurrence}|{subject}|40|{author}|{reviewer}|10000|9500|7000|true");
     let stage = crate::stage_one::StageOne::rehydrate(
         crate::stage_one::StageDraft {
+            occurrence: occurrence.clone(),
             subject,
             denominator: 40,
             author,
@@ -225,13 +260,18 @@ fn copied_digest_proof() -> NativeStageProof {
     )
     .expect("stage draft");
     let cold = crate::cold_stage::ColdStage::rehydrate(
-        29,
-        0,
-        10_000,
-        9_500,
-        7_000,
-        true,
-        &crate::stage_one::ExecutionBond::digest_hex("cold-stage|29|0|10000|9500|7000|true"),
+        crate::cold_stage::ColdDraft {
+            occurrence,
+            denominator: 29,
+            false_reuse: 0,
+            d1: 10_000,
+            d2: 9_500,
+            d4: 7_000,
+            reuse_disabled: true,
+        },
+        &crate::stage_one::ExecutionBond::digest_hex(
+            "cold-stage|world-final|29|0|10000|9500|7000|true",
+        ),
     )
     .expect("cold draft");
     let digest = crate::stage_one::ExecutionBond::digest_hex;
@@ -258,4 +298,50 @@ fn copied_digest_proof() -> NativeStageProof {
 
 fn decode_digest(hex: String) -> crate::stage_one::ExecutionBond {
     crate::stage_one::ExecutionBond::decode(&hex).expect("digest hex")
+}
+
+#[test]
+fn another_subjects_observation_stays_support_6() {
+    let mut inputs = qualified_inputs();
+    inputs.2.final_world.value = "other-subject".to_owned();
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("another subject");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.claim == 6 && gap.reason == "support-6"),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn a_cleanup_for_another_subject_keeps_support_9_open() {
+    let mut inputs = qualified_inputs();
+    inputs.2.cleanup =
+        Some(super::super::observe_native_cleanup("other-subject").expect("other cleanup"));
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("cleanup for another subject");
+    assert!(
+        gaps.iter()
+            .all(|gap| gap.claim == 20 && gap.reason == "support-9"),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn a_missing_cleanup_observation_keeps_support_9_open() {
+    let mut inputs = qualified_inputs();
+    assert!(inputs.2.cleanup.as_ref().is_some_and(|trace| trace.holds()));
+    inputs.2.cleanup = None;
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("cleanup observation is required");
+    assert!(
+        gaps.iter()
+            .all(|gap| gap.claim == 20 && gap.reason == "support-9"),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn linux_cleanup_refuses_five_second_silence() {
+    super::super::native_cleanup::silence_is_refused().expect("five second silence");
 }

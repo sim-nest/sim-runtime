@@ -121,6 +121,7 @@ fn proved() -> (
         linux: LinuxBoundary::Absent,
         model_provider_credential: false,
         stages: None,
+        cleanup: None,
     };
     let transfer = AuthorityTransfer {
         id: AuthorityTransferId {

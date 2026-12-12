@@ -43,7 +43,9 @@ pub(super) fn gaps(
     fresh(
         &evidence.fresh,
         evidence.linux,
+        &evidence.final_world.value,
         evidence.stages.as_ref(),
+        evidence.cleanup.as_ref(),
         &mut gaps,
     );
     if evidence.linux == LinuxBoundary::Native {
@@ -413,11 +415,13 @@ pub(super) fn release_receipt(
 fn fresh(
     record: &Datum,
     boundary: LinuxBoundary,
+    occurrence: &str,
     stages: Option<&super::NativeStageProof>,
+    cleanup: Option<&super::native_cleanup::NativeCleanup>,
     gaps: &mut Vec<CompletionGap>,
 ) {
     if boundary == LinuxBoundary::Native {
-        super::linux_native::qualify(record, stages, gaps);
+        super::linux_native::qualify(record, occurrence, stages, cleanup, gaps);
         return;
     }
     if let Some(fields) = node_fields(record, "world/fresh-set-v1") {
@@ -432,7 +436,7 @@ fn fresh(
         if gap_reason(specimen, "world/fresh-gap-v1").is_none() {
             gaps.push(gap(23, "fresh-specimen"));
         }
-        fresh(admitted, boundary, stages, gaps);
+        fresh(admitted, boundary, occurrence, stages, cleanup, gaps);
         return;
     }
     if let Some(reason) = gap_reason(record, "world/fresh-gap-v1") {

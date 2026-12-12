@@ -31,6 +31,8 @@ pub struct OracleReview {
 /// Numbers observed after the reviewed oracle and the freeze.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageOne {
+    /// Pack subject this execution was bound to. Empty is not support 6.
+    pub occurrence: String,
     /// Subject the provider run froze.
     pub subject: String,
     /// Declared conclusions in that run.
@@ -60,6 +62,7 @@ pub mod cold_stage;
 
 /// Field values `rehydrate` stores before qualification checks the bond.
 pub(crate) struct StageDraft {
+    pub(crate) occurrence: String,
     pub(crate) subject: String,
     pub(crate) denominator: u64,
     pub(crate) author: String,
@@ -83,6 +86,7 @@ impl StageOne {
 
     pub(crate) fn rehydrate(draft: StageDraft, bond_hex: &str) -> Option<Self> {
         Some(Self {
+            occurrence: draft.occurrence,
             subject: draft.subject,
             denominator: draft.denominator,
             author: draft.author,
@@ -97,7 +101,8 @@ impl StageOne {
 
     fn bond_body(&self) -> String {
         format!(
-            "stage-one|{}|{}|{}|{}|{}|{}|{}|{}",
+            "stage-one|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.occurrence,
             self.subject,
             self.denominator,
             self.author,
@@ -135,11 +140,24 @@ pub fn review_before_prediction() -> Result<OracleReview, WorldError> {
 /// Returns an error when the review, the provider run, the authored sets,
 /// or the floors do not hold.
 pub fn execute() -> Result<StageOne, WorldError> {
+    execute_for("")
+}
+
+/// Runs the reviewed stage-one assay for one selected occurrence.
+///
+/// The bond covers that occurrence. Rewriting the occurrence afterwards
+/// does not keep the bond. An empty occurrence is the assay command.
+///
+/// # Errors
+/// Returns an error when the review, the provider run, the authored sets,
+/// or the floors do not hold.
+pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
     let review = review_before_prediction()?;
     let observation = crate::assay::observe()?;
     let (d1, d2, d4) = require_sets(&observation)?;
     freeze_bound(&observation.subject, &review.author, &review.reviewer)?;
     let mut stage = StageOne {
+        occurrence: occurrence.to_owned(),
         subject: observation.subject,
         denominator: u64::try_from(observation.denominator).unwrap_or(0),
         author: review.author,

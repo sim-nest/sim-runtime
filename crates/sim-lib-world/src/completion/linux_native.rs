@@ -15,6 +15,7 @@
 use sim_kernel::{Datum, Symbol};
 
 use super::CompletionGap;
+use super::native_cleanup::NativeCleanup;
 
 #[path = "linux_stage.rs"]
 mod linux_stage;
@@ -114,7 +115,9 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
 
 pub(super) fn qualify(
     record: &Datum,
+    occurrence: &str,
     stages: Option<&NativeStageProof>,
+    cleanup: Option<&NativeCleanup>,
     gaps: &mut Vec<CompletionGap>,
 ) {
     let Some(fields) = node_fields(record, "world/linux-native-v1") else {
@@ -150,9 +153,18 @@ pub(super) fn qualify(
     support_named_delivery(&succession, &deliver, gaps);
     support_succession_quiet(&succession, gaps);
     support_recover(&recover, gaps);
-    support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
+    let cleanup = cleanup.filter(|trace| trace.bound_to(occurrence));
+    support_effects(
+        &fresh,
+        &converge,
+        &deliver,
+        &recover,
+        &succession,
+        cleanup,
+        gaps,
+    );
     support_release(&fresh, &succession, &version, gaps);
-    linux_stage::support(stages, gaps);
+    linux_stage::support(stages, occurrence, gaps);
 }
 
 pub(super) fn bind_state(
@@ -488,10 +500,13 @@ fn support_effects(
     deliver: &[&Datum],
     recover: &[&Datum],
     succession: &[&Datum],
+    cleanup: Option<&NativeCleanup>,
     gaps: &mut Vec<CompletionGap>,
 ) {
     let records = fresh.len() + converge.len() + deliver.len() + recover.len() + succession.len();
-    if records == 0 || !effects_quiet(fresh, converge, deliver, recover, succession) {
+    let quiet = effects_quiet(fresh, converge, deliver, recover, succession);
+    let cleanup_holds = cleanup.is_some_and(NativeCleanup::holds);
+    if records == 0 || !quiet || !cleanup_holds {
         gaps.push(gap(20, "support-9"));
     }
 }

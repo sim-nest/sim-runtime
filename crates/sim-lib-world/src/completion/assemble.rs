@@ -155,6 +155,7 @@ fn fill(
         linux,
         model_provider_credential: admitted.credential,
         stages: None,
+        cleanup: None,
     })
 }
 
@@ -476,6 +477,7 @@ mod tests {
             linux: LinuxBoundary::Unselected,
             model_provider_credential: false,
             stages: None,
+            cleanup: None,
         };
         for checks in [None, Some(super::super::CheckerCatalog::without_evidence())] {
             let gaps = super::open_gaps(&catalog, checks.as_ref());

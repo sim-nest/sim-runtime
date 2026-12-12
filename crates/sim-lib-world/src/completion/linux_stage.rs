@@ -88,9 +88,10 @@ impl NativeStageProof {
     #[must_use]
     pub fn digest_token(&self) -> String {
         format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
             self.stage_one.claim,
             self.stage_one.scope,
+            self.stage_one.stage.occurrence,
             self.stage_one.stage.subject,
             self.stage_one.stage.author,
             self.stage_one.stage.reviewer,
@@ -107,6 +108,7 @@ impl NativeStageProof {
             self.stage_one.swapped_refused.encode(),
             self.cold.claim,
             self.cold.scope,
+            self.cold.stage.occurrence,
             self.cold.stage.denominator,
             self.cold.stage.false_reuse,
             self.cold.stage.d1,
@@ -132,6 +134,7 @@ impl NativeStageProof {
                 scope: parts.next()?.to_owned(),
                 stage: StageOne::rehydrate(
                     crate::stage_one::StageDraft {
+                        occurrence: parts.next()?.to_owned(),
                         subject: parts.next()?.to_owned(),
                         author: parts.next()?.to_owned(),
                         reviewer: parts.next()?.to_owned(),
@@ -153,12 +156,15 @@ impl NativeStageProof {
                 claim: parts.next()?.parse().ok()?,
                 scope: parts.next()?.to_owned(),
                 stage: ColdStage::rehydrate(
-                    parts.next()?.parse().ok()?,
-                    parts.next()?.parse().ok()?,
-                    parts.next()?.parse().ok()?,
-                    parts.next()?.parse().ok()?,
-                    parts.next()?.parse().ok()?,
-                    flag(parts.next()?)?,
+                    crate::cold_stage::ColdDraft {
+                        occurrence: parts.next()?.to_owned(),
+                        denominator: parts.next()?.parse().ok()?,
+                        false_reuse: parts.next()?.parse().ok()?,
+                        d1: parts.next()?.parse().ok()?,
+                        d2: parts.next()?.parse().ok()?,
+                        d4: parts.next()?.parse().ok()?,
+                        reuse_disabled: flag(parts.next()?)?,
+                    },
                     parts.next()?,
                 )?,
                 scripted_refused: ExecutionBond::decode(parts.next()?)?,
@@ -177,18 +183,29 @@ fn flag(value: &str) -> Option<bool> {
     }
 }
 
-/// Refuses support 6 unless both observations carry the bonds execute issued.
+/// Refuses support 6 unless both observations were bound to `occurrence`.
 ///
-/// A missing proof, a floor miss, a refused mutant, or a bond that does not
-/// match those executions is claim 6, reason `support-6`. A matching log
-/// line does not clear that gap.
-pub(super) fn support(proof: Option<&NativeStageProof>, gaps: &mut Vec<CompletionGap>) {
-    if !proof.is_some_and(holds) {
+/// A missing proof, a floor miss, a refused mutant, a bond that does not
+/// match those executions, or a proof bound to another subject is claim 6,
+/// reason `support-6`. A matching log line does not clear that gap.
+pub(super) fn support(
+    proof: Option<&NativeStageProof>,
+    occurrence: &str,
+    gaps: &mut Vec<CompletionGap>,
+) {
+    if !proof.is_some_and(|proof| bound_to(proof, occurrence)) {
         gaps.push(CompletionGap {
             claim: 6,
             reason: "support-6".to_owned(),
         });
     }
+}
+
+fn bound_to(proof: &NativeStageProof, occurrence: &str) -> bool {
+    !occurrence.is_empty()
+        && proof.stage_one.stage.occurrence == occurrence
+        && proof.cold.stage.occurrence == occurrence
+        && holds(proof)
 }
 
 fn holds(proof: &NativeStageProof) -> bool {
