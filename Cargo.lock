@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "sim-lib-world"
-version = "0.1.34"
+version = "0.1.35"
 dependencies = [
  "nix",
  "rustix",
