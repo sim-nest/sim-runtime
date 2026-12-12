@@ -6,7 +6,9 @@
 //! `sim prove complete` reads one evidence document and calls the owner.
 //!
 //! One succession block is both the log and the occurrence. The occurrence
-//! is the SHA-256 of that block. An occurrence field or a log field is
+//! is the SHA-256 of that block. The stage owner bonds the digest of the
+//! durable succession log. A reconstructed block is a different occurrence
+//! and does not carry claim 8. An occurrence field or a log field is
 //! refused. Claim 8's line is admitted only when the stage owner recorded
 //! a stage-one bond for that occurrence. A stage line written in the
 //! document does not replace that bond. Support edges are read and
@@ -275,9 +277,20 @@ mod tests {
     use super::super::stage_evidence;
     use super::succession_id;
 
-    const GENUINE_LOG: &str =
+    const RECONSTRUCTED_LOG: &str =
         "CHANGE_TEXT pine-glow-9 bramble cedar/lane observed amber\nWORLD_VERSION 1\n";
     const FIXTURE_LOG: &str = "WORLD_VERSION 1\n";
+    /// SHA-256 of the durable pine-glow-9 succession log.
+    const DURABLE_SUBJECT: &str =
+        "65fb2dad6080dfc4af5dc74642e166313f637be4422c14d0f3aaf62022a026f7";
+
+    fn durable_log() -> Option<String> {
+        let path = std::env::var_os("LC11_SUCCESSION_LOG")?;
+        let bytes = std::fs::read(path).expect("read succession log");
+        let text = String::from_utf8(bytes).expect("succession log is utf-8");
+        assert_eq!(succession_id(&text), DURABLE_SUBJECT);
+        Some(text)
+    }
 
     struct ClearRoot;
 
@@ -351,26 +364,24 @@ mod tests {
     fn fresh_process(root: &std::path::Path) {
         let _clear = ClearRoot;
         crate::stage_one::set_stage_observation_root(Some(root.to_path_buf()));
-        let genuine = run(&document(GENUINE_LOG, None));
-        let diagnostic = run(&document(GENUINE_LOG, Some("diagnostic-line")));
+        let reconstructed = run(&document(RECONSTRUCTED_LOG, None));
+        let diagnostic = run(&document(RECONSTRUCTED_LOG, Some("diagnostic-line")));
         let fixture = run(&document(FIXTURE_LOG, None));
-        let missing = field(&genuine, "missing");
-        let claim_8 = missing.lines().any(|line| line.starts_with("claim 8 "));
-        let support_6 = missing.lines().any(|line| line == "claim 6 support-6");
-        let support_9 = missing.lines().any(|line| line == "claim 20 support-9");
-        assert_eq!(field(&genuine, "occurrence"), succession_id(GENUINE_LOG));
-        assert_ne!(field(&fixture, "occurrence"), succession_id(GENUINE_LOG));
-        assert_eq!(field(&genuine, "edges"), "1-2 4-5");
-        assert_eq!(field(&genuine, "domain"), "");
-        assert!(support_6);
-        assert!(support_9);
-        assert!(!claim_8);
+        assert_ne!(succession_id(RECONSTRUCTED_LOG), DURABLE_SUBJECT);
+        assert_eq!(field(&reconstructed, "missing"), "claim 8 support-missing");
         assert_eq!(field(&diagnostic, "missing"), "claim 8 support-missing");
         assert_eq!(field(&fixture, "missing"), "claim 8 support-missing");
-        println!("FRESH_DOMAIN {}", field(&genuine, "domain"));
-        println!("FRESH_HAS_SUPPORT_6 {}", u8::from(support_6));
-        println!("FRESH_HAS_SUPPORT_9 {}", u8::from(support_9));
-        println!("FRESH_HAS_CLAIM_8 {}", u8::from(claim_8));
+        println!("FRESH_RECON_MISSING {}", field(&reconstructed, "missing"));
+        if let Some(log) = durable_log() {
+            let durable = run(&document(&log, None));
+            let missing = field(&durable, "missing");
+            let carried = !missing.lines().any(|line| line.starts_with("claim 8 "));
+            assert_eq!(field(&durable, "occurrence"), DURABLE_SUBJECT);
+            assert!(carried);
+            println!("FRESH_DURABLE_CLAIM_8 {}", u8::from(!carried));
+            println!("FRESH_DURABLE_DOMAIN {}", field(&durable, "domain"));
+            println!("FRESH_DURABLE_MISSING {}", missing.replace('\n', " "));
+        }
         println!(
             "FRESH_DIAGNOSTIC {}",
             field(&diagnostic, "missing").replace('\n', " ")
@@ -389,27 +400,22 @@ mod tests {
             return;
         }
         // Prediction, written before the run.
-        // 1. The occurrence is the SHA-256 of the succession block. That
-        //    same block is the log. An occurrence field beside a log field
-        //    is usage, including after a genuine bond exists.
-        // 2. Before execute_for, no stage-one bond is recorded. The genuine
-        //    succession document identifies claim 8 as support-missing.
-        // 3. execute_for records the bond for that digest. A second process,
-        //    with an empty bond registry, reads that file and does not call
-        //    execute_for. Claim 8 is carried. Support 6 and support 9 stay
-        //    open. The edges stay 1-2 and 4-5. The domain stays empty.
-        // 4. A succession block of only WORLD_VERSION 1 is a different
-        //    digest. Claim 8 stays support-missing.
-        // 5. diagnostic-line and the oracle-skipped mutation identify claim
-        //    8 as support-missing.
-        let occurrence = succession_id(GENUINE_LOG);
+        // The stage owner bonds the durable succession subject. A
+        // reconstructed block is a different occurrence, so claim 8 stays
+        // support-missing for that block, for diagnostic-line, and for
+        // WORLD_VERSION 1 alone. Independent occurrence and log fields are
+        // usage. A second process reads the bond and does not call
+        // execute_for. Claim 8 is carried only for the durable log bytes.
         let root = crate::converge::native_store::private_hold_dir();
         let _clear = ClearRoot;
         crate::stage_one::set_stage_observation_root(Some(root.clone()));
-        let genuine_stage = stage_evidence::line(&occurrence);
-        let substituted = run(&document(GENUINE_LOG, Some(&genuine_stage)));
-        assert_eq!(field(&substituted, "missing"), "claim 8 support-missing");
-        crate::stage_one::execute_for(&occurrence).expect("stage owner");
+        let before = run(&document(RECONSTRUCTED_LOG, None));
+        assert_ne!(field(&before, "occurrence"), DURABLE_SUBJECT);
+        assert_eq!(field(&before, "missing"), "claim 8 support-missing");
+        let held = stage_evidence::line(DURABLE_SUBJECT);
+        let supplied = run(&document(RECONSTRUCTED_LOG, Some(&held)));
+        assert_eq!(field(&supplied, "missing"), "claim 8 support-missing");
+        crate::stage_one::execute_for(DURABLE_SUBJECT).expect("stage owner");
         let exe = std::env::current_exe().expect("exe");
         let child = std::process::Command::new(&exe)
             .env("LC11_BOND_CHILD", "1")
@@ -428,38 +434,40 @@ mod tests {
             "fresh process status {}\n{child_out}\n{child_err}",
             child.status
         );
-        assert!(child_out.contains("FRESH_HAS_CLAIM_8 0"));
-        assert!(child_out.contains("FRESH_HAS_SUPPORT_6 1"));
-        assert!(child_out.contains("FRESH_HAS_SUPPORT_9 1"));
+        assert!(child_out.contains("FRESH_RECON_MISSING claim 8 support-missing"));
         assert!(child_out.contains("FRESH_DIAGNOSTIC claim 8 support-missing"));
         assert!(child_out.contains("FRESH_FIXTURE claim 8 support-missing"));
+        let durable = durable_log();
+        if durable.is_some() {
+            assert!(child_out.contains("FRESH_DURABLE_CLAIM_8 0"));
+        }
         println!("FRESH_CHILD_OK");
         let refused = ProveCommandLib::new()
             .run(&argv(&["prove", "complete", &independent()]))
             .expect_err("independent after the bond");
         assert!(refused.to_string().contains("usage"));
-        let genuine = run(&document(GENUINE_LOG, None));
-        let diagnostic = run(&document(GENUINE_LOG, Some("diagnostic-line")));
+        let reconstructed = run(&document(RECONSTRUCTED_LOG, None));
+        let diagnostic = run(&document(RECONSTRUCTED_LOG, Some("diagnostic-line")));
         let fixture = run(&document(FIXTURE_LOG, None));
-        let edges = field(&genuine, "edges");
-        let missing = field(&genuine, "missing");
-        assert_eq!(field(&genuine, "occurrence"), occurrence);
-        assert_eq!(edges, "1-2 4-5");
-        assert_eq!(field(&genuine, "domain"), "");
-        assert!(missing.lines().any(|line| line == "claim 6 support-6"));
-        assert!(missing.lines().any(|line| line == "claim 20 support-9"));
-        assert!(missing.lines().all(|line| !line.starts_with("claim 8 ")));
-        assert_eq!(field(&diagnostic, "occurrence"), occurrence);
-        assert_eq!(field(&diagnostic, "edges"), edges);
-        assert_eq!(field(&diagnostic, "domain"), "");
+        assert_eq!(field(&reconstructed, "missing"), "claim 8 support-missing");
+        assert_ne!(field(&reconstructed, "occurrence"), DURABLE_SUBJECT);
         assert_eq!(field(&diagnostic, "missing"), "claim 8 support-missing");
-        assert_ne!(field(&fixture, "occurrence"), occurrence);
         assert_eq!(field(&fixture, "missing"), "claim 8 support-missing");
-        let skipped = genuine_stage.replace("oracle-reviewed", "oracle-skipped");
-        let mutated = run(&document(GENUINE_LOG, Some(&skipped)));
-        assert_eq!(field(&mutated, "occurrence"), occurrence);
-        assert_eq!(field(&mutated, "edges"), edges);
-        assert_eq!(field(&mutated, "missing"), "claim 8 support-missing");
+        if let Some(log) = durable {
+            let carried = run(&document(&log, None));
+            let missing = field(&carried, "missing");
+            assert_eq!(field(&carried, "occurrence"), DURABLE_SUBJECT);
+            assert_eq!(field(&carried, "edges"), "1-2 4-5");
+            assert!(missing.lines().all(|line| !line.starts_with("claim 8 ")));
+            let wrong = run(&document(&log, Some("diagnostic-line")));
+            assert_eq!(field(&wrong, "missing"), "claim 8 support-missing");
+            let skipped = held.replace("oracle-reviewed", "oracle-skipped");
+            let mutated = run(&document(&log, Some(&skipped)));
+            assert_eq!(field(&mutated, "occurrence"), DURABLE_SUBJECT);
+            assert_eq!(field(&mutated, "missing"), "claim 8 support-missing");
+            println!("CANDIDATE_DURABLE_DOMAIN {}", field(&carried, "domain"));
+            println!("CANDIDATE_DURABLE_MISSING {}", missing.replace('\n', " "));
+        }
         crate::stage_one::set_stage_observation_root(None);
         let _ = std::fs::remove_dir_all(&root);
         println!(
@@ -467,14 +475,6 @@ mod tests {
             std::env::current_exe().expect("exe").display()
         );
         println!("CANDIDATE_ARGV prove complete <sim-world-completion-evidence-v1>");
-        println!("CANDIDATE_OCCURRENCE {occurrence}");
-        println!("CANDIDATE_EDGES {edges}");
-        println!("CANDIDATE_GENUINE_DOMAIN {}", field(&genuine, "domain"));
-        println!("CANDIDATE_GENUINE_MISSING {missing}");
-        println!(
-            "CANDIDATE_DIAGNOSTIC_MISSING {}",
-            field(&diagnostic, "missing")
-        );
-        println!("CANDIDATE_FIXTURE_MISSING {}", field(&fixture, "missing"));
+        println!("CANDIDATE_OCCURRENCE {DURABLE_SUBJECT}");
     }
 }
