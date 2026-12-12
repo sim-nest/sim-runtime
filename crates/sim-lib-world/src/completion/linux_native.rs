@@ -8,7 +8,8 @@
 //! A portable fresh record with Linux absent is not this subject. The
 //! bundle is built from the guest succession log. Qualification reads
 //! those records, including a failed attempt in that pass. It does not
-//! trust a counter the fresh command printed on its own.
+//! trust a counter the fresh command printed on its own. Support 6 reads
+//! the owner stage observation. A log line does not supply that observation.
 
 use sim_kernel::{Datum, Symbol};
 
@@ -16,6 +17,8 @@ use super::CompletionGap;
 
 #[path = "linux_stage.rs"]
 mod linux_stage;
+
+pub use linux_stage::{ColdStageObservation, NativeStageProof, StageOneObservation};
 
 const POLICY: &str = "policy/no-v3-disclosure";
 
@@ -108,7 +111,11 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     ))
 }
 
-pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
+pub(super) fn qualify(
+    record: &Datum,
+    stages: Option<&NativeStageProof>,
+    gaps: &mut Vec<CompletionGap>,
+) {
     let Some(fields) = node_fields(record, "world/linux-native-v1") else {
         gaps.push(gap(18, "linux-record-unreadable"));
         return;
@@ -120,8 +127,6 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     let recover = nodes(fields, "recover");
     let specimen = nodes(fields, "specimen");
     let succession = nodes(fields, "succession");
-    let stage_one = nodes(fields, "stage-one");
-    let cold_stage = nodes(fields, "cold-stage");
     let specimen_fields = fields
         .iter()
         .filter(|(symbol, _)| symbol.as_qualified_str() == "specimen")
@@ -146,7 +151,7 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_recover(&recover, gaps);
     support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
     support_release(&fresh, &succession, &version, gaps);
-    linux_stage::support(&stage_one, &cold_stage, gaps);
+    linux_stage::support(stages, gaps);
 }
 
 pub(super) fn bind_state(

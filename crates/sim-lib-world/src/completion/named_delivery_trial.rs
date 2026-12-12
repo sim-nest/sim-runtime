@@ -71,6 +71,12 @@ fn a_named_delivery_replay_credits_its_own_change_and_refuses_the_other() {
     assert!(body_b.contains(CHANGE_B) && !body_b.contains(CHANGE_A));
     let file_a = root.join(format!("replay-{CHANGE_A}.body"));
     let file_b = root.join(format!("replay-{CHANGE_B}.body"));
+    let proof = super::linux_stage_lines::observed_proof();
+    let proof_token = proof.digest_token();
+    assert_eq!(
+        super::super::NativeStageProof::parse_token(&proof_token).as_ref(),
+        Some(&proof)
+    );
 
     let mut first_round = Vec::new();
     let mut second_round = Vec::new();
@@ -80,14 +86,24 @@ fn a_named_delivery_replay_credits_its_own_change_and_refuses_the_other() {
         } else {
             &mut second_round
         };
-        round.push(expect_credit(derive_line(&root, CHANGE_A, &file_a)));
-        round.push(expect_credit(derive_line(&root, CHANGE_B, &file_b)));
+        round.push(expect_credit(derive_line(
+            &root,
+            CHANGE_A,
+            &file_a,
+            &proof_token,
+        )));
+        round.push(expect_credit(derive_line(
+            &root,
+            CHANGE_B,
+            &file_b,
+            &proof_token,
+        )));
         round.push(expect_refuse(
-            derive_line(&root, CHANGE_A, &file_b),
+            derive_line(&root, CHANGE_A, &file_b, &proof_token),
             CHANGE_A,
         ));
         round.push(expect_refuse(
-            derive_line(&root, CHANGE_B, &file_a),
+            derive_line(&root, CHANGE_B, &file_a, &proof_token),
             CHANGE_B,
         ));
     }
@@ -149,6 +165,9 @@ fn child_derive() {
     let mut inputs = proved();
     inputs.2.fresh = native_bundle_from_log(&log).expect("native bundle");
     inputs.2.linux = LinuxBoundary::Native;
+    let token = std::env::var("SIM_WORLD_STAGE_PROOF").expect("stage proof");
+    inputs.2.stages =
+        Some(super::super::NativeStageProof::parse_token(&token).expect("stage proof"));
     inputs.1.artifacts[0].postimage = POSTIMAGE.to_owned();
     inputs.4[0].scope = "linux".to_owned();
     match derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4) {
@@ -187,7 +206,7 @@ fn child_recover() {
 }
 
 fn qualified_log(selection: &str, replay: &str) -> String {
-    super::linux_stage_lines::append_stages(&format!(
+    format!(
         "\
 WORLD_VERSION 0.1.32
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
@@ -203,7 +222,7 @@ WORLD_VERSION 0.1.32
 #(world/recover-v1 (case \"stop\") (effects 0) (invokes 8) (resident true) (subprocesses 0))
 #(world/recover-v1 (case \"native\") (effects 0) (invokes 0) (resident true) (subprocesses 0))
 "
-    ))
+    )
 }
 
 fn commit(dir: &Path, change: &str) {
@@ -229,7 +248,7 @@ fn replay(dir: &Path, change: &str) -> String {
     body
 }
 
-fn derive_line(dir: &Path, selection: &str, body: &Path) -> String {
+fn derive_line(dir: &Path, selection: &str, body: &Path, proof: &str) -> String {
     marker(
         &spawn(
             dir,
@@ -240,6 +259,7 @@ fn derive_line(dir: &Path, selection: &str, body: &Path) -> String {
                     "SIM_WORLD_TRIAL_BODY_FILE",
                     body.to_str().expect("body path"),
                 ),
+                ("SIM_WORLD_STAGE_PROOF", proof),
             ],
         ),
         "TRIAL_DERIVE ",
@@ -344,14 +364,11 @@ fn string_field(record: &Datum, name: &str) -> Option<String> {
 }
 
 fn spawn(dir: &Path, role: &str, extra: &[(&str, &str)]) -> String {
-    let (stage_one, cold_stage) = super::linux_stage_lines::command_pair();
     let mut command = Command::new(std::env::current_exe().expect("test executable"));
     command
         .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_NATIVE_CHILD", role)
         .env("SIM_WORLD_NATIVE_DIR", dir)
-        .env("SIM_WORLD_STAGE_ONE", stage_one)
-        .env("SIM_WORLD_STAGE_COLD", cold_stage)
         .stdin(Stdio::null());
     for (key, value) in extra {
         command.env(key, value);

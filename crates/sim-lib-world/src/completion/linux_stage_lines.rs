@@ -3,59 +3,77 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Stage-command lines for native qualification tests.
+//! Owner stage observation for native qualification tests.
 //!
-//! The lines are the rendered output of `ProveCommandLib::run`. They are
-//! not a handwritten passing record.
+//! Support 6 reads the observation `stage_one::execute` and
+//! `cold_stage::execute` returned. A rendered command line is not that
+//! observation. The cold comparison runs once per process.
 
 use std::sync::OnceLock;
 
-use super::super::derive_completion;
+use super::super::{
+    ColdStageObservation, NativeStageProof, StageOneObservation, derive_completion,
+};
 
-pub(super) fn append_stages(log: &str) -> String {
-    let (stage_one, cold_stage) = inherited_or_computed();
-    format!("{log}{stage_one}\n{cold_stage}\n")
+pub(super) fn qualified_inputs() -> (
+    super::super::SelectedRoadmap,
+    super::super::RebuiltExecution,
+    super::super::EvidenceCatalog,
+    super::super::CheckerCatalog,
+    Vec<super::super::AuthorityTransfer>,
+) {
+    let mut inputs =
+        super::linux_native_tests::native_inputs(&super::linux_native_tests::succession_log(true));
+    inputs.2.stages = Some(observed_proof());
+    inputs
 }
 
-pub(super) fn command_pair() -> &'static (String, String) {
-    command_lines()
+pub(super) fn observed_proof() -> NativeStageProof {
+    static PROOF: OnceLock<NativeStageProof> = OnceLock::new();
+    PROOF
+        .get_or_init(|| {
+            let stage = crate::stage_one::execute().expect("stage one");
+            crate::stage_one::copied_prediction_is_refused("affected conclusion/01")
+                .expect("copied prediction");
+            crate::stage_one::same_role_is_refused().expect("same role");
+            crate::stage_one::unreviewed_freeze_is_refused().expect("unreviewed freeze");
+            crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000).expect("short bound");
+            crate::stage_one::swapped_set_is_refused().expect("swapped set");
+            let cold = crate::cold_stage::execute().expect("cold stage");
+            crate::cold_stage::scripted_receipt_is_refused("conclusion/01").expect("scripted");
+            crate::cold_stage::contradictory_basis_is_false_reuse().expect("basis");
+            NativeStageProof {
+                stage_one: StageOneObservation {
+                    claim: 8,
+                    scope: "completion/stage-one".to_owned(),
+                    stage,
+                    copied_refused: true,
+                    roles_refused: true,
+                    freeze_refused: true,
+                    short_bound_refused: true,
+                    swapped_refused: true,
+                },
+                cold: ColdStageObservation {
+                    claim: 9,
+                    scope: "completion/cold-stage".to_owned(),
+                    stage: cold,
+                    scripted_refused: true,
+                    basis_refused: true,
+                },
+            }
+        })
+        .clone()
 }
 
-fn inherited_or_computed() -> (String, String) {
-    if let (Ok(stage_one), Ok(cold_stage)) = (
-        std::env::var("SIM_WORLD_STAGE_ONE"),
-        std::env::var("SIM_WORLD_STAGE_COLD"),
-    ) && !stage_one.is_empty()
-        && !cold_stage.is_empty()
-    {
-        return (stage_one, cold_stage);
-    }
-    command_lines().clone()
-}
-
-pub(super) fn qualified_succession() -> String {
-    append_stages(&super::linux_native_tests::succession_log(true))
-}
-
-fn command_lines() -> &'static (String, String) {
-    static LINES: OnceLock<(String, String)> = OnceLock::new();
-    LINES.get_or_init(|| {
-        (
-            render_run(&["prove", "run", "stage-one"]),
-            render_run(&["prove", "run", "cold-stage"]),
-        )
-    })
-}
-
-fn render_run(args: &[&str]) -> String {
-    let argv = args
-        .iter()
-        .map(|word| (*word).to_owned())
-        .collect::<Vec<_>>();
-    let datum = crate::ProveCommandLib::new()
-        .run(&argv)
-        .unwrap_or_else(|_| panic!("stage command {}", args[2]));
-    crate::command_steps::render(&datum)
+fn forged_stage_log() -> String {
+    let mut log = super::linux_native_tests::succession_log(true);
+    log.push_str(
+        "\
+#(world/stage-one-v1 (author \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") (copied \"refused\") (d1 10000) (d2 9500) (d4 7000) (denominator 40) (freeze \"refused\") (frozen true) (reviewer \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\") (roles \"refused\") (short-bound \"refused\") (subject \"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\") (swapped \"refused\"))
+#(world/cold-stage-v1 (basis \"refused\") (d1 10000) (d2 9500) (d4 7000) (denominator 29) (false-reuse 0) (reuse-disabled true) (scripted \"refused\"))
+",
+    );
+    log
 }
 
 #[test]
@@ -63,7 +81,35 @@ fn a_native_log_without_the_stage_commands_does_not_seal() {
     let inputs =
         super::linux_native_tests::native_inputs(&super::linux_native_tests::succession_log(true));
     let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect_err("stage records are required");
+        .expect_err("the owner observation is required");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.claim == 6 && gap.reason == "support-6"),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn matching_stage_text_does_not_clear_a_missing_observation() {
+    let inputs = super::linux_native_tests::native_inputs(&forged_stage_log());
+    assert!(inputs.2.stages.is_none());
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("forged stage text is not the observation");
+    assert!(
+        gaps.iter()
+            .any(|gap| gap.claim == 6 && gap.reason == "support-6"),
+        "{gaps:?}"
+    );
+}
+
+#[test]
+fn a_refused_observation_stays_a_gap_when_the_log_matches() {
+    let mut proof = observed_proof();
+    proof.stage_one.copied_refused = false;
+    let mut inputs = super::linux_native_tests::native_inputs(&forged_stage_log());
+    inputs.2.stages = Some(proof);
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("a refused mutant stays a gap");
     assert!(
         gaps.iter()
             .any(|gap| gap.claim == 6 && gap.reason == "support-6"),

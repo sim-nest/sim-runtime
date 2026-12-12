@@ -40,7 +40,12 @@ pub(super) fn gaps(
     leases(state, &mut gaps);
     releases(evidence, checks, &selected.final_world, &mut gaps);
     transfer_gaps(evidence, transfers, evidence.linux, &mut gaps);
-    fresh(&evidence.fresh, evidence.linux, &mut gaps);
+    fresh(
+        &evidence.fresh,
+        evidence.linux,
+        evidence.stages.as_ref(),
+        &mut gaps,
+    );
     if evidence.linux == LinuxBoundary::Native {
         super::linux_native::bind_state(state, &evidence.fresh, &mut gaps);
     }
@@ -405,9 +410,14 @@ pub(super) fn release_receipt(
     }
 }
 
-fn fresh(record: &Datum, boundary: LinuxBoundary, gaps: &mut Vec<CompletionGap>) {
+fn fresh(
+    record: &Datum,
+    boundary: LinuxBoundary,
+    stages: Option<&super::NativeStageProof>,
+    gaps: &mut Vec<CompletionGap>,
+) {
     if boundary == LinuxBoundary::Native {
-        super::linux_native::qualify(record, gaps);
+        super::linux_native::qualify(record, stages, gaps);
         return;
     }
     if let Some(fields) = node_fields(record, "world/fresh-set-v1") {
@@ -422,7 +432,7 @@ fn fresh(record: &Datum, boundary: LinuxBoundary, gaps: &mut Vec<CompletionGap>)
         if gap_reason(specimen, "world/fresh-gap-v1").is_none() {
             gaps.push(gap(23, "fresh-specimen"));
         }
-        fresh(admitted, boundary, gaps);
+        fresh(admitted, boundary, stages, gaps);
         return;
     }
     if let Some(reason) = gap_reason(record, "world/fresh-gap-v1") {

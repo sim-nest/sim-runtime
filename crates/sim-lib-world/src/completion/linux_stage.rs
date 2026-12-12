@@ -3,21 +3,149 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Stage-one and cold-stage records the native seal reads.
+//! Owner observations support 6 reads.
 //!
-//! Support 6 is the reviewed oracle and the loaded cold comparison.
-//! The records come from those commands. A missing record, a second
-//! record, or a threshold miss is the same gap. This check does not
-//! run the comparison itself.
-
-use sim_kernel::{Datum, Symbol};
+//! The completion caller passes the stage-one run and the cold run it
+//! already checked. A succession-log line is not that observation. A
+//! missing observation, a refused mutant, or a floor miss is the same gap.
 
 use super::super::CompletionGap;
+use crate::cold_stage::ColdStage;
+use crate::stage_one::StageOne;
 
-/// Refuses a native bundle that lacks one passing stage-one record and
-/// one passing cold-stage record.
-pub(super) fn support(stage_one: &[&Datum], cold_stage: &[&Datum], gaps: &mut Vec<CompletionGap>) {
-    if !stage_one_ok(stage_one) || !cold_stage_ok(cold_stage) {
+/// Stage-one run the owner checked, with the mutant outcomes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StageOneObservation {
+    /// Claim this run admitted. Support 6 requires 8.
+    pub claim: u8,
+    /// Scope this run admitted. Support 6 requires `completion/stage-one`.
+    pub scope: String,
+    /// Numbers and review roles `stage_one::execute` returned.
+    pub stage: StageOne,
+    /// `copied_prediction_is_refused` returned `Ok`.
+    pub copied_refused: bool,
+    /// `same_role_is_refused` returned `Ok`.
+    pub roles_refused: bool,
+    /// `unreviewed_freeze_is_refused` returned `Ok`.
+    pub freeze_refused: bool,
+    /// `short_bound_is_refused` returned `Ok`.
+    pub short_bound_refused: bool,
+    /// `swapped_set_is_refused` returned `Ok`.
+    pub swapped_refused: bool,
+}
+
+/// Cold run the owner checked, with the mutant outcomes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ColdStageObservation {
+    /// Claim this run admitted. Support 6 requires 9.
+    pub claim: u8,
+    /// Scope this run admitted. Support 6 requires `completion/cold-stage`.
+    pub scope: String,
+    /// Numbers `cold_stage::execute` returned.
+    pub stage: ColdStage,
+    /// `scripted_receipt_is_refused` returned `Ok`.
+    pub scripted_refused: bool,
+    /// `contradictory_basis_is_false_reuse` returned `Ok`.
+    pub basis_refused: bool,
+}
+
+/// Both owner observations support 6 requires together.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeStageProof {
+    /// Reviewed stage-one observation.
+    pub stage_one: StageOneObservation,
+    /// Loaded cold-stage observation.
+    pub cold: ColdStageObservation,
+}
+
+impl NativeStageProof {
+    /// Stable identity of the observation the seal digest mixes in.
+    #[must_use]
+    pub fn digest_token(&self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.stage_one.claim,
+            self.stage_one.scope,
+            self.stage_one.stage.subject,
+            self.stage_one.stage.author,
+            self.stage_one.stage.reviewer,
+            self.stage_one.stage.denominator,
+            self.stage_one.stage.d1,
+            self.stage_one.stage.d2,
+            self.stage_one.stage.d4,
+            self.stage_one.stage.frozen,
+            self.stage_one.copied_refused,
+            self.stage_one.roles_refused,
+            self.stage_one.freeze_refused,
+            self.stage_one.short_bound_refused,
+            self.stage_one.swapped_refused,
+            self.cold.claim,
+            self.cold.scope,
+            self.cold.stage.denominator,
+            self.cold.stage.false_reuse,
+            self.cold.stage.d1,
+            self.cold.stage.d2,
+            self.cold.stage.d4,
+            self.cold.stage.reuse_disabled,
+            self.cold.scripted_refused,
+            self.cold.basis_refused,
+        )
+    }
+
+    /// Inverse of `digest_token` for a process that already ran both stages.
+    #[must_use]
+    pub fn parse_token(token: &str) -> Option<Self> {
+        let mut parts = token.split(':');
+        let proof = Self {
+            stage_one: StageOneObservation {
+                claim: parts.next()?.parse().ok()?,
+                scope: parts.next()?.to_owned(),
+                stage: StageOne {
+                    subject: parts.next()?.to_owned(),
+                    author: parts.next()?.to_owned(),
+                    reviewer: parts.next()?.to_owned(),
+                    denominator: parts.next()?.parse().ok()?,
+                    d1: parts.next()?.parse().ok()?,
+                    d2: parts.next()?.parse().ok()?,
+                    d4: parts.next()?.parse().ok()?,
+                    frozen: flag(parts.next()?)?,
+                },
+                copied_refused: flag(parts.next()?)?,
+                roles_refused: flag(parts.next()?)?,
+                freeze_refused: flag(parts.next()?)?,
+                short_bound_refused: flag(parts.next()?)?,
+                swapped_refused: flag(parts.next()?)?,
+            },
+            cold: ColdStageObservation {
+                claim: parts.next()?.parse().ok()?,
+                scope: parts.next()?.to_owned(),
+                stage: ColdStage {
+                    denominator: parts.next()?.parse().ok()?,
+                    false_reuse: parts.next()?.parse().ok()?,
+                    d1: parts.next()?.parse().ok()?,
+                    d2: parts.next()?.parse().ok()?,
+                    d4: parts.next()?.parse().ok()?,
+                    reuse_disabled: flag(parts.next()?)?,
+                },
+                scripted_refused: flag(parts.next()?)?,
+                basis_refused: flag(parts.next()?)?,
+            },
+        };
+        parts.next().is_none().then_some(proof)
+    }
+}
+
+fn flag(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Refuses a native bundle whose owner did not pass both stage observations.
+pub(super) fn support(proof: Option<&NativeStageProof>, gaps: &mut Vec<CompletionGap>) {
+    if !proof.is_some_and(holds) {
         gaps.push(CompletionGap {
             claim: 6,
             reason: "support-6".to_owned(),
@@ -25,104 +153,37 @@ pub(super) fn support(stage_one: &[&Datum], cold_stage: &[&Datum], gaps: &mut Ve
     }
 }
 
-fn stage_one_ok(records: &[&Datum]) -> bool {
-    let Some(fields) = one(records, "world/stage-one-v1") else {
-        return false;
-    };
-    number_is(fields, "denominator", 40)
-        && number_is(fields, "d1", 10_000)
-        && number_at_least(fields, "d2", 9_500)
-        && number_at_least(fields, "d4", 7_000)
-        && flag_is(fields, "frozen", true)
-        && distinct_text(fields, "author", "reviewer")
-        && text_present(fields, "subject")
-        && text_is(fields, "copied", "refused")
-        && text_is(fields, "roles", "refused")
-        && text_is(fields, "freeze", "refused")
-        && text_is(fields, "short-bound", "refused")
-        && text_is(fields, "swapped", "refused")
+fn holds(proof: &NativeStageProof) -> bool {
+    let stage = &proof.stage_one.stage;
+    let cold = &proof.cold.stage;
+    proof.stage_one.claim == 8
+        && proof.stage_one.scope == "completion/stage-one"
+        && stage.denominator == 40
+        && stage.d1 == 10_000
+        && stage.d2 >= 9_500
+        && stage.d4 >= 7_000
+        && stage.frozen
+        && hex64(&stage.author)
+        && hex64(&stage.reviewer)
+        && hex64(&stage.subject)
+        && stage.author != stage.reviewer
+        && proof.stage_one.copied_refused
+        && proof.stage_one.roles_refused
+        && proof.stage_one.freeze_refused
+        && proof.stage_one.short_bound_refused
+        && proof.stage_one.swapped_refused
+        && proof.cold.claim == 9
+        && proof.cold.scope == "completion/cold-stage"
+        && cold.denominator == 29
+        && cold.false_reuse == 0
+        && cold.d1 == 10_000
+        && cold.d2 == 9_500
+        && cold.d4 == 7_000
+        && cold.reuse_disabled
+        && proof.cold.scripted_refused
+        && proof.cold.basis_refused
 }
 
-fn cold_stage_ok(records: &[&Datum]) -> bool {
-    let Some(fields) = one(records, "world/cold-stage-v1") else {
-        return false;
-    };
-    number_is(fields, "denominator", 29)
-        && number_is(fields, "false-reuse", 0)
-        && number_is(fields, "d1", 10_000)
-        && number_at_least(fields, "d2", 9_500)
-        && number_at_least(fields, "d4", 7_000)
-        && flag_is(fields, "reuse-disabled", true)
-        && text_is(fields, "scripted", "refused")
-        && text_is(fields, "basis", "refused")
-}
-
-fn one<'a>(records: &[&'a Datum], tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    if records.len() != 1 {
-        return None;
-    }
-    match records[0] {
-        Datum::Node {
-            tag: found, fields, ..
-        } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn text_is(fields: &[(Symbol, Datum)], name: &str, expected: &str) -> bool {
-    string_field(fields, name).as_deref() == Some(expected)
-}
-
-fn text_present(fields: &[(Symbol, Datum)], name: &str) -> bool {
-    string_field(fields, name).is_some_and(|value| !value.is_empty())
-}
-
-fn distinct_text(fields: &[(Symbol, Datum)], left: &str, right: &str) -> bool {
-    match (string_field(fields, left), string_field(fields, right)) {
-        (Some(left), Some(right)) => !left.is_empty() && !right.is_empty() && left != right,
-        _ => false,
-    }
-}
-
-fn number_is(fields: &[(Symbol, Datum)], name: &str, expected: u64) -> bool {
-    number_field(fields, name) == Some(expected)
-}
-
-fn number_at_least(fields: &[(Symbol, Datum)], name: &str, floor: u64) -> bool {
-    number_field(fields, name).is_some_and(|value| value >= floor)
-}
-
-fn flag_is(fields: &[(Symbol, Datum)], name: &str, expected: bool) -> bool {
-    match field(fields, name) {
-        Some(Datum::Bool(value)) => *value == expected,
-        _ => false,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name) {
-        Some(Datum::String(value)) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn number_field(fields: &[(Symbol, Datum)], name: &str) -> Option<u64> {
-    match field(fields, name) {
-        Some(Datum::Number(value)) => value.canonical.parse().ok(),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+fn hex64(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

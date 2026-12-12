@@ -100,11 +100,11 @@ fn the_retained_guest_log_is_not_a_native_seal() {
 
 #[test]
 fn the_qualified_native_log_derives_only_the_linux_domain() {
-    let inputs = native_inputs(&super::linux_stage_lines::qualified_succession());
+    let inputs = super::linux_stage_lines::qualified_inputs();
     let seal = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect("qualified native log");
+        .expect("qualified native observation");
     let again = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect("qualified native log");
+        .expect("qualified native observation");
     assert_eq!(seal, again);
     assert_eq!(seal.domain, SealDomain::LinuxNative);
     assert_eq!(seal.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
@@ -116,9 +116,9 @@ fn the_qualified_native_log_derives_only_the_linux_domain() {
 
 #[test]
 fn a_changed_evidence_identity_changes_the_native_digest() {
-    let inputs = native_inputs(&super::linux_stage_lines::qualified_succession());
+    let inputs = super::linux_stage_lines::qualified_inputs();
     let sealed = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect("qualified native log");
+        .expect("qualified native observation");
     let mut changed = inputs;
     changed.2.id.value = "evidence-set-2".to_owned();
     let next = derive_completion(&changed.0, &changed.1, &changed.2, &changed.3, &changed.4)
@@ -681,7 +681,7 @@ fn the_retained_guest_log_is_refused_until_ten_supports_qualify() {
         gaps.iter().any(|gap| gap.reason == "model-seal"),
         "{gaps:?}"
     );
-    let qualified = native_inputs(&super::linux_stage_lines::qualified_succession());
+    let qualified = super::linux_stage_lines::qualified_inputs();
     let seal = derive_completion(
         &qualified.0,
         &qualified.1,
