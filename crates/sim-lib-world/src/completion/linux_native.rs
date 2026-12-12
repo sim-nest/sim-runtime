@@ -8,11 +8,19 @@
 //! A portable fresh record with Linux absent is not this subject. The
 //! bundle is built from the guest succession log. Qualification reads
 //! those records, including a failed attempt in that pass. It does not
-//! trust a counter the fresh command printed on its own.
+//! trust a counter the fresh command printed on its own. Support 6 reads
+//! the owner stage observation. A log line or a constructed proof does not
+//! supply that observation.
 
 use sim_kernel::{Datum, Symbol};
 
 use super::CompletionGap;
+use super::native_cleanup::NativeCleanup;
+
+#[path = "linux_stage.rs"]
+mod linux_stage;
+
+pub use linux_stage::{ColdStageObservation, NativeStageProof, StageOneObservation};
 
 const POLICY: &str = "policy/no-v3-disclosure";
 
@@ -38,6 +46,8 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut recover = Vec::new();
     let specimen = Vec::new();
     let mut succession = Vec::new();
+    let mut stage_rows = Vec::new();
+    let mut cold_rows = Vec::new();
     let mut world_version = String::new();
     let mut saw_version = false;
     let mut saw_record = false;
@@ -78,6 +88,8 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
             "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
+            "world/stage-one-v1" => stage_rows.push(record),
+            "world/cold-stage-v1" => cold_rows.push(record),
             _ => {}
         }
     }
@@ -87,19 +99,27 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     Ok(node(
         "linux-native-v1",
         vec![
+            ("cold-stage", Datum::Vector(cold_rows)),
             ("converge", Datum::Vector(converge)),
             ("deliver", Datum::Vector(deliver)),
             ("fresh", Datum::Vector(fresh)),
             ("land", Datum::Vector(land)),
             ("recover", Datum::Vector(recover)),
             ("specimen", Datum::Vector(specimen)),
+            ("stage-one", Datum::Vector(stage_rows)),
             ("succession", Datum::Vector(succession)),
             ("world-version", Datum::String(world_version)),
         ],
     ))
 }
 
-pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
+pub(super) fn qualify(
+    record: &Datum,
+    occurrence: &str,
+    stages: Option<&NativeStageProof>,
+    cleanup: Option<&NativeCleanup>,
+    gaps: &mut Vec<CompletionGap>,
+) {
     let Some(fields) = node_fields(record, "world/linux-native-v1") else {
         gaps.push(gap(18, "linux-record-unreadable"));
         return;
@@ -133,8 +153,18 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_named_delivery(&succession, &deliver, gaps);
     support_succession_quiet(&succession, gaps);
     support_recover(&recover, gaps);
-    support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
+    let cleanup = cleanup.filter(|trace| trace.bound_to(occurrence));
+    support_effects(
+        &fresh,
+        &converge,
+        &deliver,
+        &recover,
+        &succession,
+        cleanup,
+        gaps,
+    );
     support_release(&fresh, &succession, &version, gaps);
+    linux_stage::support(stages, occurrence, gaps);
 }
 
 pub(super) fn bind_state(
@@ -470,10 +500,13 @@ fn support_effects(
     deliver: &[&Datum],
     recover: &[&Datum],
     succession: &[&Datum],
+    cleanup: Option<&NativeCleanup>,
     gaps: &mut Vec<CompletionGap>,
 ) {
     let records = fresh.len() + converge.len() + deliver.len() + recover.len() + succession.len();
-    if records == 0 || !effects_quiet(fresh, converge, deliver, recover, succession) {
+    let quiet = effects_quiet(fresh, converge, deliver, recover, succession);
+    let cleanup_holds = cleanup.is_some_and(NativeCleanup::holds);
+    if records == 0 || !quiet || !cleanup_holds {
         gaps.push(gap(20, "support-9"));
     }
 }

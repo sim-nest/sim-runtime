@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Production join of one stage observation and one native cleanup hold.
+//!
+//! `derive_completion` stays pure. This function attaches the stage
+//! observation and the cleanup trace, then calls that owner. The cleanup
+//! clock is the selected operation exclusive flock, including its sync.
+
+use std::time::Duration;
+
+use super::{
+    AuthorityTransfer, CheckerCatalog, ColdStageObservation, CompletionGap, CompletionSeal,
+    EvidenceCatalog, NativeStageProof, RebuiltExecution, SelectedRoadmap, StageOneObservation,
+    derive_completion,
+};
+use crate::WorldError;
+
+/// Attaches `stages` and the cleanup hold for the evidence subject, then derives.
+///
+/// A missing `stages` asks the stage owners to issue evidence for that
+/// subject. `pause` is silence after the in-hold sync and before release.
+/// The returned gaps or seal are the completion owner result.
+pub fn complete_native(
+    selected: &SelectedRoadmap,
+    state: &RebuiltExecution,
+    evidence: &EvidenceCatalog,
+    checks: &CheckerCatalog,
+    transfers: &[AuthorityTransfer],
+    stages: Option<&NativeStageProof>,
+    pause: Duration,
+) -> Result<CompletionSeal, Vec<CompletionGap>> {
+    let occurrence = evidence.final_world.value.clone();
+    let issued = match stages {
+        Some(proof) => Some(proof.clone()),
+        None => issue_for(&occurrence).ok(),
+    };
+    let cleanup = super::native_cleanup::observe_hold(&occurrence, pause).ok();
+    let mut owned = evidence.clone();
+    owned.stages = issued;
+    owned.cleanup = cleanup;
+    derive_completion(selected, state, &owned, checks, transfers)
+}
+
+/// Issues stage-one and cold-stage evidence for `occurrence`.
+///
+/// # Errors
+/// Returns an error when either stage owner or a required refusal fails.
+pub(crate) fn issue_for(occurrence: &str) -> Result<NativeStageProof, WorldError> {
+    let stage = crate::stage_one::execute_for(occurrence)?;
+    let copied_refused = crate::stage_one::copied_prediction_is_refused("affected conclusion/01")?;
+    let roles_refused = crate::stage_one::same_role_is_refused()?;
+    let freeze_refused = crate::stage_one::unreviewed_freeze_is_refused()?;
+    let short_bound_refused = crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000)?;
+    let swapped_refused = crate::stage_one::swapped_set_is_refused()?;
+    let cold = crate::cold_stage::execute_for(occurrence)?;
+    let scripted_refused = crate::cold_stage::scripted_receipt_is_refused("conclusion/01")?;
+    let basis_refused = crate::cold_stage::contradictory_basis_is_false_reuse()?;
+    Ok(NativeStageProof {
+        stage_one: StageOneObservation {
+            claim: 8,
+            scope: "completion/stage-one".to_owned(),
+            stage,
+            copied_refused,
+            roles_refused,
+            freeze_refused,
+            short_bound_refused,
+            swapped_refused,
+        },
+        cold: ColdStageObservation {
+            claim: 9,
+            scope: "completion/cold-stage".to_owned(),
+            stage: cold,
+            scripted_refused,
+            basis_refused,
+        },
+    })
+}

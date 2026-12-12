@@ -21,11 +21,19 @@
 mod assemble;
 mod check;
 mod fresh_set;
+mod guest_entries;
 mod linux_native;
+mod native_cleanup;
+mod native_join;
 mod owner_admit;
 mod seal;
 
-pub use linux_native::native_bundle_from_log;
+pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
+pub use linux_native::{
+    ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
+};
+pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
+pub use native_join::complete_native;
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;
@@ -288,6 +296,19 @@ pub struct EvidenceCatalog {
     pub linux: LinuxBoundary,
     /// Whether a model provider holds a native or publication credential.
     pub model_provider_credential: bool,
+    /// Owner observation of stage one and the cold stage.
+    ///
+    /// Support 6 reads this value. Absent, or a refused observation, stays
+    /// a gap when the boundary is native. A succession-log line does not
+    /// fill it. The observation has to be bound to `final_world`.
+    pub stages: Option<NativeStageProof>,
+    /// Monotonic cleanup trace support 9 reads.
+    ///
+    /// The samples are taken while the cleanup owner still holds the
+    /// resource, and once more after release. Quiet effect counts do not
+    /// fill this. A trace for another subject does not fill this. A missing
+    /// trace stays claim 20, reason `support-9`, when the boundary is native.
+    pub cleanup: Option<NativeCleanup>,
 }
 
 /// Owner checker catalog for one final subject.
@@ -363,9 +384,14 @@ pub struct AuthorityTransfer {
 ///
 /// [`LinuxBoundary::Absent`] returns [`SealDomain::PortableClosed`].
 /// [`LinuxBoundary::Native`] returns [`SealDomain::LinuxNative`] only when
-/// the fresh value is a native bundle whose records qualify the ten Linux
-/// supports. Linux absent, a model realization, a construction specimen,
-/// and a second pass that still invokes work stay gaps.
+/// the fresh value is a native bundle whose records qualify the Linux
+/// supports and [`EvidenceCatalog::stages`] is the owner observation of
+/// both stage runs. A succession-log line does not supply that observation.
+/// Linux absent, a model realization, a construction specimen, and a second
+/// pass that still invokes work stay gaps.
+///
+/// The gaps or the seal are stored for `evidence.final_world.value` at
+/// this return. A caller that does not enter this function is not stored.
 ///
 /// # Examples
 ///
@@ -413,6 +439,8 @@ pub struct AuthorityTransfer {
 ///     releases: Vec::new(),
 ///     linux: LinuxBoundary::Unselected,
 ///     model_provider_credential: false,
+///     stages: None,
+///     cleanup: None,
 /// };
 /// let gaps = derive_completion(
 ///     &selected,
@@ -431,15 +459,19 @@ pub fn derive_completion(
     checks: &CheckerCatalog,
     transfers: &[AuthorityTransfer],
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
+    let subject = evidence.final_world.value.clone();
     let mut gaps = check::gaps(selected, state, evidence, checks, transfers);
-    if !gaps.is_empty() {
+    let result = if gaps.is_empty() {
+        Ok(seal::from_proved(
+            selected, state, evidence, checks, transfers,
+        ))
+    } else {
         gaps.sort();
         gaps.dedup();
-        return Err(gaps);
-    }
-    Ok(seal::from_proved(
-        selected, state, evidence, checks, transfers,
-    ))
+        Err(gaps)
+    };
+    guest_entries::record(&subject, &result);
+    result
 }
 
 /// Test catalog that admits claims 1 through 25 for `world`.
@@ -533,6 +565,8 @@ fn unproved_fresh(
         releases: Vec::new(),
         linux: LinuxBoundary::Unselected,
         model_provider_credential: false,
+        stages: None,
+        cleanup: None,
     };
     (
         selected,

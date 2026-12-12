@@ -261,12 +261,11 @@ pub(crate) fn scripted_receipt_is_refused(leaf: &str) -> Result<(), WorldError> 
     }
 }
 
-#[path = "cold_stage.rs"]
-pub mod cold_stage;
 #[path = "consumers.rs"]
 pub mod consumers;
 #[path = "stage_one.rs"]
 pub mod stage_one;
+pub use stage_one::cold_stage;
 
 /// Executes one catalog command. The leaf is outside the sealed denominator.
 #[cfg(test)]

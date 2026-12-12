@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Stage execution record a later process can check.
+//!
+//! `ExecutionBond::issue` writes the counter and the body under
+//! `stage-observations` in the native directory. The file name is the
+//! counter-mac. A fresh process recomputes that mac. A copied digest,
+//! a missing directory, and a body from another execution do not match.
+
+use std::cell::RefCell;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{
+    AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, mkdirat, open,
+    openat, renameat, statat, unlinkat,
+};
+use rustix::io::Errno;
+
+const LIMIT: u64 = 4096;
+
+thread_local! {
+    static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn set_root(path: Option<PathBuf>) {
+    ROOT.with(|slot| *slot.borrow_mut() = path);
+}
+
+pub(super) fn persist(counter: u64, body: &str, mac: &[u8; 32]) -> bool {
+    let Some(root) = root_path() else {
+        return true;
+    };
+    if body.bytes().any(|byte| byte == b'\n' || byte == b'\r') {
+        return false;
+    }
+    write_record(&root, counter, body, mac)
+}
+
+pub(super) fn matches_recorded(mac: &[u8; 32], body: &str) -> bool {
+    let Some(root) = root_path() else {
+        return false;
+    };
+    read_match(&root, mac, body)
+}
+
+fn root_path() -> Option<PathBuf> {
+    let local = ROOT.with(|slot| slot.borrow().clone());
+    if local.is_some() {
+        return local;
+    }
+    let value = std::env::var_os("SIM_WORLD_NATIVE_DIR")?;
+    (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
+fn write_record(root: &Path, counter: u64, body: &str, mac: &[u8; 32]) -> bool {
+    if !crate::converge::native_store::ensure_private_root(root) {
+        return false;
+    }
+    let Some(parent) = open_private_dir(root) else {
+        return false;
+    };
+    let Some(dir) = ensure_observations(&parent) else {
+        return false;
+    };
+    let Some(_lock) = observation_lock(&dir) else {
+        return false;
+    };
+    let name = super::encode_mac(*mac);
+    let payload = format!("v1\n{counter}\n{body}");
+    write_atomic(&dir, &name, payload.as_bytes())
+}
+
+fn read_match(root: &Path, mac: &[u8; 32], body: &str) -> bool {
+    let Some(parent) = open_private_dir(root) else {
+        return false;
+    };
+    let Some(dir) = open_observations(&parent) else {
+        return false;
+    };
+    let name = super::encode_mac(*mac);
+    let Some(bytes) = read_private(&dir, &name) else {
+        return false;
+    };
+    let Some((counter, stored)) = parse_record(&bytes) else {
+        return false;
+    };
+    stored == body && super::mac_for(counter, &stored) == *mac
+}
+
+fn open_private_dir(path: &Path) -> Option<File> {
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    private_dir(&file).then_some(file)
+}
+
+fn ensure_observations(parent: &File) -> Option<File> {
+    match statat(parent, "stage-observations", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if private_dir_stat(&stat) => open_subdir(parent),
+        Ok(_) => None,
+        Err(Errno::NOENT) => create_observations(parent),
+        Err(_) => None,
+    }
+}
+
+fn create_observations(parent: &File) -> Option<File> {
+    if let Err(error) = mkdirat(parent, "stage-observations", Mode::from_raw_mode(0o700)) {
+        if error == Errno::EXIST {
+            return open_subdir(parent);
+        }
+        return None;
+    }
+    let file = open_subdir(parent)?;
+    fchmod(&file, Mode::from_raw_mode(0o700)).ok()?;
+    private_dir(&file).then_some(file)
+}
+
+fn open_observations(parent: &File) -> Option<File> {
+    let file = open_subdir(parent)?;
+    private_dir(&file).then_some(file)
+}
+
+fn open_subdir(parent: &File) -> Option<File> {
+    let fd = openat(
+        parent,
+        "stage-observations",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    Some(File::from(fd))
+}
+
+fn observation_lock(dir: &File) -> Option<File> {
+    let fd = match openat(
+        dir,
+        ".lock",
+        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => openat(
+            dir,
+            ".lock",
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .ok()?,
+        Err(_) => return None,
+    };
+    let file = File::from(fd);
+    fchmod(&file, Mode::from_raw_mode(0o600)).ok()?;
+    flock(&file, FlockOperation::LockExclusive).ok()?;
+    let stat = fstat(&file).ok()?;
+    private_file(&stat).then_some(file)
+}
+
+fn write_atomic(dir: &File, name: &str, bytes: &[u8]) -> bool {
+    let temp = format!(
+        ".n.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    );
+    let Ok(fd) = openat(
+        dir,
+        temp.as_str(),
+        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    ) else {
+        return false;
+    };
+    let mut file = File::from(fd);
+    if fchmod(&file, Mode::from_raw_mode(0o600)).is_err()
+        || file.write_all(bytes).is_err()
+        || fsync(&file).is_err()
+    {
+        let _ = unlinkat(dir, temp.as_str(), AtFlags::empty());
+        return false;
+    }
+    let Ok(stat) = fstat(&file) else {
+        let _ = unlinkat(dir, temp.as_str(), AtFlags::empty());
+        return false;
+    };
+    if !private_file(&stat) || renameat(dir, temp.as_str(), dir, name).is_err() {
+        let _ = unlinkat(dir, temp.as_str(), AtFlags::empty());
+        return false;
+    }
+    if fsync(dir).is_err() {
+        let _ = unlinkat(dir, name, AtFlags::empty());
+        let _ = fsync(dir);
+        return false;
+    }
+    true
+}
+
+fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if !private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > LIMIT {
+        return None;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    if file.read(&mut bytes).ok()? != bytes.len() {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn parse_record(bytes: &[u8]) -> Option<(u64, String)> {
+    if bytes.iter().filter(|byte| **byte == b'\n').count() != 2 {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.split('\n');
+    if lines.next() != Some("v1") {
+        return None;
+    }
+    let counter_text = lines.next()?;
+    let body = lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    let counter = counter_text.parse::<u64>().ok()?;
+    if counter.to_string() != counter_text {
+        return None;
+    }
+    Some((counter, body.to_owned()))
+}
+
+fn private_dir(file: &File) -> bool {
+    fstat(file).ok().is_some_and(|stat| private_dir_stat(&stat))
+}
+
+fn private_dir_stat(stat: &rustix::fs::Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode).is_dir() && mode_bits(stat.st_mode) == 0o700
+}
+
+fn private_file(stat: &rustix::fs::Stat) -> bool {
+    FileType::from_raw_mode(stat.st_mode).is_file()
+        && mode_bits(stat.st_mode) == 0o600
+        && stat.st_nlink == 1
+}
+
+fn mode_bits(mode: rustix::fs::RawMode) -> u32 {
+    Mode::from_raw_mode(mode).bits() & 0o777
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    use super::super::ExecutionBond;
+
+    const BODY: &str = "stage-one|world-final|subject|40|aa|bb|10000|9500|7000|true";
+
+    #[test]
+    fn a_fresh_process_matches_a_recorded_body() {
+        if std::env::var_os("SIM_WORLD_BOND_CHILD").is_some() {
+            child_match();
+            return;
+        }
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        super::set_root(Some(root.clone()));
+        let bond = ExecutionBond::issue(BODY);
+        super::set_root(None);
+        assert!(bond.matches(BODY), "issuer rejected its own body");
+        assert!(
+            !bond.matches("stage-one|other-occurrence|subject|40|aa|bb|10000|9500|7000|true"),
+            "issuer accepted another occurrence"
+        );
+        let pure = ExecutionBond::digest_hex(BODY);
+        let copied = ExecutionBond::decode(&pure).expect("pure hex");
+        plant(&root, &pure, BODY);
+        assert!(!copied.matches(BODY), "issuer accepted a copied digest");
+        assert!(!ExecutionBond::invalid().matches(BODY));
+        let blocked = root.join("not-a-directory");
+        std::fs::write(&blocked, b"x").expect("block file");
+        super::set_root(Some(blocked));
+        let rejected = ExecutionBond::issue("stage-one|blocked");
+        super::set_root(None);
+        assert!(
+            !rejected.matches("stage-one|blocked"),
+            "a failed record became a matching bond"
+        );
+        let matched = spawn(&root, &bond.encode(), "match");
+        assert!(matched.contains("BOND_MATCH match"), "{matched}");
+        let missed = spawn_without_dir(&bond.encode());
+        assert!(missed.contains("BOND_MATCH miss"), "{missed}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn child_match() {
+        let hex = std::env::var("SIM_WORLD_BOND_HEX").expect("hex");
+        let pure = std::env::var("SIM_WORLD_BOND_PURE").expect("pure");
+        let bond = ExecutionBond::decode(&hex).expect("bond hex");
+        let copied = ExecutionBond::decode(&pure).expect("pure hex");
+        let expect = std::env::var("SIM_WORLD_BOND_EXPECT").expect("expect");
+        if expect == "miss" {
+            assert!(
+                !bond.matches(BODY),
+                "a process without the record matched it"
+            );
+            println!("BOND_MATCH miss");
+            return;
+        }
+        assert!(
+            bond.matches(BODY),
+            "fresh process rejected the recorded body"
+        );
+        assert!(
+            !bond.matches("stage-one|other-occurrence|subject|40|aa|bb|10000|9500|7000|true"),
+            "fresh process accepted another occurrence"
+        );
+        assert!(
+            !copied.matches(BODY),
+            "fresh process accepted a copied digest"
+        );
+        println!("BOND_MATCH match");
+    }
+
+    fn plant(root: &std::path::Path, name: &str, body: &str) {
+        let path = root.join("stage-observations").join(name);
+        std::fs::write(&path, format!("v1\n1\n{body}")).expect("plant");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("plant mode");
+    }
+
+    fn spawn(root: &std::path::Path, hex: &str, expect: &str) -> String {
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "a_fresh_process_matches_a_recorded_body",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("SIM_WORLD_BOND_CHILD", "1")
+            .env("SIM_WORLD_BOND_EXPECT", expect)
+            .env("SIM_WORLD_BOND_HEX", hex)
+            .env("SIM_WORLD_BOND_PURE", ExecutionBond::digest_hex(BODY))
+            .env("SIM_WORLD_NATIVE_DIR", root)
+            .stdin(Stdio::null())
+            .output()
+            .expect("fresh process");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "fresh process failed\n{stdout}\n{stderr}"
+        );
+        stdout
+    }
+
+    fn spawn_without_dir(hex: &str) -> String {
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "a_fresh_process_matches_a_recorded_body",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("SIM_WORLD_BOND_CHILD", "1")
+            .env("SIM_WORLD_BOND_EXPECT", "miss")
+            .env("SIM_WORLD_BOND_HEX", hex)
+            .env("SIM_WORLD_BOND_PURE", ExecutionBond::digest_hex(BODY))
+            .env_remove("SIM_WORLD_NATIVE_DIR")
+            .stdin(Stdio::null())
+            .output()
+            .expect("fresh process");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            output.status.success(),
+            "fresh process failed\n{stdout}\n{stderr}"
+        );
+        stdout
+    }
+
+    struct ClearRoot;
+
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            super::set_root(None);
+        }
+    }
+}

@@ -11,6 +11,8 @@
 //! not claim process death.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::time::{Duration, Instant};
 
 use sim_kernel::{Datum, Symbol};
 use sim_lib_roadmap_runner::{
@@ -230,6 +232,52 @@ fn beat_gap(earlier: u64, later: u64) -> Result<(), WorldError> {
     } else {
         Err(silence("cleanup beats left a logical silence"))
     }
+}
+
+/// Times the modeled Session disk ask of amount 1 from admission through release.
+///
+/// `pause` is slept while that ask stays admitted. Support 9 reads the
+/// native store flock through `observe_for`.
+///
+/// # Errors
+/// Returns an error when the resource is missing, a heartbeat runs after
+/// release, or release leaves the resource held.
+#[cfg(test)]
+pub(crate) fn measure_held_intervals(pause: Duration) -> Result<Vec<u128>, WorldError> {
+    let mut session = open_holder()?;
+    stop_at(&mut session, 0)?;
+    let (held, os) = cleaning_state(&session)?;
+    if held == 0 || os != 0 {
+        return Err(silence("cleanup started without the owned resource"));
+    }
+    let mut marks = Vec::with_capacity(4);
+    marks.push(Instant::now());
+    let live = session.observe_time(LogicalTime(1)).map_err(fault)?;
+    if !matches!(live, Liveness::Cleaning { .. }) {
+        return Err(silence("cleanup heartbeat left the owned resource"));
+    }
+    let (held_now, os_now) = cleaning_state(&session)?;
+    if held_now != held || os_now != os {
+        return Err(silence("cleanup heartbeat dropped the owned resource"));
+    }
+    marks.push(Instant::now());
+    if !pause.is_zero() {
+        std::thread::sleep(pause);
+        let (still_held, still_os) = cleaning_state(&session)?;
+        if still_held != held || still_os != os {
+            return Err(silence("cleanup silence dropped the owned resource"));
+        }
+    }
+    marks.push(Instant::now());
+    session.close_modeled_resources().map_err(fault)?;
+    if count_usize(session.held(HOLDER).len()) != 0 || session.os_terminated() {
+        return Err(silence("cleanup release left the resource held"));
+    }
+    marks.push(Instant::now());
+    Ok(marks
+        .windows(2)
+        .map(|pair| pair[1].saturating_duration_since(pair[0]).as_nanos())
+        .collect())
 }
 
 fn open_holder() -> Result<Session, WorldError> {

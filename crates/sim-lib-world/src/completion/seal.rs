@@ -148,6 +148,12 @@ fn digest(
             ),
         );
     }
+    if let Some(stages) = &evidence.stages {
+        push(&mut text, "stages", &stages.digest_token());
+    }
+    if let Some(cleanup) = &evidence.cleanup {
+        push(&mut text, "cleanup", &cleanup.digest_token());
+    }
     push(&mut text, "linux", linux_token(evidence.linux));
     if evidence.linux == LinuxBoundary::Native {
         push(&mut text, "linux-supports", "1,2,3,4,5,6,7,8,9,10");

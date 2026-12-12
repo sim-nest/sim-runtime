@@ -31,6 +31,8 @@ pub struct OracleReview {
 /// Numbers observed after the reviewed oracle and the freeze.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageOne {
+    /// Pack subject this execution was bound to. Empty is not support 6.
+    pub occurrence: String,
     /// Subject the provider run froze.
     pub subject: String,
     /// Declared conclusions in that run.
@@ -47,7 +49,83 @@ pub struct StageOne {
     pub d4: u64,
     /// Whether the baseline froze after the review.
     pub frozen: bool,
+    bond: ExecutionBond,
 }
+
+#[path = "stage_bond.rs"]
+mod stage_bond;
+
+pub use stage_bond::ExecutionBond;
+
+/// Points stage recording at one private native directory for this thread.
+#[cfg(test)]
+pub(crate) fn set_stage_observation_root(path: Option<std::path::PathBuf>) {
+    stage_bond::set_observation_root(path);
+}
+
+#[path = "cold_stage.rs"]
+pub mod cold_stage;
+
+/// Field values `rehydrate` stores before qualification checks the bond.
+pub(crate) struct StageDraft {
+    pub(crate) occurrence: String,
+    pub(crate) subject: String,
+    pub(crate) denominator: u64,
+    pub(crate) author: String,
+    pub(crate) reviewer: String,
+    pub(crate) d1: u64,
+    pub(crate) d2: u64,
+    pub(crate) d4: u64,
+    pub(crate) frozen: bool,
+}
+
+impl StageOne {
+    /// Reports whether this value still matches the bond `execute` issued.
+    #[must_use]
+    pub fn execution_holds(&self) -> bool {
+        self.bond.matches(&self.bond_body())
+    }
+
+    pub(crate) fn bond_hex(&self) -> String {
+        self.bond.encode()
+    }
+
+    pub(crate) fn rehydrate(draft: StageDraft, bond_hex: &str) -> Option<Self> {
+        Some(Self {
+            occurrence: draft.occurrence,
+            subject: draft.subject,
+            denominator: draft.denominator,
+            author: draft.author,
+            reviewer: draft.reviewer,
+            d1: draft.d1,
+            d2: draft.d2,
+            d4: draft.d4,
+            frozen: draft.frozen,
+            bond: ExecutionBond::decode(bond_hex)?,
+        })
+    }
+
+    fn bond_body(&self) -> String {
+        format!(
+            "stage-one|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.occurrence,
+            self.subject,
+            self.denominator,
+            self.author,
+            self.reviewer,
+            self.d1,
+            self.d2,
+            self.d4,
+            self.frozen
+        )
+    }
+}
+
+pub(crate) const COPIED_BODY: &str = "copied-refused|affected conclusion/01";
+pub(crate) const ROLES_BODY: &str = "roles-refused";
+pub(crate) const FREEZE_BODY: &str = "freeze-refused";
+pub(crate) const SHORT_BODY: &str = "short-bound-refused|10000|9499|7000";
+pub(crate) const SWAPPED_BODY: &str = "swapped-refused";
 
 /// Reviews the oracle table before any prediction.
 ///
@@ -68,11 +146,24 @@ pub fn review_before_prediction() -> Result<OracleReview, WorldError> {
 /// Returns an error when the review, the provider run, the authored sets,
 /// or the floors do not hold.
 pub fn execute() -> Result<StageOne, WorldError> {
+    execute_for("")
+}
+
+/// Runs the reviewed stage-one assay for one selected occurrence.
+///
+/// The bond covers that occurrence. Rewriting the occurrence afterwards
+/// does not keep the bond. An empty occurrence is the assay command.
+///
+/// # Errors
+/// Returns an error when the review, the provider run, the authored sets,
+/// or the floors do not hold.
+pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
     let review = review_before_prediction()?;
     let observation = crate::assay::observe()?;
     let (d1, d2, d4) = require_sets(&observation)?;
     freeze_bound(&observation.subject, &review.author, &review.reviewer)?;
-    let stage = StageOne {
+    let mut stage = StageOne {
+        occurrence: occurrence.to_owned(),
         subject: observation.subject,
         denominator: u64::try_from(observation.denominator).unwrap_or(0),
         author: review.author,
@@ -81,10 +172,12 @@ pub fn execute() -> Result<StageOne, WorldError> {
         d2,
         d4,
         frozen: true,
+        bond: ExecutionBond::invalid(),
     };
     if stage.denominator != 40 {
         return Err(gap("stage-one-sets"));
     }
+    stage.bond = ExecutionBond::issue(&stage.bond_body());
     Ok(stage)
 }
 
@@ -92,9 +185,11 @@ pub fn execute() -> Result<StageOne, WorldError> {
 ///
 /// # Errors
 /// Returns an error when that prediction is the authored oracle table.
-pub fn copied_prediction_is_refused(prediction: &str) -> Result<(), WorldError> {
+pub fn copied_prediction_is_refused(prediction: &str) -> Result<ExecutionBond, WorldError> {
     match bind_roles(prediction, &review_document(&digest(prediction))) {
-        Err(error) if error.to_string().contains("oracle-copied") => Ok(()),
+        Err(error) if error.to_string().contains("oracle-copied") => Ok(ExecutionBond::issue(
+            &format!("copied-refused|{prediction}"),
+        )),
         Ok(_) => Err(gap("copied prediction was reviewed")),
         Err(error) => Err(error),
     }
@@ -104,10 +199,12 @@ pub fn copied_prediction_is_refused(prediction: &str) -> Result<(), WorldError> 
 ///
 /// # Errors
 /// Returns an error when those roles differ.
-pub fn same_role_is_refused() -> Result<(), WorldError> {
+pub fn same_role_is_refused() -> Result<ExecutionBond, WorldError> {
     let author = digest(&canonical_rows());
     match reject_same_role(&author, &author) {
-        Err(error) if error.to_string().contains("oracle-roles") => Ok(()),
+        Err(error) if error.to_string().contains("oracle-roles") => {
+            Ok(ExecutionBond::issue(ROLES_BODY))
+        }
         Ok(()) => Err(gap("same role was accepted")),
         Err(error) => Err(error),
     }
@@ -117,9 +214,11 @@ pub fn same_role_is_refused() -> Result<(), WorldError> {
 ///
 /// # Errors
 /// Returns an error when the freeze is refused for another reason.
-pub fn unreviewed_freeze_is_refused() -> Result<(), WorldError> {
+pub fn unreviewed_freeze_is_refused() -> Result<ExecutionBond, WorldError> {
     match freeze_bound("", "", "") {
-        Err(error) if error.to_string().contains("qualification-missing") => Ok(()),
+        Err(error) if error.to_string().contains("qualification-missing") => {
+            Ok(ExecutionBond::issue(FREEZE_BODY))
+        }
         Ok(()) => Err(gap("unreviewed freeze was accepted")),
         Err(error) => Err(error),
     }
@@ -129,9 +228,11 @@ pub fn unreviewed_freeze_is_refused() -> Result<(), WorldError> {
 ///
 /// # Errors
 /// Returns an error when those points meet the floors.
-pub fn short_bound_is_refused(d1: u64, d2: u64, d4: u64) -> Result<(), WorldError> {
+pub fn short_bound_is_refused(d1: u64, d2: u64, d4: u64) -> Result<ExecutionBond, WorldError> {
     match require_bounds(d1, d2, d4) {
-        Err(error) if error.to_string().contains("stage-one-bounds") => Ok(()),
+        Err(error) if error.to_string().contains("stage-one-bounds") => Ok(ExecutionBond::issue(
+            &format!("short-bound-refused|{d1}|{d2}|{d4}"),
+        )),
         Ok(()) => Err(gap("short bound was accepted")),
         Err(error) => Err(error),
     }
@@ -141,7 +242,7 @@ pub fn short_bound_is_refused(d1: u64, d2: u64, d4: u64) -> Result<(), WorldErro
 ///
 /// # Errors
 /// Returns an error when that set still matches the oracle.
-pub fn swapped_set_is_refused() -> Result<(), WorldError> {
+pub fn swapped_set_is_refused() -> Result<ExecutionBond, WorldError> {
     let mut observation = observation_from_oracle()?;
     let row = observation
         .rows
@@ -151,7 +252,9 @@ pub fn swapped_set_is_refused() -> Result<(), WorldError> {
     row.changed
         .insert(FactId::new("change/private-implementation")?);
     match require_sets(&observation) {
-        Err(error) if error.to_string().contains("stage-one-sets") => Ok(()),
+        Err(error) if error.to_string().contains("stage-one-sets") => {
+            Ok(ExecutionBond::issue(SWAPPED_BODY))
+        }
         Ok(_) => Err(gap("swapped set was accepted")),
         Err(error) => Err(error),
     }
@@ -377,5 +480,11 @@ mod tests {
         assert_ne!(stage.author, stage.reviewer);
         assert_eq!(stage.subject.len(), 64);
         assert!(stage.subject.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(stage.execution_holds());
+    }
+
+    #[test]
+    fn an_unissued_bond_does_not_match_a_refusal() {
+        assert!(!super::ExecutionBond::invalid().matches(super::COPIED_BODY));
     }
 }

@@ -22,10 +22,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, open, openat,
-    statat, unlinkat,
-};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, fsync, open, openat, statat, unlinkat};
 #[cfg(test)]
 use rustix::fs::{RenameFlags, renameat_with};
 use rustix::io::Errno;
@@ -298,49 +295,9 @@ fn open_dir(path: &Path) -> Option<File> {
 }
 
 pub(super) fn lock_file(dir: &File, write: bool) -> Option<File> {
-    let before = fstat(dir).ok()?;
-    if !private_dir(&before) {
-        return None;
-    }
-    if write {
-        ensure_lock(dir)?;
-    }
-    let fd = openat(
-        dir,
-        ".lock",
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let file = File::from(fd);
-    if write && fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
-        return None;
-    }
-    let operation = if write {
-        FlockOperation::LockExclusive
-    } else {
-        FlockOperation::LockShared
-    };
-    flock(&file, operation).ok()?;
     // The generation is durable only after a sync while this flock is held.
     // A sync before the flock can observe bytes a cooperator has not synced.
-    if !sync_lock_file(&file) {
-        return None;
-    }
-    let after = fstat(dir).ok()?;
-    let locked = fstat(&file).ok()?;
-    let named = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW).ok()?;
-    if after.st_dev != before.st_dev
-        || after.st_ino != before.st_ino
-        || !private_dir(&after)
-        || locked.st_dev != named.st_dev
-        || locked.st_ino != named.st_ino
-        || !lock_ok(&locked)
-        || head::generation(&file).is_none()
-    {
-        return None;
-    }
-    Some(file)
+    flock_clock::hold_exclusive(dir, write, std::time::Duration::ZERO).map(|(file, _)| file)
 }
 
 fn ensure_lock(dir: &File) -> Option<()> {
@@ -666,6 +623,13 @@ mod head;
 
 #[path = "native_store_spoil.rs"]
 mod spoil;
+
+#[path = "native_flock_clock.rs"]
+mod flock_clock;
+
+pub(crate) use flock_clock::measure_lock_hold;
+#[cfg(test)]
+pub(crate) use flock_clock::private_hold_dir;
 
 #[path = "native_store_repair.rs"]
 mod repair;
