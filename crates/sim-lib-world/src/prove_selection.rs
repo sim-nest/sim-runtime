@@ -8,9 +8,11 @@
 //! The bundle's succession rows must agree exactly on one selection and
 //! one different begin line. Blank text does not count. The world version
 //! must be this crate's compiled version. Begin may contain one package
-//! entry for this crate. A component counts when the tokens package and
-//! this crate's name are adjacent under whitespace splitting. ASCII case
-//! is ignored for that recognition only. The counted component is taken
+//! entry for this crate. Components split on the exact delimiter `; `.
+//! A semicolon that is not followed by a space is not a boundary, and
+//! that begin binds nothing. A component counts when the tokens package
+//! and this crate's name are adjacent under whitespace splitting. ASCII
+//! case is ignored for that recognition only. The counted component is taken
 //! from the original bytes and compared with the line formed from the
 //! compiled name and version. A second counted component, a missing
 //! field, a disagreement, a different byte, or a different version binds
@@ -75,10 +77,11 @@ pub(super) struct BoundSelection {
 /// Binds claim 1 from `bundle` for `occurrence`, or returns nothing.
 ///
 /// Trimming detects a blank field. Row agreement uses the original bytes.
-/// Exactly one component whose whitespace tokens contain package
-/// immediately followed by this crate's name is kept. That component is
-/// compared byte for byte. A second such component binds nothing before
-/// that comparison.
+/// Components split on the exact delimiter `; `. A semicolon that is not
+/// followed by a space binds nothing. Exactly one component whose
+/// whitespace tokens contain package immediately followed by this crate's
+/// name is kept. That component is compared byte for byte. A second such
+/// component binds nothing before that comparison.
 pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let fields = node_fields(bundle, "world/linux-native-v1")?;
     let version = string_field(fields, "world-version")?;
@@ -179,7 +182,7 @@ fn project_of_begin(begin: &str) -> &str {
 fn retained_package_line(begin: &str) -> Option<String> {
     let name = env!("CARGO_PKG_NAME");
     let mut found = None;
-    for part in begin.split("; ") {
+    for part in package_components(begin)? {
         if !package_name_adjacent(part, name) {
             continue;
         }
@@ -189,6 +192,32 @@ fn retained_package_line(begin: &str) -> Option<String> {
         found = Some(part.to_owned());
     }
     found
+}
+
+/// Splits `begin` on the exact delimiter `; `.
+///
+/// A semicolon that is not followed by a space is refused. Shifting that
+/// space onto the previous component would otherwise glue `;package` into
+/// one token and hide an earlier package entry.
+fn package_components(begin: &str) -> Option<Vec<&str>> {
+    let mut rest = begin;
+    let mut parts = Vec::new();
+    loop {
+        match rest.find(';') {
+            Some(index) => {
+                if !rest[index..].starts_with("; ") {
+                    return None;
+                }
+                parts.push(&rest[..index]);
+                rest = &rest[index + 2..];
+            }
+            None => {
+                parts.push(rest);
+                break;
+            }
+        }
+    }
+    Some(parts)
 }
 
 fn package_name_adjacent(part: &str, name: &str) -> bool {
@@ -472,6 +501,47 @@ input provider/widget observed widget-body
         let missing = field(&carried, "missing");
         assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_shifted_semicolon_space_does_not_bind_claim_1() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin = format!(
+            "project bramble; linux native ;package sim-lib-world 0.0.0 registry; package sim-lib-world {version} registry"
+        );
+        assert!(super::retained_package_line(&begin).is_none());
+        let log = format!(
+            "WORLD_VERSION {version}\n#(world/succession-v1 (begin \"{begin}\") (origin \"registry\") (project \"bramble\") (selection \"pin-release-commit bramble provider/shade observed shade-next\"))\n"
+        );
+        let bundle = crate::completion::native_bundle_from_log(&log).expect("bundle");
+        assert!(super::bind(&bundle, "occurrence-test").is_none());
+    }
+
+    #[test]
+    fn a_leading_space_before_an_earlier_package_token_returns_no_line() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin = format!(
+            "project bramble; linux native;  package sim-lib-world 0.0.0 registry; package sim-lib-world {version} registry"
+        );
+        assert!(super::retained_package_line(&begin).is_none());
+    }
+
+    #[test]
+    fn a_tab_after_an_earlier_crate_name_returns_no_line() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin = format!(
+            "project bramble; linux native; package sim-lib-world\t0.0.0 registry; package sim-lib-world {version} registry"
+        );
+        assert!(super::retained_package_line(&begin).is_none());
+    }
+
+    #[test]
+    fn a_single_exact_package_component_is_the_compiled_line() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin =
+            format!("project bramble; linux native; package sim-lib-world {version} registry");
+        let retained = super::retained_package_line(&begin).expect("line");
+        assert_eq!(retained, super::compiled_package_line());
     }
 
     #[test]
