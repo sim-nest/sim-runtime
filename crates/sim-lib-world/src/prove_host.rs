@@ -294,10 +294,10 @@ input provider/widget observed widget-body
     }
 
     #[test]
-    fn a_quiet_host_clears_claim_14_and_leaves_claim_16() {
+    fn a_quiet_host_clears_claim_14_and_leaves_claim_17() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        for claim in 2..=15 {
+        for claim in 2..=16 {
             let label = format!("claim {claim} claim-unproved");
             assert!(!missing.contains(&label), "{missing}");
         }
@@ -305,9 +305,9 @@ input provider/widget observed widget-body
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
         );
-        assert!(missing.contains("claim 16 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 17 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 15 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 18 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 16 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 20 support-9"), "{missing}");
         assert_eq!(field_text(&carried, "domain"), "");
     }

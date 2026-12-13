@@ -50,6 +50,8 @@ pub(crate) mod seal_claim;
 pub(crate) mod second_claim;
 #[path = "evidence_stage_claim.rs"]
 pub(crate) mod stage_claim;
+#[path = "evidence_warm_claim.rs"]
+pub(crate) mod warm_claim;
 
 const SCOPE: &str = "completion/claim-1";
 const PROOF: &str = "claim-1-source";

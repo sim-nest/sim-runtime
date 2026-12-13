@@ -80,6 +80,8 @@ pub(super) struct BoundSelection {
     /// compiled profile law. Claim 14 follows only when effects,
     /// subprocesses, and resident match the compiled host law. Claim 15
     /// follows only when the seal count matches the compiled seal law.
+    /// Claim 16 follows only when the succession record marks match the
+    /// compiled warm law.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -141,6 +143,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_profile::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_host::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_seal::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_warm::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
