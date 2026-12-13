@@ -280,19 +280,27 @@ pub(super) fn recorded_stage_one(occurrence: &str) -> bool {
     if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
         return false;
     }
-    let Some(root) = root_path() else {
-        return false;
-    };
     let prefix = format!("stage-one|{occurrence}|");
+    recorded_pairs()
+        .into_iter()
+        .any(|(_, body)| body.starts_with(&prefix))
+}
+
+/// Mac and body of each bond file whose mac still covers that body.
+pub(super) fn recorded_pairs() -> Vec<(String, String)> {
+    let Some(root) = root_path() else {
+        return Vec::new();
+    };
     let Some(parent) = open_private_dir(&root) else {
-        return false;
+        return Vec::new();
     };
     let Some(dir) = open_observations(&parent) else {
-        return false;
+        return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(root.join("stage-observations")) else {
-        return false;
+        return Vec::new();
     };
+    let mut found = Vec::new();
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
@@ -306,11 +314,11 @@ pub(super) fn recorded_stage_one(occurrence: &str) -> bool {
         let Some((counter, body)) = parse_record(&bytes) else {
             continue;
         };
-        if body.starts_with(&prefix) && super::encode_mac(super::mac_for(counter, &body)) == name {
-            return true;
+        if super::encode_mac(super::mac_for(counter, &body)) == name {
+            found.push((name, body));
         }
     }
-    false
+    found
 }
 
 fn parse_record(bytes: &[u8]) -> Option<(u64, String)> {

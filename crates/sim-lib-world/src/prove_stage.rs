@@ -293,6 +293,12 @@ input remote/hostile unavailable -
             .lines()
             .any(|line| line.starts_with("claim 8 "));
         assert!(carried, "{owner_missing}");
+        assert!(
+            owner_missing
+                .lines()
+                .any(|line| line == "claim 6 support-6"),
+            "{owner_missing}"
+        );
         assert_eq!(completion_field(&owner_result, "occurrence"), owner);
         assert_eq!(recon_missing, "claim 8 support-missing");
         assert_ne!(owner, recon);
@@ -377,6 +383,76 @@ input remote/hostile unavailable -
         assert!(child_out.contains(&format!("FRESH_OWNER_OCCURRENCE {owner}")));
         assert!(child_out.contains("FRESH_OWNER_CLAIM_8 0"));
         assert!(child_out.contains("FRESH_RECON_MISSING claim 8 support-missing"));
+        println!("{child_out}");
+        crate::stage_one::set_stage_observation_root(None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    const SUPPORT_TEST: &str = "prove_command::prove_stage::tests::the_stage_commands_record_support_6_for_a_fresh_process";
+
+    fn fresh_support() {
+        let root = std::env::var("LC11_SUPPORT_ROOT").expect("support root");
+        crate::stage_one::set_stage_observation_root(Some(std::path::PathBuf::from(&root)));
+        let retained = crate::stage_one::read_succession().expect("retained record");
+        let owner = crate::succeed::occurrence_of(&retained);
+        let result = complete(&evidence(&retained));
+        let missing = completion_field(&result, "missing");
+        assert!(
+            !missing.lines().any(|line| line.starts_with("claim 8 ")),
+            "{missing}"
+        );
+        assert!(
+            !missing.lines().any(|line| line == "claim 6 support-6"),
+            "{missing}"
+        );
+        println!("FRESH_SUPPORT_OCCURRENCE {owner}");
+        println!("FRESH_SUPPORT_CLAIM_6 0");
+        println!("FRESH_SUPPORT_CLAIM_8 0");
+    }
+
+    #[test]
+    fn the_stage_commands_record_support_6_for_a_fresh_process() {
+        if std::env::var_os("LC11_SUPPORT_CHILD").is_some() {
+            fresh_support();
+            return;
+        }
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
+        let change = "shade-1 lantern provider/shade observed shade-next";
+        let export = export_text();
+        crate::WorldCommandLib::new()
+            .expect("command")
+            .run(&argv(&["sim", "succeed", export.as_str(), change]))
+            .expect("succeed");
+        let retained = crate::stage_one::read_succession().expect("owner record");
+        let owner = crate::succeed::occurrence_of(&retained);
+        ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "stage-one", &owner]))
+            .expect("stage-one");
+        ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "cold-stage", &owner]))
+            .expect("cold-stage");
+        let exe = std::env::current_exe().expect("exe");
+        let child = std::process::Command::new(&exe)
+            .env("LC11_SUPPORT_CHILD", "1")
+            .env("LC11_SUPPORT_ROOT", &root)
+            .arg("--exact")
+            .arg(SUPPORT_TEST)
+            .arg("--nocapture")
+            .arg("--test-threads=1")
+            .output()
+            .expect("fresh process");
+        let child_out = String::from_utf8_lossy(&child.stdout);
+        let child_err = String::from_utf8_lossy(&child.stderr);
+        assert!(
+            child.status.success(),
+            "fresh process status {}\n{child_out}\n{child_err}",
+            child.status
+        );
+        assert!(child_out.contains(&format!("FRESH_SUPPORT_OCCURRENCE {owner}")));
+        assert!(child_out.contains("FRESH_SUPPORT_CLAIM_6 0"));
+        assert!(child_out.contains("FRESH_SUPPORT_CLAIM_8 0"));
         println!("{child_out}");
         crate::stage_one::set_stage_observation_root(None);
         let _ = std::fs::remove_dir_all(root);

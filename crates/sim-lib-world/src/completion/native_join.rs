@@ -45,8 +45,11 @@ pub fn complete_native(
     let issued = match stages {
         Some(proof) => Some(proof.clone()),
         // The admitted stage line is claim 8. It is not the support 6 bond.
-        // Issuing a new assay here would hide that open support.
-        None if evidence.stage_evidence.is_some() => None,
+        // Issuing a new assay here would hide that open support. The proof
+        // is the stage-one and cold-stage commands the owner already ran.
+        None if evidence.stage_evidence.is_some() => {
+            super::NativeStageProof::recorded_for(&occurrence)
+        }
         None => issue_for(&occurrence).ok(),
     };
     let cleanup = super::native_cleanup::observe_hold(&occurrence, pause).ok();

@@ -108,6 +108,10 @@ pub(super) fn recorded_for(occurrence: &str) -> bool {
     observation::recorded_stage_one(occurrence)
 }
 
+pub(crate) fn recorded_pairs() -> Vec<(String, String)> {
+    observation::recorded_pairs()
+}
+
 pub(crate) fn write_succession(bytes: &str) -> bool {
     observation::write_succession(bytes)
 }
