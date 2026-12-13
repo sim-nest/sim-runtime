@@ -55,6 +55,23 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     };
     let fresh = crate::completion::native_bundle_from_log(&document.log)
         .map_err(|_| WorldError::Qualification("usage".to_owned()))?;
+    let bound = super::prove_selection::bind(&fresh, &document.occurrence);
+    let (human_selection, begin_authority, source_digest, admissions, checks) = match bound {
+        Some(bound) => (
+            bound.selection,
+            bound.begin,
+            bound.digest,
+            vec![bound.admission],
+            bound.checks,
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            CheckerCatalog::without_evidence(),
+        ),
+    };
     let world = WorldSealId {
         value: document.occurrence.clone(),
     };
@@ -64,9 +81,9 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     let selected = SelectedRoadmap {
         id: roadmap.clone(),
         final_world: world.clone(),
-        human_selection: String::new(),
-        begin_authority: String::new(),
-        source_digest: String::new(),
+        human_selection,
+        begin_authority,
+        source_digest: source_digest.clone(),
         sibling_dependency: None,
     };
     let state = RebuiltExecution {
@@ -85,9 +102,9 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         },
         roadmap,
         final_world: world,
-        source_digest: String::new(),
+        source_digest,
         replay_digest: String::new(),
-        admissions: Vec::new(),
+        admissions,
         fresh,
         releases: Vec::new(),
         linux: LinuxBoundary::Native,
@@ -100,7 +117,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         &selected,
         &state,
         &evidence,
-        &CheckerCatalog::without_evidence(),
+        &checks,
         &[],
         None,
         Duration::ZERO,

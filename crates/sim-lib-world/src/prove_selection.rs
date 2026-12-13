@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Claim 1 binding read from a native succession bundle.
+//!
+//! The bundle's succession rows must agree on one non-empty selection and
+//! one different begin line. The world version must be this crate's
+//! compiled version. Begin must name this crate's package line. The
+//! admission compares that retained line with the line formed from the
+//! compiled name and version. A missing field, a disagreement, or a
+//! different version binds nothing.
+
+use sha2::{Digest, Sha256};
+use sim_kernel::{Datum, Symbol};
+
+use crate::completion::{CheckerCatalog, ClaimAdmission};
+use crate::evidence::release_claim;
+
+/// Selection, begin, source digest, and the claim-1 admission.
+pub(super) struct BoundSelection {
+    /// Full change text retained on every succession row.
+    pub selection: String,
+    /// Single-line export retained on every succession row.
+    pub begin: String,
+    /// SHA-256 of the compiled package line.
+    pub digest: String,
+    /// Claim 1 evidence admitted for this occurrence.
+    pub admission: ClaimAdmission,
+    /// Catalog that admitted that evidence.
+    pub checks: CheckerCatalog,
+}
+
+/// Binds claim 1 from `bundle` for `occurrence`, or returns nothing.
+pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let version = string_field(fields, "world-version")?;
+    if version != env!("CARGO_PKG_VERSION") {
+        return None;
+    }
+    let rows = succession_rows(fields)?;
+    let selection = rows[0].selection.trim();
+    let begin = rows[0].begin.trim();
+    if selection.is_empty() || begin.is_empty() || selection == begin {
+        return None;
+    }
+    let begin_project = project_of_begin(begin);
+    if begin_project.is_empty()
+        || project_of_selection(selection) != Some(begin_project)
+        || !rows.iter().all(|row| {
+            row.origin == "registry"
+                && row.selection.trim() == selection
+                && row.begin.trim() == begin
+                && row.project == begin_project
+        })
+    {
+        return None;
+    }
+    let retained = retained_package_line(begin)?;
+    let compiled = compiled_package_line();
+    if retained.as_bytes() != compiled.as_bytes() {
+        return None;
+    }
+    let installed =
+        release_claim::admit(occurrence, retained.as_bytes(), compiled.as_bytes()).ok()?;
+    Some(BoundSelection {
+        selection: selection.to_owned(),
+        begin: begin.to_owned(),
+        digest: sha256_hex(compiled.as_bytes()),
+        admission: installed.admission,
+        checks: installed.checks,
+    })
+}
+
+struct Row {
+    selection: String,
+    begin: String,
+    origin: String,
+    project: String,
+}
+
+fn succession_rows(fields: &[(Symbol, Datum)]) -> Option<Vec<Row>> {
+    let Datum::Vector(records) = field(fields, "succession")? else {
+        return None;
+    };
+    let mut rows = Vec::new();
+    for record in records {
+        let Some(row_fields) = node_fields(record, "world/succession-v1") else {
+            continue;
+        };
+        rows.push(Row {
+            selection: string_field(row_fields, "selection")?,
+            begin: string_field(row_fields, "begin")?,
+            origin: string_field(row_fields, "origin")?,
+            project: string_field(row_fields, "project")?,
+        });
+    }
+    if rows.is_empty() { None } else { Some(rows) }
+}
+
+fn project_of_selection(selection: &str) -> Option<&str> {
+    let project = selection.split_whitespace().nth(1)?;
+    if project.is_empty() {
+        None
+    } else {
+        Some(project)
+    }
+}
+
+fn project_of_begin(begin: &str) -> &str {
+    begin
+        .split("; ")
+        .next()
+        .and_then(|part| part.strip_prefix("project "))
+        .unwrap_or("")
+}
+
+fn retained_package_line(begin: &str) -> Option<String> {
+    let prefix = format!("package {} ", env!("CARGO_PKG_NAME"));
+    begin.split("; ").find_map(|part| {
+        if part.starts_with(&prefix) && part.ends_with(" registry") {
+            Some(part.to_owned())
+        } else {
+            None
+        }
+    })
+}
+
+fn compiled_package_line() -> String {
+    format!(
+        "package {} {} registry",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use sim_kernel::Datum;
+
+    use super::super::ProveCommandLib;
+    use crate::stage_one;
+
+    struct ClearRoot;
+
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            stage_one::set_stage_observation_root(None);
+        }
+    }
+
+    fn argv(words: &[&str]) -> Vec<String> {
+        words.iter().copied().map(str::to_owned).collect()
+    }
+
+    fn export_at(version: &str) -> String {
+        format!(
+            "\
+export world/succession-export-v1
+package sim-lib-world {version} registry
+linux native
+project bramble
+input provider/widget observed widget-body
+"
+        )
+    }
+
+    fn change_line() -> &'static str {
+        "pin-release-commit bramble provider/shade observed shade-next"
+    }
+
+    fn succession_line(version: &str) -> String {
+        let record = crate::succeed::run(&export_at(version), change_line()).expect("succession");
+        let rendered = crate::command::render(&record);
+        assert!(rendered.contains("(selection \""), "{rendered}");
+        assert!(
+            rendered.contains(&format!("package sim-lib-world {version} registry")),
+            "{rendered}"
+        );
+        rendered
+    }
+
+    fn log_with(version: &str, succession: &str) -> String {
+        format!(
+            "WORLD_VERSION {version}\n{succession}\n#(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop true) (realization \"native\") (resident true) (subprocesses 0))\n"
+        )
+    }
+
+    fn document(log: &str) -> String {
+        format!("sim-world-completion-evidence-v1\nsuccession\n{log}.\nedge 1 2\n")
+    }
+
+    fn complete(document: &str) -> Datum {
+        ProveCommandLib::new()
+            .run(&argv(&["prove", "complete", document]))
+            .expect("complete")
+    }
+
+    fn field(value: &Datum, name: &str) -> String {
+        let Datum::Node { tag, fields } = value else {
+            panic!("not a node");
+        };
+        assert_eq!(tag.as_qualified_str(), "world/completion-return-v1");
+        for (field, inner) in fields {
+            if field.to_string() == name {
+                let Datum::String(text) = inner else {
+                    panic!("{name} is not text");
+                };
+                return text.clone();
+            }
+        }
+        panic!("missing {name}");
+    }
+
+    fn with_bond(log: &str) -> Datum {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        stage_one::set_stage_observation_root(Some(root.clone()));
+        let document = document(log);
+        let before = complete(&document);
+        assert_eq!(field(&before, "missing"), "claim 8 support-missing");
+        let occurrence = field(&before, "occurrence");
+        stage_one::execute_for(&occurrence).expect("stage owner");
+        let after = complete(&document);
+        assert_eq!(field(&after, "occurrence"), occurrence);
+        assert_eq!(field(&after, "domain"), "");
+        let _ = std::fs::remove_dir_all(root);
+        after
+    }
+
+    #[test]
+    fn installed_package_line_clears_claim_1_and_leaves_claim_2() {
+        let version = env!("CARGO_PKG_VERSION");
+        let carried = with_bond(&log_with(version, &succession_line(version)));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 1 selection-begin"), "{missing}");
+        assert!(!missing.contains("claim 1 source-digest"), "{missing}");
+        assert!(missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_different_package_version_leaves_claim_1_unproved() {
+        let carried = with_bond(&log_with("0.1.36", &succession_line("0.1.36")));
+        let missing = field(&carried, "missing");
+        assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_row_without_selection_leaves_claim_1_unproved() {
+        let version = env!("CARGO_PKG_VERSION");
+        let line = "#(world/succession-v1 (change \"pin-release-commit\") (origin \"registry\") (project \"bramble\"))";
+        let carried = with_bond(&log_with(version, line));
+        let missing = field(&carried, "missing");
+        assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn equal_selection_and_begin_leave_claim_1_unproved() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin =
+            format!("project bramble; linux native; package sim-lib-world {version} registry");
+        let line = format!(
+            "#(world/succession-v1 (begin \"{begin}\") (origin \"registry\") (project \"bramble\") (selection \"{begin}\"))"
+        );
+        let carried = with_bond(&log_with(version, &line));
+        let missing = field(&carried, "missing");
+        assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+}

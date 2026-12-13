@@ -26,6 +26,8 @@ use crate::service;
 
 #[path = "succeed_ids.rs"]
 mod ids;
+#[path = "succeed_record.rs"]
+mod record;
 #[path = "succession_owner.rs"]
 mod succession_owner;
 pub(crate) use succession_owner::{begin_retention, occurrence_of, retain_and_bind};
@@ -50,6 +52,8 @@ const PRIVATE: &[&str] = &[
 ];
 
 struct Package {
+    name: String,
+    version: String,
     origin: String,
 }
 
@@ -118,6 +122,7 @@ enum Stop {
 /// # Errors
 /// Returns an error when a bound observation or its seal breaks contract.
 pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldError> {
+    let change_text = change_text.strip_suffix('\n').unwrap_or(change_text);
     let host = host_of(export_text, change_text);
     if export_text.len() > MAX_BYTES || change_text.len() > MAX_BYTES {
         return Ok(gap("bound", &host));
@@ -149,7 +154,15 @@ pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldEr
         Ok(first) => first,
         Err(stop) => return stop_datum(stop, &host),
     };
-    Ok(record(&export, &change, &first))
+    let (linux_token, closed) = profile::tokens(&export, &first);
+    Ok(record::write(
+        &export,
+        &change,
+        &first,
+        change_text,
+        linux_token,
+        closed,
+    ))
 }
 
 fn host_of(export_text: &str, change_text: &str) -> Host {
@@ -329,114 +342,6 @@ fn admit(export: &Export, change: &Change) -> Option<&'static str> {
     None
 }
 
-fn record(export: &Export, change: &Change, first: &First) -> Datum {
-    let (linux_token, closed) = profile::tokens(export, first);
-    let text = canonical(export, change, first, linux_token, closed);
-    let input_ids = first
-        .input_ids
-        .iter()
-        .cloned()
-        .map(Datum::String)
-        .collect::<Vec<_>>();
-    Datum::Node {
-        tag: Symbol::qualified("world", "succession-v1"),
-        fields: vec![
-            (Symbol::new("change"), Datum::String(change.id.clone())),
-            (
-                Symbol::new("change-id"),
-                Datum::String(first.change_id.clone()),
-            ),
-            (Symbol::new("closed"), Datum::String(closed.to_owned())),
-            (
-                Symbol::new("converge-first"),
-                query::count_datum(first.converge),
-            ),
-            (
-                Symbol::new("converge-second"),
-                query::count_datum(first.converge_second),
-            ),
-            (
-                Symbol::new("deliver-first"),
-                query::count_datum(first.deliver),
-            ),
-            (
-                Symbol::new("deliver-second"),
-                query::count_datum(first.deliver_second),
-            ),
-            (Symbol::new("effects"), query::count_datum(first.effects)),
-            (Symbol::new("holds"), query::count_datum(first.holds)),
-            (Symbol::new("input-ids"), Datum::Vector(input_ids)),
-            (Symbol::new("land"), query::count_datum(first.land)),
-            (Symbol::new("linux"), Datum::String(linux_token.to_owned())),
-            (Symbol::new("observed"), query::count_datum(first.observed)),
-            (
-                Symbol::new("origin"),
-                Datum::String(export.packages[0].origin.clone()),
-            ),
-            (
-                Symbol::new("postimage"),
-                Datum::String(first.postimage.clone()),
-            ),
-            (
-                Symbol::new("preimage"),
-                Datum::String(first.preimage.clone()),
-            ),
-            (
-                Symbol::new("project"),
-                Datum::String(export.project.clone()),
-            ),
-            (Symbol::new("proved"), query::count_datum(first.proved)),
-            (Symbol::new("record"), Datum::String(text)),
-            (
-                Symbol::new("recovery"),
-                Datum::String(first.recovery.to_owned()),
-            ),
-            (
-                Symbol::new("recovery-reads"),
-                query::count_datum(first.recovery_reads),
-            ),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("seal"), query::count_datum(first.seal)),
-            (
-                Symbol::new("subprocesses"),
-                query::count_datum(first.subprocesses),
-            ),
-        ],
-    }
-}
-
-fn canonical(
-    export: &Export,
-    change: &Change,
-    first: &First,
-    linux_token: &str,
-    closed: &str,
-) -> String {
-    [
-        format!("change {}", change.id),
-        format!("project {}", export.project),
-        format!("origin {}", export.packages[0].origin),
-        "warm false".to_owned(),
-        "fixture-change false".to_owned(),
-        format!("observed {}", first.observed),
-        format!("proved {}", first.proved),
-        format!("seal {}", first.seal),
-        format!("converge-first {}", first.converge),
-        format!("converge-second {}", first.converge_second),
-        format!("land {}", first.land),
-        format!("deliver-first {}", first.deliver),
-        format!("deliver-second {}", first.deliver_second),
-        format!("recovery {}", first.recovery),
-        format!("recovery-reads {}", first.recovery_reads),
-        format!("holds {}", first.holds),
-        format!("linux {linux_token}"),
-        format!("closed {closed}"),
-        format!("preimage {}", first.preimage),
-        format!("postimage {}", first.postimage),
-    ]
-    .join("; ")
-}
-
 fn digest(ids: &[String], seals: &mut u64) -> Result<String, Stop> {
     *seals = seals.saturating_add(1);
     let mut ordered = ids.to_vec();
@@ -494,8 +399,9 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
                 if fields.next().is_some() || packages.len() == MAX_PACKAGES {
                     return Err(Stop::Gap("bad-record"));
                 }
-                let _ = (name, version);
                 packages.push(Package {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
                     origin: origin.to_owned(),
                 });
             }
