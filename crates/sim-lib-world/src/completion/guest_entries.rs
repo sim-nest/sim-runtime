@@ -97,6 +97,7 @@ mod tests {
             model_provider_credential: false,
             stages: None,
             cleanup: None,
+            stage_evidence: None,
         };
         derive_completion(
             &selected,

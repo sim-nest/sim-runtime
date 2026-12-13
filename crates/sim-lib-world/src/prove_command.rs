@@ -17,8 +17,12 @@ use crate::command::{self, ModelDomainLoad};
 use crate::grant::ModelDomainGrant;
 use crate::prove::{self, Measured};
 
+#[path = "prove_complete.rs"]
+mod prove_complete;
 #[path = "prove_stage.rs"]
 mod prove_stage;
+#[path = "stage_evidence.rs"]
+pub mod stage_evidence;
 
 /// CLI verb contributed by this loaded library.
 pub const PROVE_VERB: &str = "prove";
@@ -183,23 +187,54 @@ impl ProveEntrypoint {
             Some("catalog") if argv.len() == 3 => prove::catalog(&argv[2]),
             Some("catalog") if argv.len() == 4 => prove::catalog_with_source(&argv[2], &argv[3]),
             Some("run")
-                if argv.get(2).map(String::as_str) == Some("stage-one") && argv.len() != 3 =>
+                if argv.get(2).map(String::as_str) == Some("stage-one") && argv.len() == 4 =>
             {
+                if is_view_segment(&argv[3]) || argv[3].is_empty() {
+                    return Ok(Outcome::Refused {
+                        call: "stage-one".to_owned(),
+                        reason: "usage".to_owned(),
+                    });
+                }
+                prove_stage::stage_one_for(&argv[3])
+            }
+            Some("run") if argv.get(2).map(String::as_str) == Some("stage-one") => {
                 return Ok(Outcome::Refused {
                     call: "stage-one".to_owned(),
-                    reason: "usage".to_owned(),
+                    reason: "occurrence".to_owned(),
                 });
             }
             Some("run")
-                if argv.get(2).map(String::as_str) == Some("cold-stage") && argv.len() != 3 =>
+                if argv.get(2).map(String::as_str) == Some("cold-stage") && argv.len() == 4 =>
             {
+                if is_view_segment(&argv[3]) || argv[3].is_empty() {
+                    return Ok(Outcome::Refused {
+                        call: "cold-stage".to_owned(),
+                        reason: "usage".to_owned(),
+                    });
+                }
+                prove_stage::cold_stage_for(&argv[3])
+            }
+            Some("run") if argv.get(2).map(String::as_str) == Some("cold-stage") => {
                 return Ok(Outcome::Refused {
                     call: "cold-stage".to_owned(),
-                    reason: "usage".to_owned(),
+                    reason: "occurrence".to_owned(),
                 });
             }
-            Some("run") if argv.len() == 3 && argv[2] == "stage-one" => prove_stage::stage_one(),
-            Some("run") if argv.len() == 3 && argv[2] == "cold-stage" => prove_stage::cold_stage(),
+            Some("complete") if argv.len() == 3 => {
+                if is_view_segment(&argv[2]) || argv[2].is_empty() {
+                    return Ok(Outcome::Refused {
+                        call: "complete".to_owned(),
+                        reason: "usage".to_owned(),
+                    });
+                }
+                prove_complete::complete_from(&argv[2])
+            }
+            Some("complete") => {
+                return Ok(Outcome::Refused {
+                    call: "complete".to_owned(),
+                    reason: "occurrence".to_owned(),
+                });
+            }
             Some("run") if argv.len() == 3 => prove::run(&argv[2], None),
             Some("run") if argv.len() >= 4 && is_view_segment(&argv[3]) => {
                 let view = join_segments(&argv[3..]);
@@ -363,4 +398,4 @@ fn envelope_args(cx: &mut Cx, envelope: Option<&Value>) -> Result<Vec<String>> {
         .collect()
 }
 
-const USAGE: &str = "usage: sim prove plan [CONTINUATION|VIEW] [VIEW] | catalog RELEASES | run cold|proof|stage-one|cold-stage|D1|D2|D3|D4|D5|D6 [VIEW] | status [VIEW] | why DELTA LEAF [VIEW] | frontier [LEAF|VIEW] [VIEW] | resume CONTINUATION [VIEW] | measure status|why";
+const USAGE: &str = "usage: sim prove plan [CONTINUATION|VIEW] [VIEW] | catalog RELEASES | run cold|proof|stage-one OCCURRENCE|cold-stage OCCURRENCE|D1|D2|D3|D4|D5|D6 [VIEW] | complete EVIDENCE | status [VIEW] | why DELTA LEAF [VIEW] | frontier [LEAF|VIEW] [VIEW] | resume CONTINUATION [VIEW] | measure status|why";

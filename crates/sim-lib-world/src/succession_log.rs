@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Succession log of the records this occurrence's commands returned.
+//!
+//! The log stays closed until the guest opens it. A closed log keeps the
+//! single succession record the succeed command already published. An open
+//! log appends each later record the command returned and publishes that
+//! whole text. The occurrence is the digest of the published text.
+
+use sim_kernel::Datum;
+
+use super::SUCCESSION_LIMIT;
+
+const OPEN: &str = "succession-open";
+
+pub(crate) fn begin_succession() -> bool {
+    let Some(root) = super::root_path() else {
+        return false;
+    };
+    let _ = crate::converge::native_store::ensure_private_root(&root);
+    let Some(dir) = super::open_private_dir(&root) else {
+        return false;
+    };
+    super::write_atomic(&dir, OPEN, b"open\n")
+}
+
+pub(crate) fn note_if_open(record: Datum) -> Result<Datum, crate::WorldError> {
+    if !log_open() {
+        return Ok(record);
+    }
+    if append(&record).is_none() {
+        return Err(crate::WorldError::Qualification(
+            "succession-record".to_owned(),
+        ));
+    }
+    Ok(record)
+}
+
+pub(crate) fn publish_succession(record: &Datum) -> Option<String> {
+    if log_open() {
+        append(record)
+    } else {
+        write_one(record)
+    }
+}
+
+fn log_open() -> bool {
+    let Some(root) = super::root_path() else {
+        return false;
+    };
+    let Some(dir) = super::open_private_dir(&root) else {
+        return false;
+    };
+    super::read_named(&dir, OPEN, 16).is_some()
+}
+
+fn write_one(record: &Datum) -> Option<String> {
+    let line = one_line(record)?;
+    let text = format!("WORLD_VERSION {}\n{line}\n", env!("CARGO_PKG_VERSION"));
+    super::write_succession(&text).then_some(text)
+}
+
+fn append(record: &Datum) -> Option<String> {
+    let line = one_line(record)?;
+    let mut rows = existing_rows()?;
+    rows.push(line);
+    let body = rows.join("\n");
+    let text = format!("WORLD_VERSION {}\n{body}\n", env!("CARGO_PKG_VERSION"));
+    if text.len() as u64 > SUCCESSION_LIMIT {
+        return None;
+    }
+    super::write_succession(&text).then_some(text)
+}
+
+fn existing_rows() -> Option<Vec<String>> {
+    let Some(text) = super::read_succession() else {
+        return Some(Vec::new());
+    };
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut lines = text.lines();
+    let header = lines.next()?;
+    let prefix = format!("WORLD_VERSION {}", env!("CARGO_PKG_VERSION"));
+    if header != prefix {
+        return None;
+    }
+    let mut rows = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if !line.starts_with("#(") {
+            return None;
+        }
+        rows.push(line.to_owned());
+    }
+    Some(rows)
+}
+
+fn one_line(record: &Datum) -> Option<String> {
+    let line = crate::command_steps::render(record);
+    if line.is_empty() || line.bytes().any(|byte| byte == b'\n' || byte == b'\r') {
+        return None;
+    }
+    Some(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use sim_kernel::{Datum, Symbol};
+
+    #[test]
+    fn an_open_log_keeps_each_record_and_a_closed_log_keeps_one() {
+        let root = crate::converge::native_store::private_hold_dir();
+        super::super::set_root(Some(root.clone()));
+        let closed = super::publish_succession(&node("succession-v1")).expect("closed");
+        assert_eq!(closed.matches("#(world/succession-v1 ").count(), 1);
+        assert!(super::begin_succession());
+        let opened = super::publish_succession(&node("succession-v1")).expect("opened");
+        assert_eq!(opened.matches("#(world/succession-v1 ").count(), 2);
+        super::note_if_open(node("fresh-v1")).expect("fresh");
+        let retained = super::super::read_succession().expect("retained");
+        assert_eq!(retained.matches("#(world/succession-v1 ").count(), 2);
+        assert_eq!(retained.matches("#(world/fresh-v1 ").count(), 1);
+        assert!(retained.starts_with(&format!("WORLD_VERSION {}\n", env!("CARGO_PKG_VERSION"))));
+        super::super::set_root(None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn node(tag: &str) -> Datum {
+        Datum::Node {
+            tag: Symbol::qualified("world", tag),
+            fields: vec![(
+                Symbol::new("change"),
+                Datum::String("aspen-glow-10".to_owned()),
+            )],
+        }
+    }
+}

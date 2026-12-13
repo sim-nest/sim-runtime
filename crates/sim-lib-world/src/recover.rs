@@ -46,12 +46,13 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
 /// Returns an error when the recovery record cannot be represented.
 pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
     let Some(case) = argv.first() else {
-        return Ok(gap("", "unknown-case", ""));
+        return crate::stage_one::note_if_open(gap("", "unknown-case", ""));
     };
-    match argv.get(1).map(String::as_str) {
+    let record = match argv.get(1).map(String::as_str) {
         None => run(case),
         Some(id) => run_for(case, Some(id)),
-    }
+    };
+    record.and_then(crate::stage_one::note_if_open)
 }
 
 fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {

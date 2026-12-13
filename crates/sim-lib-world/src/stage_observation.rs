@@ -10,7 +10,7 @@
 //! counter-mac. A fresh process recomputes that mac. A copied digest,
 //! a missing directory, and a body from another execution do not match.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,31 @@ const LIMIT: u64 = 4096;
 
 thread_local! {
     static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static NESTED_PUBLICATION: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Holds the owner's succession record across one stage execution.
+///
+/// A proof specimen calls `succeed` while that execution is still on the
+/// stack. The specimen's record is its return value. It must not replace
+/// the bytes this owner already published.
+pub(crate) struct PublicationHold;
+
+impl PublicationHold {
+    pub(crate) fn enter() -> Self {
+        NESTED_PUBLICATION.with(|slot| slot.set(slot.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for PublicationHold {
+    fn drop(&mut self) {
+        NESTED_PUBLICATION.with(|slot| slot.set(slot.get().saturating_sub(1)));
+    }
+}
+
+pub(crate) fn publication_is_nested() -> bool {
+    NESTED_PUBLICATION.with(|slot| slot.get() > 0)
 }
 
 #[cfg(test)]
@@ -224,6 +249,105 @@ fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
         return None;
     }
     Some(bytes)
+}
+
+const SUCCESSION_FILE: &str = "succession-record";
+pub(super) const SUCCESSION_LIMIT: u64 = 65_536;
+
+#[path = "succession_log.rs"]
+mod succession_log;
+pub(super) use succession_log::{begin_succession, note_if_open, publish_succession};
+
+thread_local! {
+    static SUCCESSION: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub(super) fn write_succession(bytes: &str) -> bool {
+    if bytes.len() as u64 > SUCCESSION_LIMIT {
+        return false;
+    }
+    let Some(root) = root_path() else {
+        SUCCESSION.with(|slot| *slot.borrow_mut() = Some(bytes.to_owned()));
+        return true;
+    };
+    let Some(dir) = open_private_dir(&root) else {
+        return false;
+    };
+    write_atomic(&dir, SUCCESSION_FILE, bytes.as_bytes())
+}
+
+pub(super) fn read_succession() -> Option<String> {
+    let Some(root) = root_path() else {
+        return SUCCESSION.with(|slot| slot.borrow().clone());
+    };
+    let dir = open_private_dir(&root)?;
+    let bytes = read_named(&dir, SUCCESSION_FILE, SUCCESSION_LIMIT)?;
+    String::from_utf8(bytes).ok()
+}
+
+fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let mut file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if !private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > limit {
+        return None;
+    }
+    let mut bytes = vec![0_u8; stat.st_size as usize];
+    if file.read(&mut bytes).ok()? != bytes.len() {
+        return None;
+    }
+    Some(bytes)
+}
+
+pub(super) fn recorded_stage_one(occurrence: &str) -> bool {
+    if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
+        return false;
+    }
+    let prefix = format!("stage-one|{occurrence}|");
+    recorded_pairs()
+        .into_iter()
+        .any(|(_, body)| body.starts_with(&prefix))
+}
+
+/// Mac and body of each bond file whose mac still covers that body.
+pub(super) fn recorded_pairs() -> Vec<(String, String)> {
+    let Some(root) = root_path() else {
+        return Vec::new();
+    };
+    let Some(parent) = open_private_dir(&root) else {
+        return Vec::new();
+    };
+    let Some(dir) = open_observations(&parent) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(root.join("stage-observations")) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Some(bytes) = read_private(&dir, &name) else {
+            continue;
+        };
+        let Some((counter, body)) = parse_record(&bytes) else {
+            continue;
+        };
+        if super::encode_mac(super::mac_for(counter, &body)) == name {
+            found.push((name, body));
+        }
+    }
+    found
 }
 
 fn parse_record(bytes: &[u8]) -> Option<(u64, String)> {

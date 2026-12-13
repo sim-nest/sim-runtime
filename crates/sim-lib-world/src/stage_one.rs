@@ -56,6 +56,10 @@ pub struct StageOne {
 mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
+pub(crate) use stage_bond::{
+    PublicationHold, begin_succession, note_if_open, publication_is_nested, publish_succession,
+    read_succession, recorded_pairs,
+};
 
 /// Points stage recording at one private native directory for this thread.
 #[cfg(test)]
@@ -158,6 +162,7 @@ pub fn execute() -> Result<StageOne, WorldError> {
 /// Returns an error when the review, the provider run, the authored sets,
 /// or the floors do not hold.
 pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
+    let _publication = PublicationHold::enter();
     let review = review_before_prediction()?;
     let observation = crate::assay::observe()?;
     let (d1, d2, d4) = require_sets(&observation)?;
@@ -179,6 +184,15 @@ pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
     }
     stage.bond = ExecutionBond::issue(&stage.bond_body());
     Ok(stage)
+}
+
+/// Reports whether the stage owner recorded a stage-one bond for `occurrence`.
+///
+/// The record is the bond file under the native stage-observations directory.
+/// An in-memory line a caller stores is not this record.
+#[must_use]
+pub fn owner_recorded(occurrence: &str) -> bool {
+    stage_bond::recorded_for(occurrence)
 }
 
 /// Refuses a prediction used as the authored oracle.

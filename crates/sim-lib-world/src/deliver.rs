@@ -47,7 +47,8 @@ pub(crate) fn catalog(realization: &str) -> Result<Datum, WorldError> {
 
 pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
     let realization = argv.first().map(String::as_str).unwrap_or("");
-    catalog_for(realization, argv.get(1).map(String::as_str))
+    let change = argv.get(1).map(String::as_str);
+    crate::stage_one::note_if_open(catalog_for(realization, change)?)
 }
 
 fn catalog_for(realization: &str, change: Option<&str>) -> Result<Datum, WorldError> {

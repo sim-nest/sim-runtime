@@ -174,6 +174,121 @@ impl NativeStageProof {
         };
         (parts.next().is_none() && holds(&proof)).then_some(proof)
     }
+
+    /// Stage proof the owner recorded for `occurrence`.
+    ///
+    /// Both the stage-one command and the cold-stage command must have
+    /// recorded their bonds under the native directory. A stage line, a
+    /// floors string, or one command without the other is not this proof.
+    #[must_use]
+    pub fn recorded_for(occurrence: &str) -> Option<Self> {
+        if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
+            return None;
+        }
+        let pairs = crate::stage_one::recorded_pairs();
+        let copied = bond_for(&pairs, crate::stage_one::COPIED_BODY)?;
+        let roles = bond_for(&pairs, crate::stage_one::ROLES_BODY)?;
+        let freeze = bond_for(&pairs, crate::stage_one::FREEZE_BODY)?;
+        let short_bound = bond_for(&pairs, crate::stage_one::SHORT_BODY)?;
+        let swapped = bond_for(&pairs, crate::stage_one::SWAPPED_BODY)?;
+        let scripted = bond_for(&pairs, crate::cold_stage::SCRIPTED_BODY)?;
+        let basis = bond_for(&pairs, crate::cold_stage::BASIS_BODY)?;
+        let stage_prefix = format!("stage-one|{occurrence}|");
+        let cold_prefix = format!("cold-stage|{occurrence}|");
+        let stages: Vec<_> = pairs
+            .iter()
+            .filter(|(_, body)| body.starts_with(&stage_prefix))
+            .collect();
+        let colds: Vec<_> = pairs
+            .iter()
+            .filter(|(_, body)| body.starts_with(&cold_prefix))
+            .collect();
+        for (stage_mac, stage_body) in stages {
+            for (cold_mac, cold_body) in &colds {
+                let Some(stage) = stage_from(stage_body, stage_mac) else {
+                    continue;
+                };
+                let Some(cold) = cold_from(cold_body, cold_mac) else {
+                    continue;
+                };
+                let proof = Self {
+                    stage_one: StageOneObservation {
+                        claim: 8,
+                        scope: "completion/stage-one".to_owned(),
+                        stage,
+                        copied_refused: copied,
+                        roles_refused: roles,
+                        freeze_refused: freeze,
+                        short_bound_refused: short_bound,
+                        swapped_refused: swapped,
+                    },
+                    cold: ColdStageObservation {
+                        claim: 9,
+                        scope: "completion/cold-stage".to_owned(),
+                        stage: cold,
+                        scripted_refused: scripted,
+                        basis_refused: basis,
+                    },
+                };
+                if holds(&proof) && bound_to(&proof, occurrence) {
+                    return Some(proof);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn bond_for(pairs: &[(String, String)], body: &str) -> Option<ExecutionBond> {
+    pairs.iter().find_map(|(mac, found)| {
+        if found != body {
+            return None;
+        }
+        let bond = ExecutionBond::decode(mac)?;
+        bond.matches(body).then_some(bond)
+    })
+}
+
+fn stage_from(body: &str, mac: &str) -> Option<crate::stage_one::StageOne> {
+    let mut parts = body.split('|');
+    if parts.next() != Some("stage-one") {
+        return None;
+    }
+    crate::stage_one::StageOne::rehydrate(
+        crate::stage_one::StageDraft {
+            occurrence: parts.next()?.to_owned(),
+            subject: parts.next()?.to_owned(),
+            denominator: parts.next()?.parse().ok()?,
+            author: parts.next()?.to_owned(),
+            reviewer: parts.next()?.to_owned(),
+            d1: parts.next()?.parse().ok()?,
+            d2: parts.next()?.parse().ok()?,
+            d4: parts.next()?.parse().ok()?,
+            frozen: flag(parts.next()?)?,
+        },
+        mac,
+    )
+    .filter(|_| parts.next().is_none())
+}
+
+fn cold_from(body: &str, mac: &str) -> Option<crate::cold_stage::ColdStage> {
+    let mut parts = body.split('|');
+    if parts.next() != Some("cold-stage") {
+        return None;
+    }
+    crate::cold_stage::ColdStage::rehydrate(
+        crate::cold_stage::ColdDraft {
+            occurrence: parts.next()?.to_owned(),
+            denominator: parts.next()?.parse().ok()?,
+            false_reuse: parts.next()?.parse().ok()?,
+            d1: parts.next()?.parse().ok()?,
+            d2: parts.next()?.parse().ok()?,
+            d4: parts.next()?.parse().ok()?,
+            reuse_disabled: flag(parts.next()?)?,
+        },
+        mac,
+    )
+    .filter(|_| parts.next().is_none())
 }
 
 fn flag(value: &str) -> Option<bool> {

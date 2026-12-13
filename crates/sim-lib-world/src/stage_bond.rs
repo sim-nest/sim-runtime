@@ -104,6 +104,34 @@ pub(super) fn set_observation_root(path: Option<std::path::PathBuf>) {
     observation::set_root(path);
 }
 
+pub(super) fn recorded_for(occurrence: &str) -> bool {
+    observation::recorded_stage_one(occurrence)
+}
+
+pub(crate) fn recorded_pairs() -> Vec<(String, String)> {
+    observation::recorded_pairs()
+}
+
+pub(crate) use observation::{PublicationHold, publication_is_nested};
+
+pub(crate) fn read_succession() -> Option<String> {
+    observation::read_succession()
+}
+
+pub(crate) fn begin_succession() -> bool {
+    observation::begin_succession()
+}
+
+pub(crate) fn note_if_open(
+    record: sim_kernel::Datum,
+) -> Result<sim_kernel::Datum, crate::WorldError> {
+    observation::note_if_open(record)
+}
+
+pub(crate) fn publish_succession(record: &sim_kernel::Datum) -> Option<String> {
+    observation::publish_succession(record)
+}
+
 fn encode_mac(mac: [u8; 32]) -> String {
     mac.iter().map(|byte| format!("{byte:02x}")).collect()
 }

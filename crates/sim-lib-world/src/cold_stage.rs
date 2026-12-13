@@ -103,6 +103,7 @@ pub fn execute() -> Result<ColdStage, WorldError> {
 /// Returns an error when the denominator is incomplete or the loaded records
 /// miss the frozen bounds.
 pub fn execute_for(occurrence: &str) -> Result<ColdStage, WorldError> {
+    let _publication = super::PublicationHold::enter();
     let observed = super::super::union::execute_cold_stage()?;
     let mut stage = ColdStage {
         occurrence: occurrence.to_owned(),

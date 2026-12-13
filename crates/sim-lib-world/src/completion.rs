@@ -309,6 +309,13 @@ pub struct EvidenceCatalog {
     /// fill this. A trace for another subject does not fill this. A missing
     /// trace stays claim 20, reason `support-9`, when the boundary is native.
     pub cleanup: Option<NativeCleanup>,
+    /// Claim 8 stage line, when the caller supplied one.
+    ///
+    /// `None` leaves claim 8 on the admission path. A line bound to
+    /// `final_world` carries claim 8 and does not by itself supply the
+    /// support 6 bond. Any other line is claim 8, reason `support-missing`.
+    /// The seal digest includes this line only when it is present.
+    pub stage_evidence: Option<String>,
 }
 
 /// Owner checker catalog for one final subject.
@@ -441,6 +448,7 @@ pub struct AuthorityTransfer {
 ///     model_provider_credential: false,
 ///     stages: None,
 ///     cleanup: None,
+///     stage_evidence: None,
 /// };
 /// let gaps = derive_completion(
 ///     &selected,
@@ -567,6 +575,7 @@ fn unproved_fresh(
         model_provider_credential: false,
         stages: None,
         cleanup: None,
+        stage_evidence: None,
     };
     (
         selected,

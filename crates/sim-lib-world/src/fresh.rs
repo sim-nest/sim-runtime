@@ -23,7 +23,7 @@ const CONSTRUCTION_ID: &str = "shade-1";
 /// Returns an error when the succession record is not a node the
 /// command can read.
 pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldError> {
-    admit(succeed::run(export_text, change_text)?)
+    admit(succeed::run(export_text, change_text)?).and_then(crate::stage_one::note_if_open)
 }
 
 fn admit(record: Datum) -> Result<Datum, WorldError> {

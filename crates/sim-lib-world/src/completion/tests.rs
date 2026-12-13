@@ -122,6 +122,7 @@ fn proved() -> (
         model_provider_credential: false,
         stages: None,
         cleanup: None,
+        stage_evidence: None,
     };
     let transfer = AuthorityTransfer {
         id: AuthorityTransferId {

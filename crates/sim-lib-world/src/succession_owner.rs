@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Succession owner record and the stage-one occurrence it binds.
+//!
+//! The owner renders the record this command produced, keeps those bytes,
+//! and bonds stage one to their digest. A host line appended after the
+//! guest exits is not part of the record. A caller-chosen occurrence is
+//! not this digest.
+
+use sha2::{Digest, Sha256};
+use sim_kernel::{Datum, Symbol};
+
+use crate::WorldError;
+
+pub(crate) fn begin_retention() -> Result<Datum, WorldError> {
+    if !crate::stage_one::begin_succession() {
+        return Err(WorldError::Qualification("succession-record".to_owned()));
+    }
+    Ok(Datum::Node {
+        tag: Symbol::qualified("world", "succession-open-v1"),
+        fields: Vec::new(),
+    })
+}
+
+pub(crate) fn retain_and_bind(export: &str, change: &str) -> Result<Datum, WorldError> {
+    let record = super::run(export, change)?;
+    // A nested succeed is a proof specimen. Its datum is the specimen.
+    // The owner's published bytes stay the record stage one already bound.
+    if crate::stage_one::publication_is_nested() {
+        return Ok(record);
+    }
+    let Some(text) = crate::stage_one::publish_succession(&record) else {
+        return Err(WorldError::Qualification("succession-record".to_owned()));
+    };
+    crate::stage_one::execute_for(&occurrence_of(&text))?;
+    Ok(record)
+}
+
+pub(crate) fn occurrence_of(text: &str) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(text.as_bytes()) {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use sim_kernel::{Datum, Symbol};
+
+    struct ClearRoot;
+
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            crate::stage_one::set_stage_observation_root(None);
+        }
+    }
+
+    #[test]
+    fn a_nested_succeed_keeps_the_owner_record() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
+        let record = Datum::Node {
+            tag: Symbol::qualified("world", "succession-v1"),
+            fields: vec![(Symbol::new("change"), Datum::String("shade-1".to_owned()))],
+        };
+        let owned = crate::stage_one::publish_succession(&record).expect("owner record");
+        let export = "\
+export world/succession-export-v1
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project lantern
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+branch private
+";
+        let change = "shade-1 lantern provider/shade observed shade-next";
+        let _hold = crate::stage_one::PublicationHold::enter();
+        super::retain_and_bind(export, change).expect("nested succeed");
+        assert_eq!(
+            crate::stage_one::read_succession().expect("retained"),
+            owned
+        );
+        drop(_hold);
+        assert!(!crate::stage_one::publication_is_nested());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
