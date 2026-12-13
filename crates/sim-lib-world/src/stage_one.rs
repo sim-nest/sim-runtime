@@ -57,7 +57,8 @@ mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
 pub(crate) use stage_bond::{
-    begin_succession, note_if_open, publish_succession, read_succession, recorded_pairs,
+    PublicationHold, begin_succession, note_if_open, publication_is_nested, publish_succession,
+    read_succession, recorded_pairs,
 };
 
 /// Points stage recording at one private native directory for this thread.
@@ -161,6 +162,7 @@ pub fn execute() -> Result<StageOne, WorldError> {
 /// Returns an error when the review, the provider run, the authored sets,
 /// or the floors do not hold.
 pub fn execute_for(occurrence: &str) -> Result<StageOne, WorldError> {
+    let _publication = PublicationHold::enter();
     let review = review_before_prediction()?;
     let observation = crate::assay::observe()?;
     let (d1, d2, d4) = require_sets(&observation)?;

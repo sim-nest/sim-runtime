@@ -10,7 +10,7 @@
 //! counter-mac. A fresh process recomputes that mac. A copied digest,
 //! a missing directory, and a body from another execution do not match.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,31 @@ const LIMIT: u64 = 4096;
 
 thread_local! {
     static ROOT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static NESTED_PUBLICATION: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Holds the owner's succession record across one stage execution.
+///
+/// A proof specimen calls `succeed` while that execution is still on the
+/// stack. The specimen's record is its return value. It must not replace
+/// the bytes this owner already published.
+pub(crate) struct PublicationHold;
+
+impl PublicationHold {
+    pub(crate) fn enter() -> Self {
+        NESTED_PUBLICATION.with(|slot| slot.set(slot.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for PublicationHold {
+    fn drop(&mut self) {
+        NESTED_PUBLICATION.with(|slot| slot.set(slot.get().saturating_sub(1)));
+    }
+}
+
+pub(crate) fn publication_is_nested() -> bool {
+    NESTED_PUBLICATION.with(|slot| slot.get() > 0)
 }
 
 #[cfg(test)]

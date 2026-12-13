@@ -27,6 +27,11 @@ pub(crate) fn begin_retention() -> Result<Datum, WorldError> {
 
 pub(crate) fn retain_and_bind(export: &str, change: &str) -> Result<Datum, WorldError> {
     let record = super::run(export, change)?;
+    // A nested succeed is a proof specimen. Its datum is the specimen.
+    // The owner's published bytes stay the record stage one already bound.
+    if crate::stage_one::publication_is_nested() {
+        return Ok(record);
+    }
     let Some(text) = crate::stage_one::publish_succession(&record) else {
         return Err(WorldError::Qualification("succession-record".to_owned()));
     };
@@ -42,4 +47,49 @@ pub(crate) fn occurrence_of(text: &str) -> String {
         out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use sim_kernel::{Datum, Symbol};
+
+    struct ClearRoot;
+
+    impl Drop for ClearRoot {
+        fn drop(&mut self) {
+            crate::stage_one::set_stage_observation_root(None);
+        }
+    }
+
+    #[test]
+    fn a_nested_succeed_keeps_the_owner_record() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
+        let record = Datum::Node {
+            tag: Symbol::qualified("world", "succession-v1"),
+            fields: vec![(Symbol::new("change"), Datum::String("shade-1".to_owned()))],
+        };
+        let owned = crate::stage_one::publish_succession(&record).expect("owner record");
+        let export = "\
+export world/succession-export-v1
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project lantern
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+branch private
+";
+        let change = "shade-1 lantern provider/shade observed shade-next";
+        let _hold = crate::stage_one::PublicationHold::enter();
+        super::retain_and_bind(export, change).expect("nested succeed");
+        assert_eq!(
+            crate::stage_one::read_succession().expect("retained"),
+            owned
+        );
+        drop(_hold);
+        assert!(!crate::stage_one::publication_is_nested());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
