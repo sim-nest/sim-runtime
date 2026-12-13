@@ -30,7 +30,9 @@
 //! numbers match the compiled stage law. A stage row in the log does not
 //! admit claim 6. Two converge records and two deliver records admit
 //! claim 7 when the second pass matches the compiled zero-work law. The
-//! stage observation does not admit claim 7.
+//! stage observation does not admit claim 7. Two recover records admit
+//! claim 9 when the pair matches the compiled recovery law. The second
+//! pass does not admit claim 9.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -54,7 +56,8 @@ pub(super) struct BoundSelection {
     /// record matches the compiled law for that succession subject. Claim 6
     /// follows only when the recorded stage observation matches the compiled
     /// stage law for this occurrence. Claim 7 follows only when the second
-    /// pass matches the compiled zero-work law.
+    /// pass matches the compiled zero-work law. Claim 9 follows only when
+    /// the recovery pair matches the compiled recovery law.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -108,6 +111,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) =
         super::prove_observation::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_second::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_recover::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),

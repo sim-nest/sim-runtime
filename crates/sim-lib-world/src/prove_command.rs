@@ -29,6 +29,8 @@ mod prove_delivery;
 mod prove_observation;
 #[path = "prove_protected.rs"]
 mod prove_protected;
+#[path = "prove_recover.rs"]
+mod prove_recover;
 #[path = "prove_second.rs"]
 mod prove_second;
 #[path = "prove_selection.rs"]
