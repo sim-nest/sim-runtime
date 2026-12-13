@@ -7,10 +7,11 @@
 //!
 //! The bundle's succession rows must agree exactly on one selection and
 //! one different begin line. Blank text does not count. The world version
-//! must be this crate's compiled version. The package line is taken from
-//! the original begin bytes and compared with the line formed from the
-//! compiled name and version. A missing field, a disagreement, a different
-//! byte, or a different version binds nothing.
+//! must be this crate's compiled version. Begin may contain one package
+//! entry for this crate. That entry is taken from the original bytes and
+//! compared with the line formed from the compiled name and version. A
+//! second entry for this crate, a missing field, a disagreement, a
+//! different byte, or a different version binds nothing.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -34,8 +35,9 @@ pub(super) struct BoundSelection {
 
 /// Binds claim 1 from `bundle` for `occurrence`, or returns nothing.
 ///
-/// Trimming detects a blank field. Row agreement and the package line use
-/// the original bytes.
+/// Trimming detects a blank field. Row agreement uses the original bytes.
+/// Exactly one package entry for this crate is kept, then compared byte
+/// for byte. A second entry binds nothing before that comparison.
 pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let fields = node_fields(bundle, "world/linux-native-v1")?;
     let version = string_field(fields, "world-version")?;
@@ -121,13 +123,17 @@ fn project_of_begin(begin: &str) -> &str {
 
 fn retained_package_line(begin: &str) -> Option<String> {
     let prefix = format!("package {} ", env!("CARGO_PKG_NAME"));
-    begin.split("; ").find_map(|part| {
-        if part.starts_with(&prefix) && part.ends_with(" registry") {
-            Some(part.to_owned())
-        } else {
-            None
+    let mut found = None;
+    for part in begin.split("; ") {
+        if !part.starts_with(&prefix) {
+            continue;
         }
-    })
+        if found.is_some() {
+            return None;
+        }
+        found = Some(part.to_owned());
+    }
+    found
 }
 
 fn compiled_package_line() -> String {
@@ -302,6 +308,21 @@ input provider/widget observed widget-body
         let version = env!("CARGO_PKG_VERSION");
         let begin =
             format!("project bramble; linux native; package sim-lib-world {version} registry ");
+        let line = format!(
+            "#(world/succession-v1 (begin \"{begin}\") (origin \"registry\") (project \"bramble\") (selection \"pin-release-commit bramble provider/shade observed shade-next\"))"
+        );
+        let carried = with_bond(&log_with(version, &line));
+        let missing = field(&carried, "missing");
+        assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_trailing_byte_before_the_compiled_package_entry_leaves_claim_1_unproved() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin = format!(
+            "project bramble; linux native; package sim-lib-world 0.0.0 registry ; package sim-lib-world {version} registry"
+        );
         let line = format!(
             "#(world/succession-v1 (begin \"{begin}\") (origin \"registry\") (project \"bramble\") (selection \"pin-release-commit bramble provider/shade observed shade-next\"))"
         );
