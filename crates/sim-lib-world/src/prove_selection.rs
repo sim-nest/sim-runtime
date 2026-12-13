@@ -28,7 +28,9 @@
 //! unproved. The delivery receipt does not admit claim 5. The stage
 //! proof the owner recorded for this occurrence admits claim 6 when its
 //! numbers match the compiled stage law. A stage row in the log does not
-//! admit claim 6.
+//! admit claim 6. Two converge records and two deliver records admit
+//! claim 7 when the second pass matches the compiled zero-work law. The
+//! stage observation does not admit claim 7.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -51,7 +53,8 @@ pub(super) struct BoundSelection {
     /// succession change id. Claim 5 follows only when the protected-use
     /// record matches the compiled law for that succession subject. Claim 6
     /// follows only when the recorded stage observation matches the compiled
-    /// stage law for this occurrence.
+    /// stage law for this occurrence. Claim 7 follows only when the second
+    /// pass matches the compiled zero-work law.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -104,6 +107,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
         super::prove_protected::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) =
         super::prove_observation::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_second::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
