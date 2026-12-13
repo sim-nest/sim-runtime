@@ -25,6 +25,8 @@ mod prove_complete;
 mod prove_custody;
 #[path = "prove_delivery.rs"]
 mod prove_delivery;
+#[path = "prove_fresh.rs"]
+mod prove_fresh;
 #[path = "prove_observation.rs"]
 mod prove_observation;
 #[path = "prove_protected.rs"]

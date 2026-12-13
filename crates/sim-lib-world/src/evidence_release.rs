@@ -30,6 +30,8 @@ pub(crate) mod closure_claim;
 pub(crate) mod custody_claim;
 #[path = "evidence_delivery_claim.rs"]
 pub(crate) mod delivery_claim;
+#[path = "evidence_fresh_claim.rs"]
+pub(crate) mod fresh_claim;
 #[path = "evidence_protected_claim.rs"]
 pub(crate) mod protected_claim;
 #[path = "evidence_recover_claim.rs"]
