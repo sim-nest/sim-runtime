@@ -41,6 +41,8 @@ mod prove_protected;
 mod prove_quiet;
 #[path = "prove_recover.rs"]
 mod prove_recover;
+#[path = "prove_seal.rs"]
+mod prove_seal;
 #[path = "prove_second.rs"]
 mod prove_second;
 #[path = "prove_selection.rs"]
