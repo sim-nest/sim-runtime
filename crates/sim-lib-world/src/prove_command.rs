@@ -23,6 +23,8 @@ mod prove_closure;
 mod prove_complete;
 #[path = "prove_custody.rs"]
 mod prove_custody;
+#[path = "prove_delivery.rs"]
+mod prove_delivery;
 #[path = "prove_selection.rs"]
 mod prove_selection;
 #[path = "prove_stage.rs"]

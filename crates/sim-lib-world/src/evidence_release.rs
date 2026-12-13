@@ -28,6 +28,8 @@ use crate::completion::{CheckerCatalog, ClaimAdmission};
 pub(crate) mod closure_claim;
 #[path = "evidence_custody_claim.rs"]
 pub(crate) mod custody_claim;
+#[path = "evidence_delivery_claim.rs"]
+pub(crate) mod delivery_claim;
 
 const SCOPE: &str = "completion/claim-1";
 const PROOF: &str = "claim-1-source";
