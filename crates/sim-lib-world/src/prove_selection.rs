@@ -36,7 +36,9 @@
 //! both match the compiled fresh law for the succession change and
 //! project. The recovery pair does not admit claim 10. The succession
 //! counters admit claim 11 when they match the compiled quiet law. The
-//! fresh pair does not admit claim 11.
+//! fresh pair does not admit claim 11. The first store counts admit
+//! claim 12 when they match the compiled image law. The quiet counters
+//! do not admit claim 12.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -121,6 +123,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_recover::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_fresh::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_quiet::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_image::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
