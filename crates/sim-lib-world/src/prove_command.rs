@@ -27,6 +27,8 @@ mod prove_custody;
 mod prove_delivery;
 #[path = "prove_fresh.rs"]
 mod prove_fresh;
+#[path = "prove_host.rs"]
+mod prove_host;
 #[path = "prove_image.rs"]
 mod prove_image;
 #[path = "prove_observation.rs"]

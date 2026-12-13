@@ -32,6 +32,8 @@ pub(crate) mod custody_claim;
 pub(crate) mod delivery_claim;
 #[path = "evidence_fresh_claim.rs"]
 pub(crate) mod fresh_claim;
+#[path = "evidence_host_claim.rs"]
+pub(crate) mod host_claim;
 #[path = "evidence_image_claim.rs"]
 pub(crate) mod image_claim;
 #[path = "evidence_profile_claim.rs"]

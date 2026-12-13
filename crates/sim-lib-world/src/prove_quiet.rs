@@ -197,10 +197,10 @@ WORLD_VERSION 0.1.37
     }
 
     #[test]
-    fn a_quiet_succession_clears_claim_11_and_leaves_claim_14() {
+    fn a_quiet_succession_clears_claim_11_and_leaves_claim_15() {
         let carried = with_owner(&owner_log());
         let missing = field(&carried, "missing");
-        for claim in 2..=13 {
+        for claim in 2..=14 {
             let label = format!("claim {claim} claim-unproved");
             assert!(!missing.contains(&label), "{missing}");
         }
@@ -208,8 +208,8 @@ WORLD_VERSION 0.1.37
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
         );
-        assert!(missing.contains("claim 14 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 13 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 15 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 14 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }
 
