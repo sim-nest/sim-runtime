@@ -37,13 +37,14 @@ const MARKERS: &[&str] = &[
 /// # Errors
 /// Returns an error when the landing record cannot be represented.
 pub(crate) fn run_args(args: &[String]) -> Result<Datum, WorldError> {
-    match args {
+    let record = match args {
         [case] => run(case),
         [case, root] if case == "provision" => checkout::provision_record(root),
         [case, root] if case == "checkout" => checkout::perform(root),
         [case, _] => Ok(gap(case, "unknown-case", "")),
         _ => Ok(gap("", "unknown-case", "")),
-    }
+    };
+    record.and_then(crate::stage_one::note_if_open)
 }
 
 /// Runs one named model landing case.

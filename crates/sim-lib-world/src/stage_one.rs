@@ -56,7 +56,9 @@ pub struct StageOne {
 mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
-pub(crate) use stage_bond::{read_succession, recorded_pairs, write_succession};
+pub(crate) use stage_bond::{
+    begin_succession, note_if_open, publish_succession, read_succession, recorded_pairs,
+};
 
 /// Points stage recording at one private native directory for this thread.
 #[cfg(test)]

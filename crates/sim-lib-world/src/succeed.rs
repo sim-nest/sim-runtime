@@ -28,7 +28,7 @@ use crate::service;
 mod ids;
 #[path = "succession_owner.rs"]
 mod succession_owner;
-pub(crate) use succession_owner::{occurrence_of, retain_and_bind};
+pub(crate) use succession_owner::{begin_retention, occurrence_of, retain_and_bind};
 
 const MAX_BYTES: usize = 8_192;
 const MAX_PACKAGES: usize = 32;

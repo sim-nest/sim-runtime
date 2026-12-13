@@ -112,12 +112,22 @@ pub(crate) fn recorded_pairs() -> Vec<(String, String)> {
     observation::recorded_pairs()
 }
 
-pub(crate) fn write_succession(bytes: &str) -> bool {
-    observation::write_succession(bytes)
-}
-
 pub(crate) fn read_succession() -> Option<String> {
     observation::read_succession()
+}
+
+pub(crate) fn begin_succession() -> bool {
+    observation::begin_succession()
+}
+
+pub(crate) fn note_if_open(
+    record: sim_kernel::Datum,
+) -> Result<sim_kernel::Datum, crate::WorldError> {
+    observation::note_if_open(record)
+}
+
+pub(crate) fn publish_succession(record: &sim_kernel::Datum) -> Option<String> {
+    observation::publish_succession(record)
 }
 
 fn encode_mac(mac: [u8; 32]) -> String {

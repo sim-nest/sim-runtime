@@ -457,4 +457,69 @@ input remote/hostile unavailable -
         crate::stage_one::set_stage_observation_root(None);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn the_open_log_keeps_the_guest_commands_and_clears_support_10() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
+        let world = crate::WorldCommandLib::new().expect("command");
+        world.run(&argv(&["sim", "retain"])).expect("retain");
+        let export = "\
+export world/succession-export-v1
+package sim-run 0.3.10 registry
+package sim-lib-world 0.1.36 registry
+linux native
+project bramble
+input census/count observed tally
+";
+        let change = "aspen-glow-10 bramble cedar/lane observed amber";
+        for _ in 0..2 {
+            world
+                .run(&argv(&["sim", "succeed", export, change]))
+                .expect("succeed");
+        }
+        for _ in 0..2 {
+            world
+                .run(&argv(&["sim", "fresh", export, change]))
+                .expect("fresh");
+        }
+        let retained = crate::stage_one::read_succession().expect("log");
+        assert_eq!(
+            retained.matches("#(world/succession-v1 ").count(),
+            2,
+            "{retained}"
+        );
+        assert_eq!(
+            retained.matches("#(world/fresh-v1 ").count(),
+            2,
+            "{retained}"
+        );
+        assert!(retained.contains("(closed \"linux\")"), "{retained}");
+        assert!(!retained.contains("shade-1"), "{retained}");
+        let owner = crate::succeed::occurrence_of(&retained);
+        ProveCommandLib::new()
+            .run(&argv(&["prove", "run", "stage-one", &owner]))
+            .expect("stage-one");
+        let missing = completion_field(&complete(&evidence(&retained)), "missing");
+        assert!(
+            !missing.lines().any(|line| line.starts_with("claim 8 ")),
+            "{missing}"
+        );
+        assert!(
+            !missing.lines().any(|line| line == "claim 18 support-5"),
+            "{missing}"
+        );
+        assert!(
+            !missing.lines().any(|line| line == "claim 21 support-10"),
+            "{missing}"
+        );
+        let recon = complete(&evidence(RECONSTRUCTED));
+        assert_eq!(
+            completion_field(&recon, "missing"),
+            "claim 8 support-missing"
+        );
+        crate::stage_one::set_stage_observation_root(None);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

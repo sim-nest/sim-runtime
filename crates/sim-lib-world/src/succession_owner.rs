@@ -11,21 +11,25 @@
 //! not this digest.
 
 use sha2::{Digest, Sha256};
-use sim_kernel::Datum;
+use sim_kernel::{Datum, Symbol};
 
 use crate::WorldError;
-use crate::command_steps;
+
+pub(crate) fn begin_retention() -> Result<Datum, WorldError> {
+    if !crate::stage_one::begin_succession() {
+        return Err(WorldError::Qualification("succession-record".to_owned()));
+    }
+    Ok(Datum::Node {
+        tag: Symbol::qualified("world", "succession-open-v1"),
+        fields: Vec::new(),
+    })
+}
 
 pub(crate) fn retain_and_bind(export: &str, change: &str) -> Result<Datum, WorldError> {
     let record = super::run(export, change)?;
-    let text = format!(
-        "WORLD_VERSION {}\n{}\n",
-        env!("CARGO_PKG_VERSION"),
-        command_steps::render(&record)
-    );
-    if !crate::stage_one::write_succession(&text) {
+    let Some(text) = crate::stage_one::publish_succession(&record) else {
         return Err(WorldError::Qualification("succession-record".to_owned()));
-    }
+    };
     crate::stage_one::execute_for(&occurrence_of(&text))?;
     Ok(record)
 }

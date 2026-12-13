@@ -227,7 +227,11 @@ fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
 }
 
 const SUCCESSION_FILE: &str = "succession-record";
-const SUCCESSION_LIMIT: u64 = 65_536;
+pub(super) const SUCCESSION_LIMIT: u64 = 65_536;
+
+#[path = "succession_log.rs"]
+mod succession_log;
+pub(super) use succession_log::{begin_succession, note_if_open, publish_succession};
 
 thread_local! {
     static SUCCESSION: RefCell<Option<String>> = const { RefCell::new(None) };
