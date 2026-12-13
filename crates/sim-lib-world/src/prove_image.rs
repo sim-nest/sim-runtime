@@ -188,10 +188,10 @@ WORLD_VERSION 0.1.37
     }
 
     #[test]
-    fn a_first_store_clears_claim_12_and_leaves_claim_13() {
+    fn a_first_store_clears_claim_12_and_leaves_claim_14() {
         let carried = with_owner(&owner_log());
         let missing = field(&carried, "missing");
-        for claim in 2..=12 {
+        for claim in 2..=13 {
             let label = format!("claim {claim} claim-unproved");
             assert!(!missing.contains(&label), "{missing}");
         }
@@ -199,7 +199,7 @@ WORLD_VERSION 0.1.37
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
         );
-        assert!(missing.contains("claim 13 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 14 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 15 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }

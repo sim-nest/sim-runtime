@@ -31,6 +31,8 @@ mod prove_fresh;
 mod prove_image;
 #[path = "prove_observation.rs"]
 mod prove_observation;
+#[path = "prove_profile.rs"]
+mod prove_profile;
 #[path = "prove_protected.rs"]
 mod prove_protected;
 #[path = "prove_quiet.rs"]

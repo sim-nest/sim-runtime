@@ -40,7 +40,9 @@
 //! counters admit claim 11 when they match the compiled quiet law. The
 //! fresh pair does not admit claim 11. The first store counts admit
 //! claim 12 when they match the compiled image law. The quiet counters
-//! do not admit claim 12.
+//! do not admit claim 12. The closed native profile admits claim 13
+//! when linux and closed match the compiled profile law. The image
+//! counts do not admit claim 13.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -68,7 +70,10 @@ pub(super) struct BoundSelection {
     /// the recovery pair matches the compiled recovery law. Claim 10
     /// follows only when the fresh pair matches the compiled fresh law
     /// for the succession change and project. Claim 11 follows only when
-    /// the succession counters match the compiled quiet law.
+    /// the succession counters match the compiled quiet law. Claim 12
+    /// follows only when the first store counts match the compiled image
+    /// law. Claim 13 follows only when linux and closed match the
+    /// compiled profile law.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -127,6 +132,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_fresh::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_quiet::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_image::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_profile::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
