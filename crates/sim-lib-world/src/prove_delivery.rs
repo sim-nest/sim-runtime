@@ -7,8 +7,9 @@
 //!
 //! The expected line is the succession change id and publication
 //! `deliver/native/` plus that id. The retained line is the second
-//! delivery's change and publication. A missing pair, a blank field, or
-//! a different byte leaves claim 4 unproved and does not change claims
+//! delivery's change and publication. Both records must be
+//! `world/deliver-v1`. A gap, a missing pair, a blank field, or a
+//! different byte leaves claim 4 unproved and does not change claims
 //! 1, 2, or 3. This module does not read the land pair.
 
 use sim_conformance_evidence::RevocationStatus;
@@ -55,6 +56,7 @@ fn delivery_lines(bundle: &Datum) -> Option<(String, String)> {
     if records.len() != 2 {
         return None;
     }
+    node_fields(&records[0], "world/deliver-v1")?;
     let second = node_fields(&records[1], "world/deliver-v1")?;
     let change = string_field(second, "change")?;
     let publication = string_field(second, "publication")?;
@@ -174,6 +176,27 @@ WORLD_VERSION 0.1.37
         );
         let bundle = native_bundle_from_log(&log).expect("bundle");
         assert!(delivery_lines(&bundle).is_none());
+    }
+
+    #[test]
+    fn a_gap_then_one_delivery_admits_nothing() {
+        let log = format!(
+            "\
+WORLD_VERSION 0.1.37
+#(world/succession-v1 (change-id \"{ID}\"))
+#(world/deliver-gap-v1 (effects 0) (realization \"native\") (reason \"catalog-unseen\") (resident true) (selector \"native-fixed\") (subprocesses 0))
+#(world/deliver-v1 (change \"{ID}\") (publication \"deliver/native/{ID}\"))
+"
+        );
+        let bundle = native_bundle_from_log(&log).expect("bundle");
+        assert!(delivery_lines(&bundle).is_none());
+        let (admissions, _) = extend(
+            Vec::new(),
+            CheckerCatalog::without_evidence(),
+            &bundle,
+            "occurrence-test",
+        );
+        assert!(admissions.is_empty());
     }
 
     #[test]
