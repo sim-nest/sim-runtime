@@ -5,12 +5,12 @@
 
 //! Claim 1 binding read from a native succession bundle.
 //!
-//! The bundle's succession rows must agree on one non-empty selection and
-//! one different begin line. The world version must be this crate's
-//! compiled version. Begin must name this crate's package line. The
-//! admission compares that retained line with the line formed from the
-//! compiled name and version. A missing field, a disagreement, or a
-//! different version binds nothing.
+//! The bundle's succession rows must agree exactly on one selection and
+//! one different begin line. Blank text does not count. The world version
+//! must be this crate's compiled version. The package line is taken from
+//! the original begin bytes and compared with the line formed from the
+//! compiled name and version. A missing field, a disagreement, a different
+//! byte, or a different version binds nothing.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -33,6 +33,9 @@ pub(super) struct BoundSelection {
 }
 
 /// Binds claim 1 from `bundle` for `occurrence`, or returns nothing.
+///
+/// Trimming detects a blank field. Row agreement and the package line use
+/// the original bytes.
 pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let fields = node_fields(bundle, "world/linux-native-v1")?;
     let version = string_field(fields, "world-version")?;
@@ -40,9 +43,9 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
         return None;
     }
     let rows = succession_rows(fields)?;
-    let selection = rows[0].selection.trim();
-    let begin = rows[0].begin.trim();
-    if selection.is_empty() || begin.is_empty() || selection == begin {
+    let selection = rows[0].selection.as_str();
+    let begin = rows[0].begin.as_str();
+    if selection.trim().is_empty() || begin.trim().is_empty() || selection == begin {
         return None;
     }
     let begin_project = project_of_begin(begin);
@@ -50,8 +53,8 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
         || project_of_selection(selection) != Some(begin_project)
         || !rows.iter().all(|row| {
             row.origin == "registry"
-                && row.selection.trim() == selection
-                && row.begin.trim() == begin
+                && row.selection == selection
+                && row.begin == begin
                 && row.project == begin_project
         })
     {
@@ -289,6 +292,20 @@ input provider/widget observed widget-body
         let version = env!("CARGO_PKG_VERSION");
         let line = "#(world/succession-v1 (change \"pin-release-commit\") (origin \"registry\") (project \"bramble\"))";
         let carried = with_bond(&log_with(version, line));
+        let missing = field(&carried, "missing");
+        assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_trailing_byte_on_begin_leaves_claim_1_unproved() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin =
+            format!("project bramble; linux native; package sim-lib-world {version} registry ");
+        let line = format!(
+            "#(world/succession-v1 (begin \"{begin}\") (origin \"registry\") (project \"bramble\") (selection \"pin-release-commit bramble provider/shade observed shade-next\"))"
+        );
+        let carried = with_bond(&log_with(version, &line));
         let missing = field(&carried, "missing");
         assert!(missing.contains("claim 1 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
