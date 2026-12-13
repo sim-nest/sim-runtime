@@ -5,11 +5,12 @@
 
 //! Claim 16 binding for the succession warm marks.
 //!
-//! The expected line is the compiled warm law. The retained line is the
-//! warm mark and the fixture-change mark on each succession record. Every
-//! succession row must be `world/succession-v1` and every row must produce
-//! the same line. A gap, a disagreement, or a different byte leaves claim
-//! 16 unproved. This module does not read the seal count, the host
+//! The admission function reads each succession record and compares its
+//! marks with the compiled warm law. This module does not pass either byte
+//! sequence into that function. Every succession row must be
+//! `world/succession-v1` and every row must produce the same line. A gap,
+//! a disagreement, or a different byte leaves claim 16 unproved. This
+//! module does not read the seal count, the host
 //! counters, the profile tokens, the image counts, the quiet counters, the
 //! fresh line, the recovery record, the second-pass line, the stage
 //! observation, a stage log line, the protected-use line, the delivery
@@ -17,7 +18,7 @@
 //! admit claims 17 through 25 and it does not clear `claim 20 support-9`.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::warm_claim;
@@ -25,20 +26,14 @@ use crate::evidence::release_claim::warm_claim;
 /// Claim admissions after claim 16 has been considered.
 ///
 /// Earlier admissions stay in order. Claim 16 is appended only when the
-/// succession record marks match the compiled warm law.
+/// admission function reads matching succession marks.
 pub(super) fn extend(
     mut admissions: Vec<ClaimAdmission>,
     mut checks: CheckerCatalog,
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = scope_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = warm_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes()) else {
+    let Ok(bound) = warm_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -50,97 +45,15 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(rows) = field(fields, "succession")? else {
-        return None;
-    };
-    if rows.is_empty() {
-        return None;
-    }
-    let mut retained = None;
-    for record in rows {
-        let row = node_fields(record, "world/succession-v1")?;
-        let line = observed_line(row)?;
-        if retained.as_ref().is_some_and(|kept| kept != &line) {
-            return None;
-        }
-        retained = Some(line);
-    }
-    Some((retained?, law_line()))
-}
-
-fn law_line() -> String {
-    "warm false\nfixture-change false".to_owned()
-}
-
-fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
-    let record = string_field(row, "record")?;
-    let (warm, fixture) = marks(&record)?;
-    Some(format!("warm {warm}\nfixture-change {fixture}"))
-}
-
-/// One warm token and one fixture-change token, split on `; `.
-///
-/// A semicolon that is not followed by a space does not separate marks.
-/// A second mark of either kind returns nothing before the law comparison.
-fn marks(record: &str) -> Option<(String, String)> {
-    let mut warm = None;
-    let mut fixture = None;
-    for component in record.split("; ") {
-        if let Some(token) = component.strip_prefix("warm ") {
-            if warm.is_some() || !plain_token(token) {
-                return None;
-            }
-            warm = Some(token.to_owned());
-        } else if let Some(token) = component.strip_prefix("fixture-change ") {
-            if fixture.is_some() || !plain_token(token) {
-                return None;
-            }
-            fixture = Some(token.to_owned());
-        }
-    }
-    Some((warm?, fixture?))
-}
-
-fn plain_token(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && byte != b';')
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    let retained = warm_claim::retained_line(bundle)?;
+    Some((retained, warm_claim::law_line()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{extend, scope_lines};
+    use super::{extend, scope_lines, warm_claim};
     use crate::completion::{CheckerCatalog, native_bundle_from_log};
     use crate::stage_one;
     use sim_kernel::Datum;
@@ -162,6 +75,8 @@ mod tests {
         );
         assert_eq!(admissions.len(), 1);
         assert_eq!(admissions[0].claim, 16);
+        let bound = warm_claim::admit("occurrence-test", &bundle).expect("admit");
+        assert_eq!(bound.admission.claim, 16);
     }
 
     #[test]
@@ -231,6 +146,19 @@ WORLD_VERSION 0.1.37
 ";
         let bundle = native_bundle_from_log(text).expect("bundle");
         assert!(scope_lines(&bundle).is_none());
+        assert!(warm_claim::admit("occurrence-test", &bundle).is_err());
+        assert!(admissions_empty(&bundle));
+    }
+
+    #[test]
+    fn a_glued_warm_contradiction_admits_nothing() {
+        let text = "\
+WORLD_VERSION 0.1.37
+#(world/succession-v1 (record \"seal 2;warm true; warm false; fixture-change false\"))
+";
+        let bundle = native_bundle_from_log(text).expect("bundle");
+        assert!(scope_lines(&bundle).is_none());
+        assert!(warm_claim::admit("occurrence-test", &bundle).is_err());
         assert!(admissions_empty(&bundle));
     }
 
