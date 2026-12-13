@@ -56,6 +56,8 @@ pub(crate) mod seal_claim;
 pub(crate) mod second_claim;
 #[path = "evidence_stage_claim.rs"]
 pub(crate) mod stage_claim;
+#[path = "evidence_stop_claim.rs"]
+pub(crate) mod stop_claim;
 #[path = "evidence_warm_claim.rs"]
 pub(crate) mod warm_claim;
 

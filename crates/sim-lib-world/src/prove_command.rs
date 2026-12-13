@@ -55,6 +55,8 @@ mod prove_second;
 mod prove_selection;
 #[path = "prove_stage.rs"]
 mod prove_stage;
+#[path = "prove_stop.rs"]
+mod prove_stop;
 #[path = "prove_warm.rs"]
 mod prove_warm;
 #[path = "stage_evidence.rs"]

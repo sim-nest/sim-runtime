@@ -148,6 +148,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_replay::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) =
         super::prove_preserve::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_stop::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
