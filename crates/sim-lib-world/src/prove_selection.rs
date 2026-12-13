@@ -16,7 +16,9 @@
 //! field, a disagreement, a different byte, or a different version binds
 //! nothing. A closure field that matches the compiled semantic closure
 //! also admits claim 2. A missing or different closure leaves claim 2
-//! unproved and does not change claim 1.
+//! unproved and does not change claim 1. Two land records admit claim 3
+//! when the second observed the first postimage with no further write.
+//! Any other land pair leaves claim 3 unproved.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -33,7 +35,8 @@ pub(super) struct BoundSelection {
     /// SHA-256 of the compiled package line.
     pub digest: String,
     /// Claim admissions. Claim 1 is first. Claim 2 follows only when the
-    /// retained closure matches the compiled closure.
+    /// retained closure matches the compiled closure. Claim 3 follows only
+    /// when the land pair is the terminal custody observation.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -79,6 +82,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
         release_claim::admit(occurrence, retained.as_bytes(), compiled.as_bytes()).ok()?;
     let (admissions, checks) =
         super::prove_closure::extend(installed.admission, installed.checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_custody::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
@@ -324,6 +328,47 @@ input provider/widget observed widget-body
         assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_terminal_land_pair_clears_claim_3_and_leaves_claim_4() {
+        let version = env!("CARGO_PKG_VERSION");
+        let rows = super::super::prove_closure::export_rows().expect("closure rows");
+        let export = format!("{}{rows}", export_at(version));
+        let carried = with_bond(&with_land(&log_with(version, &succession_from(&export)), 0));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_second_land_write_leaves_claim_3_unproved() {
+        let version = env!("CARGO_PKG_VERSION");
+        let rows = super::super::prove_closure::export_rows().expect("closure rows");
+        let export = format!("{}{rows}", export_at(version));
+        let carried = with_bond(&with_land(&log_with(version, &succession_from(&export)), 1));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    fn with_land(log: &str, second_writes: u64) -> String {
+        let (header, rest) = log.split_once('\n').expect("header");
+        format!("{header}\n{}{rest}", land_pair(second_writes))
+    }
+
+    fn land_pair(second_writes: u64) -> String {
+        let hash = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
+        let head = "e178aeacff702e626af81f3e92f9bd7facd17b2a";
+        format!(
+            "\
+#(world/land-checkout-v1 (head \"{head}\") (postimage-sha256 \"{hash}\") (reason \"landed\") (writes 1))
+#(world/land-checkout-v1 (head \"{head}\") (postimage-sha256 \"{hash}\") (reason \"already-landed\") (writes {second_writes}))
+"
+        )
     }
 
     #[test]

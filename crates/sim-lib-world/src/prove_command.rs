@@ -21,6 +21,8 @@ use crate::prove::{self, Measured};
 mod prove_closure;
 #[path = "prove_complete.rs"]
 mod prove_complete;
+#[path = "prove_custody.rs"]
+mod prove_custody;
 #[path = "prove_selection.rs"]
 mod prove_selection;
 #[path = "prove_stage.rs"]

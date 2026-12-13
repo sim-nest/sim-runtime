@@ -26,6 +26,8 @@ use crate::completion::{CheckerCatalog, ClaimAdmission};
 
 #[path = "evidence_closure_claim.rs"]
 pub(crate) mod closure_claim;
+#[path = "evidence_custody_claim.rs"]
+pub(crate) mod custody_claim;
 
 const SCOPE: &str = "completion/claim-1";
 const PROOF: &str = "claim-1-source";
