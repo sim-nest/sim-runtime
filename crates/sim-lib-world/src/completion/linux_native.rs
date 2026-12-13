@@ -46,6 +46,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut deliver = Vec::new();
     let mut protected = Vec::new();
     let mut recover = Vec::new();
+    let mut replay = Vec::new();
     let specimen = Vec::new();
     let mut succession = Vec::new();
     let mut stage_rows = Vec::new();
@@ -91,6 +92,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
             "world/protected-use-v1" => protected.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
+            "world/journal-replay-v1" => replay.push(record),
             "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
             "world/stage-one-v1" => stage_rows.push(record),
             "world/cold-stage-v1" => cold_rows.push(record),
@@ -111,6 +113,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             ("land", Datum::Vector(land)),
             ("protected", Datum::Vector(protected)),
             ("recover", Datum::Vector(recover)),
+            ("replay", Datum::Vector(replay)),
             ("specimen", Datum::Vector(specimen)),
             ("stage-one", Datum::Vector(stage_rows)),
             ("succession", Datum::Vector(succession)),
