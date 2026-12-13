@@ -24,6 +24,9 @@ use sim_lib_roadmap_runner::{
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 
+#[path = "evidence_closure_claim.rs"]
+pub(crate) mod closure_claim;
+
 const SCOPE: &str = "completion/claim-1";
 const PROOF: &str = "claim-1-source";
 const RESULT: &str = "completion/claim-1";

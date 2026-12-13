@@ -61,7 +61,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
             bound.selection,
             bound.begin,
             bound.digest,
-            vec![bound.admission],
+            bound.admissions,
             bound.checks,
         ),
         None => (

@@ -14,7 +14,9 @@
 //! from the original bytes and compared with the line formed from the
 //! compiled name and version. A second counted component, a missing
 //! field, a disagreement, a different byte, or a different version binds
-//! nothing.
+//! nothing. A closure field that matches the compiled semantic closure
+//! also admits claim 2. A missing or different closure leaves claim 2
+//! unproved and does not change claim 1.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -30,8 +32,9 @@ pub(super) struct BoundSelection {
     pub begin: String,
     /// SHA-256 of the compiled package line.
     pub digest: String,
-    /// Claim 1 evidence admitted for this occurrence.
-    pub admission: ClaimAdmission,
+    /// Claim admissions. Claim 1 is first. Claim 2 follows only when the
+    /// retained closure matches the compiled closure.
+    pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
 }
@@ -74,12 +77,14 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     }
     let installed =
         release_claim::admit(occurrence, retained.as_bytes(), compiled.as_bytes()).ok()?;
+    let (admissions, checks) =
+        super::prove_closure::extend(installed.admission, installed.checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
         digest: sha256_hex(compiled.as_bytes()),
-        admission: installed.admission,
-        checks: installed.checks,
+        admissions,
+        checks,
     })
 }
 
@@ -302,6 +307,53 @@ input provider/widget observed widget-body
         assert!(!missing.contains("claim 1 source-digest"), "{missing}");
         assert!(missing.contains("claim 2 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn the_compiled_closure_clears_claim_2_and_leaves_claim_3() {
+        let version = env!("CARGO_PKG_VERSION");
+        let rows = super::super::prove_closure::export_rows().expect("closure rows");
+        let export = format!("{}{rows}", export_at(version));
+        let rendered = succession_from(&export);
+        assert!(rendered.contains("(closure \""), "{}", rendered.len());
+        let carried = with_bond(&log_with(version, &rendered));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 1 selection-begin"), "{missing}");
+        assert!(!missing.contains("claim 1 source-digest"), "{missing}");
+        assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_changed_closure_version_leaves_claim_2_unproved() {
+        let version = env!("CARGO_PKG_VERSION");
+        let rows = super::super::prove_closure::export_rows().expect("closure rows");
+        let mut lines = rows.lines();
+        let first = lines.next().expect("row");
+        let mut parts = first.split_whitespace();
+        assert_eq!(parts.next(), Some("closure"));
+        let name = parts.next().expect("name");
+        let row_version = parts.next().expect("version");
+        let origin = parts.next().expect("origin");
+        let mut broken = row_version.to_owned();
+        let last = broken.pop().expect("digit");
+        broken.push(if last == '0' { '1' } else { '0' });
+        let mut export = export_at(version);
+        export.push_str(&format!("closure {name} {broken} {origin}\n"));
+        export.push_str(&lines.collect::<Vec<_>>().join("\n"));
+        export.push('\n');
+        let carried = with_bond(&log_with(version, &succession_from(&export)));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 1 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    fn succession_from(export: &str) -> String {
+        let record = crate::succeed::run(export, change_line()).expect("succession");
+        crate::command::render(&record)
     }
 
     #[test]

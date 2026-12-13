@@ -6,7 +6,8 @@
 //! Fresh succession over one exported model record.
 //!
 //! The caller supplies the export and one later change. Both are text.
-//! The export names registry packages, one project, and declared inputs.
+//! The export names registry packages, one project, declared inputs, and
+//! any semantic closure rows the caller retains.
 //! It does not name a checkout, a cache, a transcript, or a
 //! process. The change is observed, sealed, proved, converged, landed,
 //! delivered, and recovered. The repeated convergence and delivery do no
@@ -35,6 +36,7 @@ pub(crate) use succession_owner::{begin_retention, occurrence_of, retain_and_bin
 const MAX_BYTES: usize = 8_192;
 const MAX_PACKAGES: usize = 32;
 const MAX_INPUTS: usize = 32;
+const MAX_CLOSURE: usize = 256;
 const STATUSES: &[&str] = &[
     "observed",
     "denied",
@@ -69,6 +71,11 @@ struct Export {
     packages: Vec<Package>,
     project: String,
     inputs: Vec<Row>,
+    /// Sorted `package name version origin` rows, joined by `; `.
+    ///
+    /// Empty when the caller retained no closure. Path origins are allowed
+    /// here. They stay refused on `packages`.
+    closure: String,
 }
 
 struct Change {
@@ -385,6 +392,7 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
     let mut packages = Vec::new();
     let mut project = None;
     let mut inputs = Vec::new();
+    let mut closure_rows = Vec::new();
     let mut linux = false;
     for line in lines {
         if line.is_empty() {
@@ -425,6 +433,18 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
                 }
                 inputs.push(parse_row(&mut fields)?);
             }
+            Some("closure") => {
+                if closure_rows.len() == MAX_CLOSURE {
+                    return Err(Stop::Gap("bound"));
+                }
+                let name = require_token(fields.next())?;
+                let version = closure_version(fields.next())?;
+                let origin = require_token(fields.next())?;
+                if fields.next().is_some() || !matches!(origin, "registry" | "path" | "git") {
+                    return Err(Stop::Gap("bad-record"));
+                }
+                closure_rows.push(format!("package {name} {version} {origin}"));
+            }
             _ => return Err(Stop::Gap("bad-record")),
         }
     }
@@ -434,11 +454,13 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
     if packages.is_empty() || inputs.is_empty() {
         return Err(Stop::Gap("bad-record"));
     }
+    closure_rows.sort();
     Ok(Export {
         linux,
         packages,
         project,
         inputs,
+        closure: closure_rows.join("; "),
     })
 }
 
@@ -501,6 +523,26 @@ fn split_selector(selector: &str) -> Option<(&str, &str)> {
 fn require_token(value: Option<&str>) -> Result<&str, Stop> {
     let value = value.ok_or(Stop::Gap("bad-record"))?;
     if token(value) {
+        Ok(value)
+    } else {
+        Err(Stop::Gap("bad-record"))
+    }
+}
+
+/// A closure version keeps Cargo build metadata.
+///
+/// The ordinary token refuses `+`. Package versions such as
+/// `1.1.1+spec-1.1.0` are still one semantic version, so the closure
+/// grammar allows that character inside the version only.
+fn closure_version(value: Option<&str>) -> Result<&str, Stop> {
+    let value = value.ok_or(Stop::Gap("bad-record"))?;
+    let allowed = !value.is_empty()
+        && value.len() <= 64
+        && !value.starts_with(['-', '.', '+'])
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '+'));
+    if allowed {
         Ok(value)
     } else {
         Err(Stop::Gap("bad-record"))

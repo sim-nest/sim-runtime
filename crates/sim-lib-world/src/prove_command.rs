@@ -17,6 +17,8 @@ use crate::command::{self, ModelDomainLoad};
 use crate::grant::ModelDomainGrant;
 use crate::prove::{self, Measured};
 
+#[path = "prove_closure.rs"]
+mod prove_closure;
 #[path = "prove_complete.rs"]
 mod prove_complete;
 #[path = "prove_selection.rs"]

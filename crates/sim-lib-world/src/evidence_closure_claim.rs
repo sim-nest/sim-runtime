@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Claim 2 admission for one semantic source and dependency closure.
+//!
+//! The two byte sequences are the closure retained by the caller and the
+//! closure normalized from this binary's compiled inputs. Names, versions,
+//! and origins are the identity. Checksums and paths are not. A mismatch
+//! is not stamped passing. The subject is the occurrence. The result is
+//! `completion/claim-2`. This module does not admit claims 3 through 25
+//! and does not reuse the installed package line.
+
+use std::collections::BTreeMap;
+
+use sim_conformance_evidence::{
+    CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
+    RevocationStatus,
+};
+use sim_lib_roadmap_runner::{
+    DiscoveredDefinition, EvidenceClaim, ProofCatalog, ProofError, ProofLeaf,
+    RetainedCheckerReceipt,
+};
+
+use crate::completion::{CheckerCatalog, ClaimAdmission};
+
+const SCOPE: &str = "completion/claim-2";
+const PROOF: &str = "claim-2-closure";
+const RESULT: &str = "completion/claim-2";
+
+/// Catalog, revocation, and the one claim-2 admission.
+pub(crate) struct AdmittedClosure {
+    /// Admitted claim 2 evidence.
+    pub admission: ClaimAdmission,
+    /// Catalog that admitted it, with that checker current.
+    pub checks: CheckerCatalog,
+}
+
+/// Admits claim 2 when `retained` and `compiled` are the same closure.
+///
+/// # Errors
+/// Returns an error when the bytes differ, the source deck is refused, or
+/// the catalog will not reuse the receipt.
+pub(crate) fn admit(
+    occurrence: &str,
+    retained: &[u8],
+    compiled: &[u8],
+) -> Result<AdmittedClosure, ProofError> {
+    if retained.is_empty() || retained != compiled {
+        return Err(ProofError::Refused("closure"));
+    }
+    let storage = sha256_hex(compiled);
+    let source = source_deck(&storage);
+    let row = closure_row(&source, &storage)?;
+    let subject: CheckedSubjectId = super::super::sid(occurrence)?;
+    let scope: CheckScopeId = super::super::sid(SCOPE)?;
+    let policy: PolicyId = super::super::sid("policy/catalog")?;
+    let leaf = ProofLeaf::ArtifactEquality {
+        name: PROOF.into(),
+        left: retained.to_vec(),
+        right: compiled.to_vec(),
+    };
+    let selected = [&row];
+    let template = claim(
+        &subject,
+        &scope,
+        &policy,
+        &source,
+        &row.semantic,
+        &row.domain,
+        super::super::sid("receipt/unused")?,
+    );
+    let bound = super::super::closure::input_closure(&leaf, &template, &selected)?;
+    let binding = super::super::checker_binding_for(SCOPE)?;
+    let invocation = binding
+        .instantiate(
+            super::super::sid("code/catalog")?,
+            super::super::sid("pack/catalog")?,
+            subject.clone(),
+            scope.clone(),
+            bound,
+        )
+        .map_err(|error| ProofError::Invalid(error.to_string()))?;
+    let receipt = CheckerReceipt::passing(
+        &invocation,
+        super::super::sid(RESULT)?,
+        EvidenceGrade::Release,
+        super::super::sid("provenance/installed-source")?,
+        policy.clone(),
+        super::super::sid("support/checker")?,
+        RevocationStatus::Current,
+    )
+    .map_err(|error| ProofError::Invalid(error.to_string()))?;
+    let checker = receipt.id().clone();
+    let mut catalog = ProofCatalog::new([leaf])?.with_checker_receipt(
+        RetainedCheckerReceipt::new(binding, invocation, receipt),
+        RevocationStatus::Current,
+    )?;
+    let admitted = catalog.admit_evidence(
+        claim(
+            &subject,
+            &scope,
+            &policy,
+            &source,
+            &row.semantic,
+            &row.domain,
+            checker.clone(),
+        ),
+        |_| RevocationStatus::Current,
+    )?;
+    let mut revocations = BTreeMap::new();
+    revocations.insert(checker.clone(), RevocationStatus::Current);
+    Ok(AdmittedClosure {
+        admission: ClaimAdmission {
+            claim: 2,
+            admitted,
+            checker,
+        },
+        checks: CheckerCatalog {
+            catalog,
+            scope,
+            revocations,
+            owners: BTreeMap::new(),
+        },
+    })
+}
+
+fn claim(
+    subject: &CheckedSubjectId,
+    scope: &CheckScopeId,
+    policy: &PolicyId,
+    source: &str,
+    semantic: &str,
+    domain: &str,
+    checker: CheckerReceiptId,
+) -> EvidenceClaim {
+    EvidenceClaim {
+        proof: PROOF.into(),
+        subject: subject.clone(),
+        scope: scope.clone(),
+        checker_receipt: checker,
+        projections: vec!["projection/closure".into()],
+        environment: "environment/installed".into(),
+        source_text: source.to_owned(),
+        members: vec![semantic.to_owned()],
+        domains: vec![domain.to_owned()],
+        policies: vec![policy.clone()],
+        supports: Vec::new(),
+        telemetry: String::new(),
+        requested_grade: Some(EvidenceGrade::Release),
+    }
+}
+
+fn source_deck(storage: &str) -> String {
+    format!(
+        "sim-world-inputs-v1\ndomain closure/{name} . installed .\nmember closure/{name} registry {name} {version} . {storage} registry source\n",
+        name = env!("CARGO_PKG_NAME"),
+        version = env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// One closure row, using the catalog's length-prefixed identity.
+fn closure_row(source: &str, storage: &str) -> Result<DiscoveredDefinition, ProofError> {
+    let mut lines = source.lines().filter(|line| !line.trim().is_empty());
+    if lines.next() != Some("sim-world-inputs-v1") {
+        return Err(ProofError::Refused("missing-object"));
+    }
+    let domain = lines
+        .next()
+        .ok_or(ProofError::Refused("missing-object"))?
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    let member = lines
+        .next()
+        .ok_or(ProofError::Refused("missing-object"))?
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    if lines.next().is_some()
+        || domain.len() != 5
+        || domain[0] != "domain"
+        || member.len() != 9
+        || member[0] != "member"
+        || member[1] != domain[1]
+        || member[2] != "registry"
+        || member[3] != env!("CARGO_PKG_NAME")
+        || member[4] != env!("CARGO_PKG_VERSION")
+        || member[6] != storage
+        || member[7] != "registry"
+    {
+        return Err(ProofError::Refused("missing-object"));
+    }
+    let fields = [member[1], member[2], member[3], member[4], member[5]];
+    Ok(DiscoveredDefinition {
+        class: "package",
+        domain: member[1].to_owned(),
+        name: member[3].to_owned(),
+        semantic: length_prefixed(std::iter::once("package").chain(fields)),
+        storage: member[6].to_owned(),
+    })
+}
+
+fn length_prefixed<'a>(fields: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for field in fields {
+        out.push_str(&field.len().to_string());
+        out.push(':');
+        out.push_str(field);
+        out.push(';');
+    }
+    out
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
