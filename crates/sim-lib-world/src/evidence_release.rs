@@ -38,6 +38,8 @@ pub(crate) mod host_claim;
 pub(crate) mod image_claim;
 #[path = "evidence_journal_claim.rs"]
 pub(crate) mod journal_claim;
+#[path = "evidence_preserve_claim.rs"]
+pub(crate) mod preserve_claim;
 #[path = "evidence_profile_claim.rs"]
 pub(crate) mod profile_claim;
 #[path = "evidence_protected_claim.rs"]

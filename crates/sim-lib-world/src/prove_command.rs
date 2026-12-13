@@ -35,6 +35,8 @@ mod prove_image;
 mod prove_journal;
 #[path = "prove_observation.rs"]
 mod prove_observation;
+#[path = "prove_preserve.rs"]
+mod prove_preserve;
 #[path = "prove_profile.rs"]
 mod prove_profile;
 #[path = "prove_protected.rs"]
