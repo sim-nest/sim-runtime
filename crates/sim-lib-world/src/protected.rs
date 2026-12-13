@@ -26,6 +26,8 @@ pub(crate) const PREVIOUS_OBSERVATION: &str = "retained-baseline";
 pub(crate) const MODEL_CANARY: &str = "world/model-canary";
 pub(crate) const MODEL_DOMAIN: &str = "world/model-domain-use-v1";
 pub(crate) const PURPOSE_AUTHORITY: &str = "issuer/product-purpose";
+pub(crate) const PROTECTED_PRODUCER: &str = "performer/protected-producer";
+pub(crate) use issue::AUTHORITY as PRIVATE_ISSUER;
 pub(crate) const DIAGNOSTIC_AUTHORITY: &str = "issuer/diagnostic";
 
 #[path = "protected_close.rs"]
@@ -294,10 +296,7 @@ fn production(face: ProductionFace) -> Datum {
                 "checker",
                 Datum::String("observer/protected-checker".to_owned()),
             ),
-            (
-                "child",
-                Datum::String("performer/protected-producer".to_owned()),
-            ),
+            ("child", Datum::String(PROTECTED_PRODUCER.to_owned())),
             ("closure", Datum::String(closed.class.to_owned())),
             ("component", Datum::String(hex(&component.bytes))),
             ("conclusions", strings(&conclusions)),

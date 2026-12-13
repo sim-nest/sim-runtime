@@ -25,6 +25,8 @@ mod prove_complete;
 mod prove_custody;
 #[path = "prove_delivery.rs"]
 mod prove_delivery;
+#[path = "prove_protected.rs"]
+mod prove_protected;
 #[path = "prove_selection.rs"]
 mod prove_selection;
 #[path = "prove_stage.rs"]

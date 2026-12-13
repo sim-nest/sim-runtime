@@ -30,6 +30,8 @@ pub(crate) mod closure_claim;
 pub(crate) mod custody_claim;
 #[path = "evidence_delivery_claim.rs"]
 pub(crate) mod delivery_claim;
+#[path = "evidence_protected_claim.rs"]
+pub(crate) mod protected_claim;
 
 const SCOPE: &str = "completion/claim-1";
 const PROOF: &str = "claim-1-source";

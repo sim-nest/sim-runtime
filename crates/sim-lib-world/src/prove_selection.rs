@@ -21,7 +21,11 @@
 //! Any other land pair leaves claim 3 unproved. A second delivery admits
 //! claim 4 when its change and publication match the succession change
 //! id under the delivery receipt law. Any other delivery leaves claim 4
-//! unproved. The land pair does not admit claim 4.
+//! unproved. The land pair does not admit claim 4. One protected-use
+//! record admits claim 5 when its producer, issuer, grant, purpose,
+//! installed use, and shape match the compiled protected law for the
+//! succession project and change. Any other record leaves claim 5
+//! unproved. The delivery receipt does not admit claim 5.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -41,7 +45,8 @@ pub(super) struct BoundSelection {
     /// retained closure matches the compiled closure. Claim 3 follows only
     /// when the land pair is the terminal custody observation. Claim 4
     /// follows only when the second delivery is the receipt for the
-    /// succession change id.
+    /// succession change id. Claim 5 follows only when the protected-use
+    /// record matches the compiled law for that succession subject.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -90,6 +95,8 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_custody::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) =
         super::prove_delivery::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) =
+        super::prove_protected::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
