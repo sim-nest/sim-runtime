@@ -40,6 +40,7 @@ const POLICY: &str = "policy/no-v3-disclosure";
 /// missing or malformed, or when a second world version header appears.
 pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut fresh = Vec::new();
+    let mut journal = Vec::new();
     let mut land = Vec::new();
     let mut converge = Vec::new();
     let mut deliver = Vec::new();
@@ -79,6 +80,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
         let tag = record_tag(&record);
         match tag.as_str() {
             "world/fresh-v1" | "world/fresh-gap-v1" => fresh.push(record),
+            "world/journal-export-v1" => journal.push(record),
             "world/land-checkout-v1" => land.push(record),
             "world/land-checkout-gap-v1" => {
                 if !provisioned(&record) {
@@ -105,6 +107,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             ("converge", Datum::Vector(converge)),
             ("deliver", Datum::Vector(deliver)),
             ("fresh", Datum::Vector(fresh)),
+            ("journal", Datum::Vector(journal)),
             ("land", Datum::Vector(land)),
             ("protected", Datum::Vector(protected)),
             ("recover", Datum::Vector(recover)),

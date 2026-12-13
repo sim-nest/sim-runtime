@@ -144,6 +144,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_host::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_seal::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_warm::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_journal::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),

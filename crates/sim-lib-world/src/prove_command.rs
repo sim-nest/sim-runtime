@@ -31,6 +31,8 @@ mod prove_fresh;
 mod prove_host;
 #[path = "prove_image.rs"]
 mod prove_image;
+#[path = "prove_journal.rs"]
+mod prove_journal;
 #[path = "prove_observation.rs"]
 mod prove_observation;
 #[path = "prove_profile.rs"]
