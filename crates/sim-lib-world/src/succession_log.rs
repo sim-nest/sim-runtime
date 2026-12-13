@@ -8,7 +8,9 @@
 //! The log stays closed until the guest opens it. A closed log keeps the
 //! single succession record the succeed command already published. An open
 //! log appends each later record the command returned and publishes that
-//! whole text. The occurrence is the digest of the published text.
+//! whole text. A stage execution that holds the owner record does not
+//! append. The specimen returns its datum, and the occurrence stays the
+//! digest of the bytes the stage owner already published.
 
 use sim_kernel::Datum;
 
@@ -28,7 +30,7 @@ pub(crate) fn begin_succession() -> bool {
 }
 
 pub(crate) fn note_if_open(record: Datum) -> Result<Datum, crate::WorldError> {
-    if !log_open() {
+    if !log_open() || super::publication_is_nested() {
         return Ok(record);
     }
     if append(&record).is_none() {
@@ -129,6 +131,29 @@ mod tests {
         assert!(retained.starts_with(&format!("WORLD_VERSION {}\n", env!("CARGO_PKG_VERSION"))));
         super::super::set_root(None);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_stage_hold_keeps_the_open_succession_record() {
+        let root = crate::converge::native_store::private_hold_dir();
+        super::super::set_root(Some(root.clone()));
+        assert!(super::begin_succession());
+        let owned = super::publish_succession(&hold_node()).expect("owner record");
+        let held = super::super::PublicationHold::enter();
+        super::note_if_open(hold_node()).expect("nested note");
+        drop(held);
+        assert_eq!(super::super::read_succession().expect("after note"), owned);
+        let _cold = crate::prove::stage_one::cold_stage::execute_for("hold-1");
+        assert_eq!(super::super::read_succession().expect("after cold"), owned);
+        super::super::set_root(None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn hold_node() -> Datum {
+        Datum::Node {
+            tag: Symbol::qualified("world", "fresh-v1"),
+            fields: vec![(Symbol::new("change"), Datum::String("hold-1".to_owned()))],
+        }
     }
 
     fn node(tag: &str) -> Datum {
