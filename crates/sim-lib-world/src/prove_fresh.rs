@@ -272,7 +272,7 @@ WORLD_VERSION 0.1.37
     }
 
     #[test]
-    fn a_fresh_pair_clears_claim_10_and_leaves_claim_11() {
+    fn a_fresh_pair_clears_claim_10_and_leaves_claim_12() {
         let carried = with_owner(&owner_log());
         let missing = field(&carried, "missing");
         for claim in 2..=10 {
@@ -283,7 +283,8 @@ WORLD_VERSION 0.1.37
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
         );
-        assert!(missing.contains("claim 11 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 12 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 11 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 15 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 18 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");

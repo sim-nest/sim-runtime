@@ -34,7 +34,9 @@
 //! claim 9 when the pair matches the compiled recovery law. The second
 //! pass does not admit claim 9. Two fresh records admit claim 10 when
 //! both match the compiled fresh law for the succession change and
-//! project. The recovery pair does not admit claim 10.
+//! project. The recovery pair does not admit claim 10. The succession
+//! counters admit claim 11 when they match the compiled quiet law. The
+//! fresh pair does not admit claim 11.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -61,7 +63,8 @@ pub(super) struct BoundSelection {
     /// pass matches the compiled zero-work law. Claim 9 follows only when
     /// the recovery pair matches the compiled recovery law. Claim 10
     /// follows only when the fresh pair matches the compiled fresh law
-    /// for the succession change and project.
+    /// for the succession change and project. Claim 11 follows only when
+    /// the succession counters match the compiled quiet law.
     pub admissions: Vec<ClaimAdmission>,
     /// Catalog that admitted that evidence.
     pub checks: CheckerCatalog,
@@ -117,6 +120,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     let (admissions, checks) = super::prove_second::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_recover::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_fresh::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_quiet::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),

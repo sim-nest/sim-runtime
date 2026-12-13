@@ -31,6 +31,8 @@ mod prove_fresh;
 mod prove_observation;
 #[path = "prove_protected.rs"]
 mod prove_protected;
+#[path = "prove_quiet.rs"]
+mod prove_quiet;
 #[path = "prove_recover.rs"]
 mod prove_recover;
 #[path = "prove_second.rs"]

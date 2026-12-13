@@ -34,6 +34,8 @@ pub(crate) mod delivery_claim;
 pub(crate) mod fresh_claim;
 #[path = "evidence_protected_claim.rs"]
 pub(crate) mod protected_claim;
+#[path = "evidence_quiet_claim.rs"]
+pub(crate) mod quiet_claim;
 #[path = "evidence_recover_claim.rs"]
 pub(crate) mod recover_claim;
 #[path = "evidence_second_claim.rs"]
