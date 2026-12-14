@@ -26,6 +26,8 @@ use crate::completion::{CheckerCatalog, ClaimAdmission};
 
 #[path = "evidence_closure_claim.rs"]
 pub(crate) mod closure_claim;
+#[path = "evidence_cold_claim.rs"]
+pub(crate) mod cold_claim;
 #[path = "evidence_custody_claim.rs"]
 pub(crate) mod custody_claim;
 #[path = "evidence_delivery_claim.rs"]

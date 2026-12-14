@@ -98,10 +98,19 @@ pub(super) fn cold_stage_for(occurrence: &str) -> Result<Datum, WorldError> {
     let stage = crate::cold_stage::execute_for(occurrence)?;
     crate::cold_stage::scripted_receipt_is_refused("conclusion/01")?;
     crate::cold_stage::contradictory_basis_is_false_reuse()?;
-    Ok(node(
+    Ok(cold_stage_record(occurrence, &stage))
+}
+
+/// Cold-stage node this command returns after the one execution and its mutants.
+///
+/// The basis token, the scripted token, and the reuse-disabled flag are the
+/// compiled cold law. Occurrence and the basis counts stay on the node and
+/// are not that law. This function does not execute the comparison again.
+pub(super) fn cold_stage_record(occurrence: &str, stage: &crate::cold_stage::ColdStage) -> Datum {
+    node(
         "cold-stage-v1",
         vec![
-            ("basis", text("refused")),
+            ("basis", text(REFUSED)),
             ("d1", count(stage.d1)),
             ("d2", count(stage.d2)),
             ("d4", count(stage.d4)),
@@ -109,9 +118,25 @@ pub(super) fn cold_stage_for(occurrence: &str) -> Result<Datum, WorldError> {
             ("false-reuse", count(stage.false_reuse)),
             ("occurrence", text(occurrence)),
             ("reuse-disabled", Datum::Bool(stage.reuse_disabled)),
-            ("scripted", text("refused")),
+            ("scripted", text(REFUSED)),
         ],
-    ))
+    )
+}
+
+/// Cold refusal fields alone, for a succession row that must not carry the occurrence.
+///
+/// The succession block is the occurrence. These fields are the same literals
+/// [`cold_stage_record`] writes, with reuse disabled.
+#[cfg(test)]
+pub(super) fn cold_row() -> Datum {
+    node(
+        "cold-stage-v1",
+        vec![
+            ("basis", text(REFUSED)),
+            ("reuse-disabled", Datum::Bool(true)),
+            ("scripted", text(REFUSED)),
+        ],
+    )
 }
 
 fn node(name: &str, fields: Vec<(&str, Datum)>) -> Datum {

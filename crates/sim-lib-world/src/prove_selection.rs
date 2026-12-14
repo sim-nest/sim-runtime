@@ -150,6 +150,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
         super::prove_preserve::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_stop::extend(admissions, checks, bundle, occurrence);
     let (admissions, checks) = super::prove_refusal::extend(admissions, checks, bundle, occurrence);
+    let (admissions, checks) = super::prove_cold::extend(admissions, checks, bundle, occurrence);
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),

@@ -19,6 +19,8 @@ use crate::prove::{self, Measured};
 
 #[path = "prove_closure.rs"]
 mod prove_closure;
+#[path = "prove_cold.rs"]
+mod prove_cold;
 #[path = "prove_complete.rs"]
 mod prove_complete;
 #[path = "prove_custody.rs"]
