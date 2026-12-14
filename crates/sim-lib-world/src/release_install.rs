@@ -587,9 +587,18 @@ mod tests {
 
     #[test]
     fn a_checkout_without_the_installer_file_supplies_nothing() {
-        let row = record(PathBuf::from(env!("CARGO_MANIFEST_DIR")).as_path());
+        let extract = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let row = record(extract.as_path());
         assert_eq!(text(&row, "reason"), "absent");
         assert!(installed_releases("package sim-lib-world 0.1.37 registry\n").is_empty());
+        let releases = crate::completion::verified_release(extract.as_path());
+        assert!(releases.is_empty());
+        let gaps = crate::completion::release_claim_gaps(&releases);
+        assert!(
+            gaps.iter()
+                .any(|gap| gap.claim == 21 && gap.reason == "release-missing"),
+            "a checkout without the installer file cleared claim 21"
+        );
     }
 
     #[test]
