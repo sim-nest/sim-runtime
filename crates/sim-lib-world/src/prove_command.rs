@@ -51,6 +51,8 @@ mod prove_recover;
 mod prove_refusal;
 #[path = "prove_replay.rs"]
 mod prove_replay;
+#[path = "prove_review.rs"]
+mod prove_review;
 #[path = "prove_seal.rs"]
 mod prove_seal;
 #[path = "prove_second.rs"]

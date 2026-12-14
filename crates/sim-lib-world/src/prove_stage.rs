@@ -139,6 +139,31 @@ pub(super) fn cold_row() -> Datum {
     )
 }
 
+/// Refusal fields plus the review digests, without the occurrence.
+///
+/// The succession block is the occurrence. These digests are the literals
+/// the stage command writes for the oracle table and the review document.
+#[cfg(test)]
+pub(super) fn review_row() -> Datum {
+    node(
+        "stage-one-v1",
+        vec![
+            ("author", text(REVIEW_AUTHOR)),
+            ("copied", text(REFUSED)),
+            ("freeze", text(REFUSED)),
+            ("reviewer", text(REVIEW_REVIEWER)),
+            ("roles", text(REFUSED)),
+            ("short-bound", text(REFUSED)),
+            ("swapped", text(REFUSED)),
+        ],
+    )
+}
+
+#[cfg(test)]
+const REVIEW_AUTHOR: &str = "77c3cfd480db29a1e3bdca9952f004d9e6c7de805481f164c5ef21d3b56d1ed2";
+#[cfg(test)]
+const REVIEW_REVIEWER: &str = "2c406c6b0efc6b7ebc39f233b67ffdfa9b7533fe5ade2106f03bf86efeb2f2df";
+
 fn node(name: &str, fields: Vec<(&str, Datum)>) -> Datum {
     Datum::Node {
         tag: Symbol::qualified("world", name),

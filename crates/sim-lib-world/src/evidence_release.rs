@@ -54,6 +54,8 @@ pub(crate) mod recover_claim;
 pub(crate) mod refusal_claim;
 #[path = "evidence_replay_claim.rs"]
 pub(crate) mod replay_claim;
+#[path = "evidence_review_claim.rs"]
+pub(crate) mod review_claim;
 #[path = "evidence_seal_claim.rs"]
 pub(crate) mod seal_claim;
 #[path = "evidence_second_claim.rs"]
