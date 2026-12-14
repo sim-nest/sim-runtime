@@ -31,6 +31,8 @@ mod native_join;
 mod owner_admit;
 mod seal;
 
+#[cfg(test)]
+pub(crate) use check::release_claim_gaps;
 pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 pub(crate) use installed_release::{installed_releases, verified_release};

@@ -7,9 +7,10 @@
 //!
 //! The install command compares the archive with the extracted files.
 //! This module admits that checksum only for the extract it just hashed.
-//! Rows copied into a completion document do not set `registry_published`.
-//! A local sparse-cache row does not set it either. A digest of the
-//! compiled package line is not that checksum.
+//! The installer checksum file is the publication evidence. A local
+//! sparse-cache row does not set `registry_published`. Rows copied into
+//! a completion document do not set it either. A digest of the compiled
+//! package line is not that checksum.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -43,19 +44,15 @@ pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligati
     }
     vec![ReleaseObligation {
         name: name.clone(),
-        registry_published: accepts_local_cache(
-            crate::release::local_index_cksum(extract, &name, &version).as_deref(),
-            &recorded,
-        ),
+        registry_published: installer_authenticated(fields) && !local_cache_publishes(),
         source_release: recorded,
         version,
         order: 0,
     }]
 }
 
-fn accepts_local_cache(found: Option<&str>, recorded: &str) -> bool {
-    let matched = found.is_some_and(|found| found == recorded);
-    matched && local_cache_publishes()
+fn installer_authenticated(fields: &[(Symbol, Datum)]) -> bool {
+    text(fields, "installer-authenticated").as_deref() == Some("file")
 }
 
 /// A sparse-cache row beside the extract is a local file.

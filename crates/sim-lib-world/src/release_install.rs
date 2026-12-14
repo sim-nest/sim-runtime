@@ -9,8 +9,10 @@
 //! file with that archive. The installer file, when it is present, has to
 //! name the same archive digest and the same file bytes. A missing installer
 //! file still hashes a `.crate` whose digest the extract's sparse cache
-//! names. A missing file, a different byte, or a path that leaves the
-//! extract is a gap. The begin line is not an input.
+//! names. That cache match does not mark the row published. The installer
+//! file does, once the archive members match the extract. A missing file,
+//! a different byte, or a path that leaves the extract is a gap. The begin
+//! line is not an input.
 
 use std::fs;
 use std::path::Path;
@@ -25,6 +27,7 @@ mod index;
 
 #[cfg(test)]
 pub(crate) use index::cksum_in_file;
+#[cfg(test)]
 pub(crate) use index::local_index_cksum;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -51,7 +54,7 @@ pub(crate) fn record(extract: &Path) -> Datum {
     }
 }
 
-fn verify(extract: &Path) -> Result<(String, String, String), &'static str> {
+fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str> {
     let meta = fs::symlink_metadata(extract).map_err(|_| "absent")?;
     if !meta.file_type().is_dir() {
         return Err("escape");
@@ -61,6 +64,7 @@ fn verify(extract: &Path) -> Result<(String, String, String), &'static str> {
         Err("absent") => None,
         Err(other) => return Err(other),
     };
+    let installer = checksum.is_some();
     let dir_name = extract
         .file_name()
         .and_then(|name| name.to_str())
@@ -99,7 +103,7 @@ fn verify(extract: &Path) -> Result<(String, String, String), &'static str> {
         return Err("absent");
     }
     archive::matches_extract(extract, name, version, &crate_bytes)?;
-    Ok((name.to_owned(), version.to_owned(), observed))
+    Ok((name.to_owned(), version.to_owned(), observed, installer))
 }
 
 fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &'static str> {
@@ -327,16 +331,17 @@ fn sha256(bytes: &[u8]) -> String {
     out
 }
 
-fn success(verified: &(String, String, String)) -> Datum {
-    node(
-        "release-install-v1",
-        vec![
-            ("name", verified.0.clone()),
-            ("observed-sha256", verified.2.clone()),
-            ("recorded-sha256", verified.2.clone()),
-            ("version", verified.1.clone()),
-        ],
-    )
+fn success(verified: &(String, String, String, bool)) -> Datum {
+    let mut fields = vec![
+        ("name", verified.0.clone()),
+        ("observed-sha256", verified.2.clone()),
+        ("recorded-sha256", verified.2.clone()),
+        ("version", verified.1.clone()),
+    ];
+    if verified.3 {
+        fields.push(("installer-authenticated", "file".to_owned()));
+    }
+    node("release-install-v1", fields)
 }
 
 fn gap(reason: &str) -> Datum {
@@ -458,8 +463,8 @@ mod tests {
         assert_eq!(releases[0].name, "sim-lib-world");
         assert_eq!(releases[0].version, "0.1.37");
         assert!(
-            !releases[0].registry_published,
-            "a local plant published the crate"
+            releases[0].registry_published,
+            "the installer file left the crate unpublished"
         );
         assert_eq!(releases[0].source_release, digest);
         let _ = fs::remove_dir_all(
@@ -496,13 +501,17 @@ mod tests {
         fs::write(&index_file, nul_cache("0.1.37", other)).unwrap();
         let different = crate::completion::verified_release(&extract);
         assert_eq!(different[0].source_release, digest);
-        assert!(!different[0].registry_published);
+        assert!(
+            different[0].registry_published,
+            "the installer file stayed unpublished while the index named another digest"
+        );
         fs::write(&index_file, nul_cache("0.1.37", &digest)).unwrap();
         assert_eq!(
             crate::release::local_index_cksum(&extract, "sim-lib-world", "0.1.37").as_deref(),
             Some(digest.as_str()),
             "the production cache path did not yield the planted row"
         );
+        fs::remove_file(extract.join(".cargo-checksum.json")).unwrap();
         let matched = crate::completion::verified_release(&extract);
         assert_eq!(matched[0].source_release, digest);
         assert!(
