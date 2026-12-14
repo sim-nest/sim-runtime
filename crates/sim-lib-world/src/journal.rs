@@ -25,6 +25,9 @@ mod memory;
 #[path = "journal_replay.rs"]
 mod replay;
 
+/// Cold replay of one hundred thousand semantic records.
+pub(crate) use replay::measure_cold_replay;
+
 const MARKERS: &[&str] = &[
     "bo-private",
     "docs/private",
