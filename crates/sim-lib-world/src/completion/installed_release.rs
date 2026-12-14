@@ -11,18 +11,22 @@
 //! A checksum file alone does not set `registry_published`. A matching
 //! local index row does not set it either. The installer retains one
 //! `registry-binding` file whose checksum it observed from crates.io.
-//! That file sets `registry_published` only when a fresh observation of
-//! the same name and version returns that checksum and the checksum is
-//! the archive this process just verified. A file written with a locally
-//! computed digest stays unpublished. Rows copied into a completion
+//! The release-install command writes that file beside the running
+//! binary. That file sets `registry_published` only when a fresh
+//! observation of the same name and version returns that checksum and
+//! the checksum is the archive this process just verified. A file
+//! written with a locally computed digest stays unpublished. Rows copied into a completion
 //! document do not set it either.
 //! A digest of the compiled package line is not that checksum. The extract
 //! `sim prove complete` hashes is `registry/src` beside a binary that lives
 //! in a directory named `bin`, or `cargo-home/registry/src` beside the
 //! install root. The compile-time crate directory is not that extract.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
+
+use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+use rustix::io::Errno;
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -98,7 +102,10 @@ fn install_prefix() -> Option<std::path::PathBuf> {
 fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut roots = vec![prefix.join("registry").join("src")];
     if let Some(install) = prefix.parent() {
-        roots.push(install.join("cargo-home").join("registry").join("src"));
+        let split = install.join("cargo-home").join("registry").join("src");
+        if split != roots[0] {
+            roots.push(split);
+        }
     }
     let wanted = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
     let mut found = None;
@@ -149,7 +156,6 @@ pub(crate) fn installed_releases(log: &str) -> Vec<ReleaseObligation> {
 /// `registry-binding.tmp` is refused. The file mode is `0600`.
 /// `sim prove complete` reads the file and does not write it. A failed
 /// observation writes nothing.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn retain_registry_binding(
     root: &std::path::Path,
     name: &str,
@@ -160,6 +166,22 @@ pub(crate) fn retain_registry_binding(
     }
     let cksum = super::registry_observe::observe(name, version).ok_or("binding observe")?;
     store_binding(root, name, version, &cksum)
+}
+
+/// Writes the crates.io checksum beside the binary this process is running.
+///
+/// The binary's parent directory is named `bin`. The checksum is the
+/// registry observation for this crate's name and version. A failed
+/// observation writes nothing.
+pub(crate) fn retain_installed_binding() {
+    let Some(prefix) = install_prefix() else {
+        return;
+    };
+    let _ = retain_registry_binding(
+        prefix.as_path(),
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+    );
 }
 
 fn store_binding(
@@ -287,18 +309,33 @@ fn binding_candidates(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
 }
 
 fn read_binding(path: &std::path::Path) -> BindingRead {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BindingRead::Missing,
+    let fd = match open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return BindingRead::Missing,
         Err(_) => return BindingRead::Refuse,
     };
-    if !meta.file_type().is_file() || meta.len() > BINDING_LIMIT {
+    let stat = match fstat(&fd) {
+        Ok(stat) => stat,
+        Err(_) => return BindingRead::Refuse,
+    };
+    if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_size < 0 {
         return BindingRead::Refuse;
     }
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) if u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= BINDING_LIMIT => bytes,
-        _ => return BindingRead::Refuse,
-    };
+    let size = stat.st_size as u64;
+    if size > BINDING_LIMIT {
+        return BindingRead::Refuse;
+    }
+    let mut file = std::fs::File::from(fd);
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err()
+        || u64::try_from(bytes.len()).unwrap_or(u64::MAX) != size
+    {
+        return BindingRead::Refuse;
+    }
     parse_binding(&bytes).map_or(BindingRead::Refuse, BindingRead::One)
 }
 
@@ -409,6 +446,10 @@ fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "installed_release_layout.rs"]
+mod installed_release_layout;
 
 #[cfg(test)]
 mod tests {

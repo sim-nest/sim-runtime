@@ -6,6 +6,7 @@
 //! Fresh-process proof that `sim prove complete` hashes the installer extract.
 
 use std::fs;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,9 +32,11 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // unpublished-git-source for both layouts. A different checksum leaves
     // unpublished-git-source and still omits release-missing.
     // claim-unproved stays. Removing the
-    // binding and both registry trees emits release-missing. The harness
-    // binary, whose parent is not bin, supplies nothing. The compile-time
-    // crate directory is not consulted.
+    // binding and both registry trees emits release-missing. A genuine
+    // published archive, written by release-install, omits
+    // unpublished-git-source and release-missing. claim-unproved stays.
+    // The harness binary, whose parent is not bin, supplies nothing. The
+    // compile-time crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
     let _clear = super::ClearRoot;
     crate::stage_one::set_stage_observation_root(Some(prefix.clone()));
@@ -88,6 +91,10 @@ fn a_fresh_process_admits_the_installer_prefix() {
     fs::remove_dir_all(prefix.join("cargo-home")).expect("cargo-home");
     let absent = spawn(&copied, &prefix, &doc_path, "absent");
     expect_mode(&absent, "absent");
+    let archive = fetch_published_crate();
+    plant_published(&prefix, &archive);
+    let published = spawn(&copied, &prefix, &doc_path, "published");
+    expect_mode(&published, "published");
     let _ = fs::remove_dir_all(&prefix);
 }
 
@@ -96,6 +103,9 @@ fn fresh_child() {
     crate::stage_one::set_stage_observation_root(Some(PathBuf::from(root)));
     let doc = fs::read_to_string(std::env::var("LC11_STAGE_DOC").expect("document")).expect("read");
     let mode = std::env::var("LC11_INSTALL_MODE").expect("mode");
+    if mode == "published" {
+        let _ = crate::release::observe_compiled();
+    }
     let returned = super::run(&doc);
     let missing = super::field(&returned, "missing");
     let domain = super::field(&returned, "domain");
@@ -182,6 +192,14 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
                 !missing.contains("unpublished-git-source:sim-lib-world"),
                 "{missing}"
             );
+        }
+        "published" => {
+            assert!(
+                !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a registry archive stayed unpublished\n{missing}"
+            );
+            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
         }
         _ => panic!("mode"),
     }
@@ -276,6 +294,73 @@ fn write_cache(prefix: &Path, digest: &str) {
     bytes.extend(json.as_bytes());
     bytes.push(0);
     fs::write(path, bytes).expect("cache row");
+}
+
+fn fetch_published_crate() -> Vec<u8> {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let url = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
+    let agent = ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
+        .timeout(std::time::Duration::from_secs(60))
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .try_proxy_from_env(false)
+        .user_agent("sim-lib-world")
+        .build();
+    let response = agent.get(&url).call().expect("crate download");
+    assert_eq!(response.status(), 200);
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take((32 * 1024 * 1024) + 1)
+        .read_to_end(&mut body)
+        .expect("crate body");
+    assert!(body.len() <= 32 * 1024 * 1024, "crate bound");
+    let observed = crate::completion::observe_registry(name, version).expect("observe");
+    assert_eq!(
+        sha256(&body),
+        observed,
+        "download is not the registry archive"
+    );
+    body
+}
+
+fn plant_published(prefix: &Path, archive: &[u8]) {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let members = crate::release::archive_members(archive, name, version).expect("members");
+    assert!(!members.is_empty());
+    let index = "index.crates.io-test";
+    let dir_name = format!("{name}-{version}");
+    let extract = prefix.join("registry/src").join(index).join(&dir_name);
+    for (rel, bytes) in &members {
+        assert!(
+            !rel.contains('"') && !rel.contains('\\'),
+            "member path {rel}"
+        );
+        let path = extract.join(rel);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(&path, bytes).expect("member");
+    }
+    let mut files = String::from("{\"files\":{");
+    for (index, (rel, bytes)) in members.iter().enumerate() {
+        if index > 0 {
+            files.push(',');
+        }
+        files.push('"');
+        files.push_str(rel);
+        files.push_str("\":\"");
+        files.push_str(&sha256(bytes));
+        files.push('"');
+    }
+    files.push_str("},\"package\":\"");
+    files.push_str(&sha256(archive));
+    files.push_str("\"}");
+    fs::write(extract.join(".cargo-checksum.json"), files).expect("checksum");
+    let cache = prefix.join("registry/cache").join(index);
+    fs::create_dir_all(&cache).expect("cache");
+    fs::write(cache.join(format!("{dir_name}.crate")), archive).expect("crate");
 }
 
 fn sha256(bytes: &[u8]) -> String {

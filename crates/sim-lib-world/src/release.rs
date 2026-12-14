@@ -30,6 +30,8 @@ use crate::service;
 mod install;
 
 #[cfg(test)]
+pub(crate) use install::archive_members;
+#[cfg(test)]
 pub(crate) use install::cksum_in_file;
 #[cfg(test)]
 pub(crate) use install::crate_pack;

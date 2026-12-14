@@ -29,7 +29,8 @@
 //! `registry-binding` file at the install prefix, or at the install root
 //! beside `cargo-home`, sets `registry_published` only when a fresh
 //! crates.io observation returns its checksum and that checksum is the
-//! verified archive. A file written from the local archive stays
+//! verified archive. The release-install command writes that file from
+//! the registry observation. A file written from the local archive stays
 //! unpublished. The hash is not the
 //! digest of the compiled package line. The
 //! compile-time crate directory is not that extract. A binary outside

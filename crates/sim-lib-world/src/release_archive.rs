@@ -39,6 +39,19 @@ pub(super) fn matches_extract(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn members(
+    crate_bytes: &[u8],
+    name: &str,
+    version: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, &'static str> {
+    if crate_bytes.len() > ARCHIVE_LIMIT {
+        return Err("bound");
+    }
+    let tar = inflate(crate_bytes)?;
+    tar_files(&tar, &format!("{name}-{version}/"))
+}
+
 fn inflate(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let mut decoder = GzDecoder::new(bytes);
     let mut out = Vec::new();

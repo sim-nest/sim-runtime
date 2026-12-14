@@ -38,7 +38,9 @@ pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 #[cfg(test)]
 pub(crate) use installed_release::verified_release;
-pub(crate) use installed_release::{installed_releases, installer_publication};
+pub(crate) use installed_release::{
+    installed_releases, installer_publication, retain_installed_binding,
+};
 pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
@@ -47,6 +49,8 @@ pub(crate) use native_cleanup::cleanup_for;
 pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
 pub use native_join::complete_native;
 pub(crate) use native_join::complete_retained;
+#[cfg(test)]
+pub(crate) use registry_observe::observe as observe_registry;
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;

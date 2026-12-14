@@ -26,6 +26,8 @@ mod archive;
 mod index;
 
 #[cfg(test)]
+pub(crate) use archive::members as archive_members;
+#[cfg(test)]
 pub(crate) use index::cksum_in_file;
 #[cfg(test)]
 pub(crate) use index::local_index_cksum;
@@ -43,6 +45,7 @@ struct Parsed {
 /// # Errors
 /// Returns an error when the succession log cannot retain the row.
 pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
+    crate::completion::retain_installed_binding();
     let datum = record(Path::new(env!("CARGO_MANIFEST_DIR")));
     crate::stage_one::note_if_open(datum)
 }
