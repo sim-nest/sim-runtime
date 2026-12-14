@@ -10,9 +10,13 @@
 //! and does not apply a ceiling. The hot row applies the fixed five-minute
 //! bound and does not clear support 9. The hold row records the heartbeat
 //! gaps while the native store lock stays held. It uses the fixed five-second
-//! bound and does not clear support 9.
+//! bound and does not clear support 9. The proof row times one shipped cold
+//! assay, records elapsed-ms, and does not apply a ceiling or clear support 9.
 
 use sim_kernel::{Datum, Result, Symbol};
+
+#[path = "prove_measure.rs"]
+mod prove_measure;
 
 use super::Outcome;
 use crate::plan;
@@ -33,6 +37,7 @@ impl super::WorldEntrypoint {
             "missed" => self.measure_missed_outcome(),
             "replay" => self.measure_replay_outcome(),
             "hot" => self.measure_hot_outcome(),
+            "proof" => self.measure_proof_outcome(),
             _ => Ok(Outcome::Refused {
                 call: "usage".to_owned(),
                 reason: "usage".to_owned(),
@@ -139,6 +144,12 @@ impl super::WorldEntrypoint {
                 command: "hot",
             })
         }
+    }
+
+    fn measure_proof_outcome(&self) -> Result<Outcome> {
+        prove_measure::measure_cold_proof()
+            .map(|measured| Outcome::Value(measured.record))
+            .map_err(super::eval_error)
     }
 }
 
