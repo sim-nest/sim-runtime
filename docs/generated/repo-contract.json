@@ -3198,13 +3198,13 @@
         }
       }
     },
-    "generation_timestamp": "2026-12-14T17:24:00+01:00",
+    "generation_timestamp": "2026-12-14T18:31:27+01:00",
     "generator": "xtask repo-contract v1",
-    "git_commit": "9fe58434e00d74cc2612862ad13b8ace69e823b1",
+    "git_commit": "451556af2345df3dcb1c4c38233afaae03c2b9f4",
     "regeneration_command": "cargo run -p xtask -- simdoc",
     "repo": "sim-runtime",
     "schema": "sim.provenance.v1",
-    "source_commit": "9fe58434e00d74cc2612862ad13b8ace69e823b1",
+    "source_commit": "451556af2345df3dcb1c4c38233afaae03c2b9f4",
     "source_remote": "https://github.com/sim-nest/sim-runtime",
     "validation_commands": [
       "cargo fmt --all --check",
@@ -3220,9 +3220,9 @@
       "cargo run -p xtask -- validation-matrix --check --repo .",
       "cargo run -p xtask -- crate-catalog --check --repo ."
     ],
-    "workspace_hash": "8028da7029e36229",
+    "workspace_hash": "ea770944ff1709f0",
     "workspace_hash_algorithm": "fnv1a64",
-    "workspace_hash_input_count": 1187,
+    "workspace_hash_input_count": 1191,
     "workspace_hash_inputs": [
       ".github/workflows/authorship.yml",
       ".github/workflows/ci.yml",
@@ -4358,6 +4358,9 @@
       "crates/sim-lib-world/src/recover_memory.rs",
       "crates/sim-lib-world/src/recover_native_tests.rs",
       "crates/sim-lib-world/src/release.rs",
+      "crates/sim-lib-world/src/release_archive.rs",
+      "crates/sim-lib-world/src/release_crate_pack.rs",
+      "crates/sim-lib-world/src/release_index.rs",
       "crates/sim-lib-world/src/release_install.rs",
       "crates/sim-lib-world/src/release_tests.rs",
       "crates/sim-lib-world/src/replay_scale.rs",
@@ -4393,6 +4396,7 @@
       "crates/sim-lib-world/src/succession_log.rs",
       "crates/sim-lib-world/src/succession_owner.rs",
       "crates/sim-lib-world/src/surfaces.rs",
+      "crates/sim-lib-world/src/tests/release_install_bind_tests.rs",
       "crates/sim-lib-world/src/tests.rs",
       "crates/sim-lib-world/src/transact.rs",
       "crates/sim-lib-world/src/transact_drive.rs",
