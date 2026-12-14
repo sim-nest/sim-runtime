@@ -20,8 +20,11 @@
 //! sentence that token was checked against. They stay empty when those
 //! fields are missing, disagree, or are the same string. The artifact
 //! list stays empty unless both land rows store an observed file hash
-//! equal to the custody postimage. The release list and the authority
-//! transfers stay empty. Claim 25
+//! equal to the custody postimage. The release list stays empty unless
+//! both release-install rows store an observed crate hash equal to the
+//! installer checksum for this crate's name and version, and that hash
+//! is not the digest of the compiled package line. Authority transfers
+//! stay empty. Claim 25
 //! reads the stage proof recorded for this occurrence and the succession
 //! begin. It does not write that proof. A missing stage proof leaves
 //! claim 25 unproved.
@@ -115,7 +118,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         replay_digest: compared,
         admissions,
         fresh,
-        releases: Vec::new(),
+        releases: crate::completion::installed_releases(&document.log),
         linux: LinuxBoundary::Native,
         model_provider_credential: false,
         stages: None,

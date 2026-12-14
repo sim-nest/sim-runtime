@@ -23,6 +23,7 @@ mod check;
 mod fresh_replay;
 mod fresh_set;
 mod guest_entries;
+mod installed_release;
 mod land_observed;
 mod linux_native;
 mod native_cleanup;
@@ -32,6 +33,7 @@ mod seal;
 
 pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
+pub(crate) use installed_release::installed_releases;
 pub(crate) use land_observed::land_artifacts;
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
