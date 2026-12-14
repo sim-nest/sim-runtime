@@ -3,13 +3,14 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Wall-clock sample of one shipped cold assay.
+//! Wall-clock samples of two shipped proof commands.
 //!
-//! The timer starts immediately before the loaded `proof` run and stops
-//! when that run returns. The run executes every assay conclusion on the
-//! baseline and on each frozen delta, then exports the proof. This record
-//! keeps elapsed-ms and the proof's own counts. It has no ceiling. It does
-//! not enter `derive_completion` and it does not clear support 9.
+//! `measure proof` times the loaded `proof` run. The timer starts immediately
+//! before that run and stops when it returns. The run executes every assay
+//! conclusion on the baseline and on each frozen delta, then exports the proof.
+//! `measure cold` times the shipped `cold-stage` command the same way. Each
+//! record keeps elapsed-ms and that command's own fields. Neither record has
+//! a ceiling. Neither enters `derive_completion` and neither clears support 9.
 
 use std::time::Instant;
 
@@ -150,6 +151,117 @@ fn fault(text: &str) -> WorldError {
     WorldError::Qualification(text.to_owned())
 }
 
+/// Occurrence bound into the timed cold-stage command.
+const COLD_OCCURRENCE: &str = "measure-cold";
+
+/// Times one shipped cold-stage command.
+///
+/// The timer starts immediately before that command and stops when it
+/// returns. The record keeps elapsed-ms and the stage's own fields. It has
+/// no ceiling. It does not enter `derive_completion` and it does not clear
+/// support 9.
+///
+/// # Errors
+/// Returns an error when the stage command fails or its record moves.
+pub(super) fn measure_cold_stage() -> Result<MeasuredProof, WorldError> {
+    let command = crate::ProveCommandLib::new();
+    let started = Instant::now();
+    let stage = command.run(&[
+        "prove".to_owned(),
+        "run".to_owned(),
+        "cold-stage".to_owned(),
+        COLD_OCCURRENCE.to_owned(),
+    ])?;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let fields = stage_fields(&stage)?;
+    let occurrence = text_field(fields, "occurrence")?;
+    if occurrence != COLD_OCCURRENCE {
+        return Err(fault("cold stage occurrence moved"));
+    }
+    let stage_row = ColdStageRow {
+        elapsed_ms,
+        occurrence,
+        denominator: number_field(fields, "denominator")?,
+        d1: number_field(fields, "d1")?,
+        d2: number_field(fields, "d2")?,
+        d4: number_field(fields, "d4")?,
+        false_reuse: number_field(fields, "false-reuse")?,
+        reuse_disabled: bool_field(fields, "reuse-disabled")?,
+        scripted: text_field(fields, "scripted")?,
+        basis: text_field(fields, "basis")?,
+    };
+    Ok(MeasuredProof {
+        record: cold_record(&stage_row),
+    })
+}
+
+struct ColdStageRow<'a> {
+    elapsed_ms: u64,
+    occurrence: &'a str,
+    denominator: u64,
+    d1: u64,
+    d2: u64,
+    d4: u64,
+    false_reuse: u64,
+    reuse_disabled: bool,
+    scripted: &'a str,
+    basis: &'a str,
+}
+
+fn cold_record(stage: &ColdStageRow<'_>) -> Datum {
+    Datum::Node {
+        tag: Symbol::qualified("world", "cold-measure-v1"),
+        fields: vec![
+            (Symbol::new("command"), Datum::String("cold".to_owned())),
+            (
+                Symbol::new("occurrence"),
+                Datum::String(stage.occurrence.to_owned()),
+            ),
+            (
+                Symbol::new("denominator"),
+                query::count_datum(stage.denominator),
+            ),
+            (Symbol::new("d1"), query::count_datum(stage.d1)),
+            (Symbol::new("d2"), query::count_datum(stage.d2)),
+            (Symbol::new("d4"), query::count_datum(stage.d4)),
+            (
+                Symbol::new("false-reuse"),
+                query::count_datum(stage.false_reuse),
+            ),
+            (
+                Symbol::new("reuse-disabled"),
+                Datum::Bool(stage.reuse_disabled),
+            ),
+            (
+                Symbol::new("scripted"),
+                Datum::String(stage.scripted.to_owned()),
+            ),
+            (Symbol::new("basis"), Datum::String(stage.basis.to_owned())),
+            (
+                Symbol::new("elapsed-ms"),
+                query::count_datum(stage.elapsed_ms),
+            ),
+        ],
+    }
+}
+
+fn stage_fields(stage: &Datum) -> Result<&[(Symbol, Datum)], WorldError> {
+    let Datum::Node { tag, fields } = stage else {
+        return Err(fault("cold stage is not a record"));
+    };
+    if tag.as_qualified_str() != "world/cold-stage-v1" {
+        return Err(fault("cold stage record moved"));
+    }
+    Ok(fields)
+}
+
+fn text_field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Result<&'a str, WorldError> {
+    let Datum::String(value) = field(fields, name)? else {
+        return Err(fault("cold stage field is not text"));
+    };
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use sim_kernel::Datum;
@@ -176,6 +288,34 @@ mod tests {
         assert!(count(fields, "requests") > 0, "cold proof made no requests");
         assert_eq!(executed.checked_add(failures), Some(denominator));
         assert!(flag(fields, "resident"));
+        let elapsed = count(fields, "elapsed-ms");
+        eprintln!("elapsed-ms {elapsed}");
+    }
+
+    #[test]
+    fn measure_cold_uses_the_shipped_command() {
+        let command = crate::WorldCommandLib::new().expect("command");
+        let measured = crate::command::dispatch_argv(
+            &command,
+            &["sim".to_owned(), "measure".to_owned(), "cold".to_owned()],
+        )
+        .unwrap_or_else(|error| panic!("cold dispatch: {error}"));
+        let fields = node(&measured, "world/cold-measure-v1");
+        assert!(
+            fields
+                .iter()
+                .all(|(symbol, _)| !symbol.as_qualified_str().starts_with("ceiling"))
+        );
+        assert_eq!(text(fields, "command"), "cold");
+        assert_eq!(text(fields, "occurrence"), "measure-cold");
+        assert_eq!(count(fields, "denominator"), 29);
+        assert_eq!(count(fields, "false-reuse"), 0);
+        assert_eq!(count(fields, "d1"), 10_000);
+        assert_eq!(count(fields, "d2"), 9_500);
+        assert_eq!(count(fields, "d4"), 7_000);
+        assert!(flag(fields, "reuse-disabled"));
+        assert_eq!(text(fields, "scripted"), "refused");
+        assert_eq!(text(fields, "basis"), "refused");
         let elapsed = count(fields, "elapsed-ms");
         eprintln!("elapsed-ms {elapsed}");
     }

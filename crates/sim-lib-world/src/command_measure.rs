@@ -12,6 +12,7 @@
 //! gaps while the native store lock stays held. It uses the fixed five-second
 //! bound and does not clear support 9. The proof row times one shipped cold
 //! assay, records elapsed-ms, and does not apply a ceiling or clear support 9.
+//! The cold row times the shipped cold-stage command the same way.
 
 use sim_kernel::{Datum, Result, Symbol};
 
@@ -38,6 +39,7 @@ impl super::WorldEntrypoint {
             "replay" => self.measure_replay_outcome(),
             "hot" => self.measure_hot_outcome(),
             "proof" => self.measure_proof_outcome(),
+            "cold" => self.measure_cold_outcome(),
             _ => Ok(Outcome::Refused {
                 call: "usage".to_owned(),
                 reason: "usage".to_owned(),
@@ -148,6 +150,12 @@ impl super::WorldEntrypoint {
 
     fn measure_proof_outcome(&self) -> Result<Outcome> {
         prove_measure::measure_cold_proof()
+            .map(|measured| Outcome::Value(measured.record))
+            .map_err(super::eval_error)
+    }
+
+    fn measure_cold_outcome(&self) -> Result<Outcome> {
+        prove_measure::measure_cold_stage()
             .map(|measured| Outcome::Value(measured.record))
             .map_err(super::eval_error)
     }
