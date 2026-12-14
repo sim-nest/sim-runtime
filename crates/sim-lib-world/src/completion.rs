@@ -32,8 +32,10 @@ pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
 };
+pub(crate) use native_cleanup::reopen_recorded;
 pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
 pub use native_join::complete_native;
+pub(crate) use native_join::complete_retained;
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;

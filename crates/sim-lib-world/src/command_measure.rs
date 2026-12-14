@@ -171,6 +171,10 @@ fn hold_record(held: &crate::completion::NativeCleanup, effects: u64, subprocess
         fields: vec![
             (Symbol::new("command"), Datum::String("hold".to_owned())),
             (
+                Symbol::new("occurrence"),
+                Datum::String(held.occurrence().to_owned()),
+            ),
+            (
                 Symbol::new("samples"),
                 query::count_datum(narrow(u128::try_from(intervals.len()).unwrap_or(u128::MAX))),
             ),

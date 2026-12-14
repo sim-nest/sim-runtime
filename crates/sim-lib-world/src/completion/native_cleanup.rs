@@ -8,9 +8,12 @@
 //! Support 9 reads the intervals `observe_for` measured while the exclusive
 //! flock on the native store lock stayed held. The samples are the instant
 //! the flock was taken, a heartbeat before release, and the instant after
-//! release. The directory is the native store directory. Quiet effect
-//! counts leave the gap open. A missing native directory leaves it open.
-//! Five seconds of silence while the flock stays held leaves it open.
+//! release. The directory is the native store directory. The same directory
+//! keeps those intervals under the measured occurrence. A later process
+//! reopens that record. Quiet effect counts leave the gap open. A missing
+//! native directory leaves it open. Five seconds of silence while the flock
+//! stays held leaves it open. An absent, short, or mismatched record leaves
+//! it open.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,12 +24,16 @@ use sha2::{Digest, Sha256};
 
 use crate::WorldError;
 
+mod cleanup_retain;
+
 const LIMIT: Duration = Duration::from_secs(5);
 const LIMIT_NS: u128 = LIMIT.as_nanos();
 
 /// Cleanup intervals measured while one owned resource stayed held.
 ///
-/// The bond matches only in the process that measured the trace.
+/// The bond matches only in the process that issued it. The measuring
+/// process issues it for the trace it just took. A later process issues
+/// one only after the retained record matches the requested occurrence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCleanup {
     occurrence: String,
@@ -46,6 +53,12 @@ impl NativeCleanup {
     #[must_use]
     pub(crate) fn intervals_ns(&self) -> &[u128] {
         &self.intervals_ns
+    }
+
+    /// Occurrence whose native store lock was held.
+    #[must_use]
+    pub(crate) fn occurrence(&self) -> &str {
+        &self.occurrence
     }
 
     /// Fixed silence bound. Five seconds is the contract gap, not a sample.
@@ -109,10 +122,23 @@ pub fn observe_for(occurrence: &str) -> Result<NativeCleanup, WorldError> {
 /// held, or any interval reaches five seconds.
 pub(super) fn observe_hold(occurrence: &str, pause: Duration) -> Result<NativeCleanup, WorldError> {
     let root = native_root()?;
-    classify(
+    let cleanup = classify(
         occurrence,
         &crate::converge::native_store::measure_lock_hold(&root, pause)?,
-    )
+    )?;
+    cleanup_retain::retain(&root, &cleanup.occurrence, &cleanup.intervals_ns)?;
+    Ok(cleanup)
+}
+
+/// Reopens the retained flock for `occurrence`.
+///
+/// A missing file, a short trace, a gap at five seconds, or a different
+/// occurrence returns nothing. This does not take a new flock.
+#[must_use]
+pub(crate) fn reopen_recorded(occurrence: &str) -> Option<NativeCleanup> {
+    let root = native_root().ok()?;
+    let intervals = cleanup_retain::read_verified(&root, occurrence)?;
+    Some(NativeCleanup::issue(occurrence, intervals))
 }
 
 fn native_root() -> Result<std::path::PathBuf, WorldError> {
@@ -327,6 +353,7 @@ mod tests {
         };
         assert_eq!(tag.as_qualified_str(), "world/hold-measure-v1");
         assert_eq!(text(fields, "command"), "hold");
+        assert_eq!(text(fields, "occurrence"), "measure-hold");
         let intervals = numbers(fields, "intervals-ns");
         assert!(intervals.len() >= 3, "flock hold recorded too few gaps");
         let ceiling = count(fields, "ceiling-ns");

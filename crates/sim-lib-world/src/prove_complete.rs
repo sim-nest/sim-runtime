@@ -13,10 +13,9 @@
 //! a stage-one bond for that occurrence. A stage line written in the
 //! document does not replace that bond. Support edges are read and
 //! reported, and they do not decide claim 8. `derive_completion` stays
-//! pure. This command selects the recorded line and `complete_native`
-//! attaches the cleanup hold.
-
-use std::time::Duration;
+//! pure. This command selects the recorded line and reopens the retained
+//! cleanup intervals for that occurrence. It does not take a new flock.
+//! An absent, short, or mismatched record stays an open support.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -110,18 +109,11 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         linux: LinuxBoundary::Native,
         model_provider_credential: false,
         stages: None,
-        cleanup: None,
+        cleanup: crate::completion::reopen_recorded(&document.occurrence),
         stage_evidence: Some(stage),
     };
-    let derived = super::ProveCommandLib::complete_native(
-        &selected,
-        &state,
-        &evidence,
-        &checks,
-        &[],
-        None,
-        Duration::ZERO,
-    );
+    let derived =
+        crate::completion::complete_retained(&selected, &state, &evidence, &checks, &[], None);
     Ok(report(&document, derived))
 }
 
