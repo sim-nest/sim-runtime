@@ -249,7 +249,7 @@ WORLD_VERSION 0.1.37
         );
         assert!(missing.contains("claim 20 support-9"), "{missing}");
         assert!(missing.contains("claim 21 support-10"), "{missing}");
-        assert!(missing.contains("claim 25 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 25 claim-unproved"), "{missing}");
         assert_eq!(field_text(&carried, "domain"), "");
     }
 

@@ -15,7 +15,10 @@
 //! reported, and they do not decide claim 8. `derive_completion` stays
 //! pure. This command selects the recorded line and reopens the retained
 //! cleanup intervals for that occurrence. It does not take a new flock.
-//! An absent, short, or mismatched record stays an open support.
+//! An absent, short, or mismatched record stays an open support. Claim 25
+//! reads the stage proof recorded for this occurrence and the succession
+//! begin. It does not write that proof. A missing stage proof leaves
+//! claim 25 unproved.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};

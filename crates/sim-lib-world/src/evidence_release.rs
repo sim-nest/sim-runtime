@@ -26,6 +26,10 @@ use sim_lib_roadmap_runner::{
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 
+#[path = "evidence_change_claim.rs"]
+pub(crate) mod change_claim;
+#[path = "change_proof.rs"]
+pub(crate) mod change_proof;
 #[path = "evidence_closure_claim.rs"]
 pub(crate) mod closure_claim;
 #[path = "evidence_cold_claim.rs"]
