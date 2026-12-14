@@ -3,78 +3,57 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Release obligations taken from the install command's checksum pair.
+//! Release obligation taken from hashing one installed extract.
 //!
-//! `recorded-sha256` is the installer file. `observed-sha256` is a later
-//! hash of the `.crate` bytes. The obligation carries that hash only when
-//! both rows store both fields, every one of those four strings is the
-//! same lowercase digest, and the package is the crate this binary was
-//! built as. A digest of the compiled package line is not that checksum.
-//! A begin word is not an input. One row, a mismatch, or another package
-//! supplies nothing.
+//! The install command compares the installer file with a later hash of
+//! the `.crate` bytes. This module admits that checksum only for the
+//! extract it just hashed. Rows copied into a completion document do not
+//! set `registry_published`. A digest of the compiled package line is not
+//! that checksum.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
 
 use super::ReleaseObligation;
 
-struct Row {
-    name: String,
-    version: String,
-    recorded: String,
-    observed: String,
-}
-
-/// Installed checksum, when both release rows record the same pair.
-pub(crate) fn installed_releases(log: &str) -> Vec<ReleaseObligation> {
-    let mut rows = Vec::new();
-    for line in log.lines() {
-        let line = line.trim();
-        if !line.starts_with("#(world/release-install-v1 ") && line != "#(world/release-install-v1)"
-        {
-            continue;
-        }
-        let Some(datum) = crate::deliver::parse_datum(line) else {
-            return Vec::new();
-        };
-        let Some(row) = row_from(&datum) else {
-            return Vec::new();
-        };
-        rows.push(row);
-    }
-    if rows.len() != 2 {
+/// Checksum of an extract this process just hashed, or nothing.
+pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligation> {
+    let datum = crate::release::record(extract);
+    let Some(fields) = node_fields(&datum, "world/release-install-v1") else {
         return Vec::new();
-    }
-    let first = &rows[0];
-    let second = &rows[1];
-    if first.name != second.name
-        || first.version != second.version
-        || first.recorded != first.observed
-        || first.recorded != second.recorded
-        || first.recorded != second.observed
-        || first.name != env!("CARGO_PKG_NAME")
-        || first.version != env!("CARGO_PKG_VERSION")
-        || first.recorded == package_line_digest()
+    };
+    let Some(name) = text(fields, "name") else {
+        return Vec::new();
+    };
+    let Some(version) = text(fields, "version") else {
+        return Vec::new();
+    };
+    let Some(recorded) = hash_field(fields, "recorded-sha256") else {
+        return Vec::new();
+    };
+    let Some(observed) = hash_field(fields, "observed-sha256") else {
+        return Vec::new();
+    };
+    if name != env!("CARGO_PKG_NAME")
+        || version != env!("CARGO_PKG_VERSION")
+        || recorded != observed
+        || recorded == package_line_digest()
     {
         return Vec::new();
     }
     vec![ReleaseObligation {
-        name: first.name.clone(),
+        name,
         registry_published: true,
-        source_release: first.recorded.clone(),
-        version: first.version.clone(),
+        source_release: recorded,
+        version,
         order: 0,
     }]
 }
 
-fn row_from(datum: &Datum) -> Option<Row> {
-    let fields = node_fields(datum, "world/release-install-v1")?;
-    Some(Row {
-        name: text(fields, "name")?,
-        version: text(fields, "version")?,
-        recorded: hash_field(fields, "recorded-sha256")?,
-        observed: hash_field(fields, "observed-sha256")?,
-    })
+/// Submitted release rows do not publish a crate.
+pub(crate) fn installed_releases(log: &str) -> Vec<ReleaseObligation> {
+    let _submitted = log;
+    Vec::new()
 }
 
 fn package_line_digest() -> String {

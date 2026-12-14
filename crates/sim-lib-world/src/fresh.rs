@@ -23,6 +23,7 @@ const CONSTRUCTION_ID: &str = "shade-1";
 /// Returns an error when the succession record is not a node the
 /// command can read.
 pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldError> {
+    let change_text = change_text.strip_suffix('\n').unwrap_or(change_text);
     admit(succeed::run(export_text, change_text)?, change_text)
         .and_then(crate::stage_one::note_if_open)
 }
@@ -227,6 +228,16 @@ input remote/hostile unavailable -
         assert_ne!(
             string_field(fields, "recovered").as_deref(),
             string_field(fields, "compared").as_deref()
+        );
+        let newline = run(&export, &format!("{change}\n")).expect("trailing newline");
+        let newline_fields = rows(&newline, "world/fresh-v1");
+        assert_eq!(
+            string_field(newline_fields, "recovered").as_deref(),
+            Some("independent")
+        );
+        assert_eq!(
+            string_field(newline_fields, "compared").as_deref(),
+            Some(change)
         );
     }
 

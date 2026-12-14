@@ -24,7 +24,7 @@ use crate::service;
 #[path = "release_install.rs"]
 mod install;
 
-pub(crate) use install::observe_compiled;
+pub(crate) use install::{observe_compiled, record};
 
 const REASON_COMPLETED: &str = "completed";
 const REASON_DIFFERS: &str = "desired-differs";

@@ -250,8 +250,16 @@ fn split_name_version(dir: &str) -> Option<(&str, &str)> {
 fn cargo_identity(text: &str) -> Option<(String, String)> {
     let mut name = None;
     let mut version = None;
+    let mut in_package = false;
     for line in text.lines() {
         let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("name = \"") {
             let value = rest.strip_suffix('"')?;
             if name.replace(value.to_owned()).is_some() {
@@ -339,7 +347,9 @@ mod tests {
         fs::create_dir_all(extract.join("src")).unwrap();
         fs::create_dir_all(base.join("registry/cache").join(index)).unwrap();
         let (name, version) = dir_name.rsplit_once('-').unwrap();
-        let manifest = format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\n");
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\nfoo = {{ version = \"9.9.9\" }}\n"
+        );
         fs::write(extract.join("Cargo.toml"), &manifest).unwrap();
         fs::write(extract.join("src/lib.rs"), file_body).unwrap();
         let files = format!(
@@ -394,7 +404,11 @@ mod tests {
         assert_eq!(text(&row, "observed-sha256"), digest);
         let again = record(&extract);
         let log = format!("{}\n{}\n", render(&row), render(&again));
-        let releases = installed_releases(&log);
+        assert!(
+            installed_releases(&log).is_empty(),
+            "copied rows published the crate"
+        );
+        let releases = crate::completion::verified_release(&extract);
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].name, "sim-lib-world");
         assert_eq!(releases[0].version, "0.1.37");
@@ -490,6 +504,29 @@ mod tests {
                 .parent()
                 .unwrap(),
         );
+    }
+
+    #[test]
+    fn a_dependency_version_is_not_the_package_version() {
+        let package = "\
+[package]
+name = \"sim-lib-world\"
+version = \"0.1.37\"
+
+[dependencies]
+foo = { version = \"9.9.9\" }
+";
+        assert_eq!(
+            super::cargo_identity(package),
+            Some(("sim-lib-world".to_owned(), "0.1.37".to_owned()))
+        );
+        let duplicated = "\
+[package]
+name = \"sim-lib-world\"
+version = \"0.1.37\"
+version = \"0.1.38\"
+";
+        assert!(super::cargo_identity(duplicated).is_none());
     }
 
     fn row_tag(record: &sim_kernel::Datum) -> String {

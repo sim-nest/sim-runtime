@@ -15,16 +15,17 @@
 //! reported, and they do not decide claim 8. `derive_completion` stays
 //! pure. This command selects the recorded line and reopens the retained
 //! cleanup intervals for that occurrence. It does not take a new flock.
-//! An absent, short, or mismatched record stays an open support. The two
-//! replay inputs are the fresh command's recovered token and the change
-//! sentence that token was checked against. They stay empty when those
-//! fields are missing, disagree, or are the same string. The artifact
-//! list stays empty unless both land rows store an observed file hash
-//! equal to the custody postimage. The release list stays empty unless
-//! both release-install rows store an observed crate hash equal to the
-//! installer checksum for this crate's name and version, and that hash
-//! is not the digest of the compiled package line. Authority transfers
-//! stay empty. Claim 25
+//! An absent, short, or mismatched record stays an open support. A
+//! reopened file does not clear support 9. The two replay inputs are the
+//! fresh command's recovered token and the change sentence that token
+//! was checked against. They stay empty when those fields are missing,
+//! disagree, or are the same string. The artifact list stays empty. Land
+//! rows in the document are not the second file read. The release list
+//! stays empty unless this process hashes an extract whose installer
+//! checksum matches the `.crate` bytes for this crate's name and version,
+//! and that hash is not the digest of the compiled package line. Rows in
+//! the document do not set that obligation. Authority transfers stay
+//! empty. Claim 25
 //! reads the stage proof recorded for this occurrence and the succession
 //! begin. It does not write that proof. A missing stage proof leaves
 //! claim 25 unproved.
@@ -118,7 +119,11 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         replay_digest: compared,
         admissions,
         fresh,
-        releases: crate::completion::installed_releases(&document.log),
+        releases: if crate::completion::installed_releases(&document.log).is_empty() {
+            crate::completion::verified_release(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+        } else {
+            Vec::new()
+        },
         linux: LinuxBoundary::Native,
         model_provider_credential: false,
         stages: None,

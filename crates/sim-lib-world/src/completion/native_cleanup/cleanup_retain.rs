@@ -272,10 +272,15 @@ mod tests {
                 "parent switched onto the native dir"
             );
             shipped_hold(&root, &occurrence);
+            let restored = super::super::reopen_recorded(&occurrence);
+            assert!(
+                restored.is_some_and(|trace| !trace.holds()),
+                "a reopened file counted as the measurement"
+            );
             let matched = run(&document);
             assert!(
-                !support_9(&matched),
-                "retained flock stayed open: {}",
+                support_9(&matched),
+                "reopened file cleared support 9: {}",
                 field(&matched, "missing")
             );
             assert!(

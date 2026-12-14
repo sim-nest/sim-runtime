@@ -35,8 +35,9 @@ pub(crate) fn replay_accepted(state: &str, evidence: &str, fresh: &Datum) -> boo
         return false;
     }
     if rows_store_sides(fresh) {
-        return replay_inputs(fresh)
-            .is_some_and(|(recovered, compared)| state == recovered && evidence == compared);
+        return replay_inputs(fresh).is_some_and(|(recovered, compared)| {
+            state == recovered.trim() && evidence == compared.trim()
+        });
     }
     state == evidence
 }
@@ -150,6 +151,10 @@ mod tests {
             "f78046f9ce9c28d03d30f59a84707496df31388d991aeeeae95f685fc671f3fb",
             &fresh
         ));
+        let stored = format!("{sentence}\n");
+        let newline = bundle(vec![row("drift9a", &stored), row("drift9a", &stored)]);
+        assert!(replay_accepted("drift9a", &stored, &newline));
+        assert!(replay_accepted("drift9a", sentence, &newline));
     }
 
     #[test]

@@ -41,6 +41,9 @@ pub struct NativeCleanup {
     occurrence: String,
     intervals_ns: Vec<u128>,
     bond: Bond,
+    /// True only for the process that held the flock and measured it.
+    /// A later process that reopens the file did not measure the hold.
+    measured: bool,
 }
 
 impl NativeCleanup {
@@ -69,13 +72,15 @@ impl NativeCleanup {
         LIMIT_NS
     }
 
-    /// Reports whether every captured interval is strictly under five seconds.
+    /// Reports whether this process measured the hold under five seconds.
     ///
     /// The bond mac has to match these intervals. A substituted interval
-    /// does not hold.
+    /// does not hold. Reopening the file checks that mac and still does
+    /// not count as the measurement.
     #[must_use]
     pub fn holds(&self) -> bool {
-        !self.intervals_ns.is_empty()
+        self.measured
+            && !self.intervals_ns.is_empty()
             && self.intervals_ns.iter().all(|gap| *gap < LIMIT_NS)
             && self.bond.covers(&self.body(), &self.intervals_ns)
     }
@@ -96,6 +101,7 @@ impl NativeCleanup {
             occurrence: occurrence.to_owned(),
             intervals_ns,
             bond: Bond::invalid(),
+            measured: true,
         };
         let bond = Bond::issue(&cleanup.body(), &cleanup.intervals_ns);
         Self { bond, ..cleanup }
@@ -106,6 +112,7 @@ impl NativeCleanup {
             occurrence: occurrence.to_owned(),
             intervals_ns: recorded.intervals,
             bond: Bond::invalid(),
+            measured: false,
         };
         if cleanup.intervals_ns.len() < 3 || cleanup.intervals_ns.iter().any(|gap| *gap >= LIMIT_NS)
         {
@@ -166,6 +173,7 @@ pub(super) fn observe_hold(occurrence: &str, pause: Duration) -> Result<NativeCl
 /// A missing file, a short trace, a gap at five seconds, a different
 /// occurrence, or a bond that does not match this occurrence returns
 /// nothing. This does not take a new flock and does not issue a bond.
+/// The reopened value does not report that this process measured the hold.
 #[must_use]
 pub(crate) fn reopen_recorded(occurrence: &str) -> Option<NativeCleanup> {
     let root = native_root().ok()?;

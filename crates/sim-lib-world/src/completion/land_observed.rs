@@ -5,108 +5,27 @@
 
 //! Artifact postimage taken from the land command's second file read.
 //!
-//! `postimage-sha256` is the custody read-back. `observed-sha256` is a
-//! later open of the same checkout file. The artifact list carries the
-//! observed hash only when both land rows store both fields and every
-//! one of those four strings is the same non-empty lowercase hash. A row
-//! that has only the custody hash supplies nothing.
+//! The land command opens the checkout file again and can store that
+//! hash beside the custody hash. A completion document that repeats
+//! those two strings did not perform the open, so this list stays empty.
 
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use super::ArtifactPostimage;
 
-/// Observed checkout hash, when both land rows record the same pair.
+/// Submitted land rows do not supply an artifact.
+///
+/// Equal `observed-sha256` and `postimage-sha256` strings are the
+/// document repeating itself. They are not the land command's second open.
 pub(crate) fn land_artifacts(bundle: &Datum) -> Vec<ArtifactPostimage> {
-    let Some(rows) = rows(bundle) else {
-        return Vec::new();
-    };
-    let first = rows[0];
-    let second = rows[1];
-    let Some(owner) = same_text(first, second, "head") else {
-        return Vec::new();
-    };
-    let Some(postimage) = same_hash(first, second) else {
-        return Vec::new();
-    };
-    vec![ArtifactPostimage { owner, postimage }]
-}
-
-fn rows(bundle: &Datum) -> Option<Vec<&[(Symbol, Datum)]>> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(records) = field(fields, "land")? else {
-        return None;
-    };
-    let mut rows = Vec::new();
-    for record in records {
-        rows.push(node_fields(record, "world/land-checkout-v1")?);
-    }
-    if rows.len() == 2 { Some(rows) } else { None }
-}
-
-fn same_hash(first: &[(Symbol, Datum)], second: &[(Symbol, Datum)]) -> Option<String> {
-    let mut hashes = Vec::new();
-    for row in [first, second] {
-        for name in ["observed-sha256", "postimage-sha256"] {
-            hashes.push(hash_field(row, name)?);
-        }
-    }
-    let observed = hashes[0].clone();
-    if hashes.iter().all(|hash| hash == &observed) {
-        Some(observed)
-    } else {
-        None
-    }
-}
-
-fn same_text(first: &[(Symbol, Datum)], second: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    let left = string_field(first, name)?;
-    let right = string_field(second, name)?;
-    if left == right { Some(left) } else { None }
-}
-
-fn hash_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    let value = string_field(fields, name)?;
-    if value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        Some(value)
-    } else {
-        None
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name) {
-        Some(Datum::String(value)) if !value.trim().is_empty() => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
+    let _submitted = bundle;
+    Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
+    use sim_kernel::Symbol;
+
     use super::*;
 
     const HASH: &str = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
@@ -146,15 +65,15 @@ mod tests {
     }
 
     #[test]
-    fn agreeing_reads_keep_the_observed_hash() {
+    fn copied_hashes_supply_no_artifact() {
         let fresh = bundle(vec![
             row("abc", Some(HASH), HASH),
             row("abc", Some(HASH), HASH),
         ]);
-        let found = land_artifacts(&fresh);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].owner, "abc");
-        assert_eq!(found[0].postimage, HASH);
+        assert!(
+            land_artifacts(&fresh).is_empty(),
+            "copied hashes became an artifact"
+        );
     }
 
     #[test]
