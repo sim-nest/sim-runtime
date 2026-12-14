@@ -134,6 +134,56 @@ mod tests {
     }
 
     #[test]
+    fn an_open_log_keeps_two_native_succession_rows_and_two_fresh_rows() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearHold(root.clone());
+        super::super::set_root(Some(root));
+        assert!(super::begin_succession());
+        let export = "\
+export world/succession-export-v1
+linux native
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project bramble
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+";
+        let change = "drift9a bramble provider/marker observed marker-next";
+        for _ in 0..2 {
+            let record = crate::succeed::run(export, change).expect("succession");
+            super::publish_succession(&record).expect("publish");
+        }
+        crate::fresh::run(export, change).expect("first fresh");
+        crate::fresh::run(export, change).expect("second fresh");
+        let retained = super::super::read_succession().expect("retained");
+        assert_eq!(
+            retained.matches("#(world/succession-v1 ").count(),
+            2,
+            "{retained}"
+        );
+        assert_eq!(
+            retained.matches("#(world/fresh-v1 ").count(),
+            2,
+            "{retained}"
+        );
+        assert_eq!(
+            retained.matches("(closed \"linux\")").count(),
+            2,
+            "{retained}"
+        );
+        assert_eq!(
+            retained.matches("(linux \"native\")").count(),
+            4,
+            "{retained}"
+        );
+        assert!(
+            !retained.contains("support-10"),
+            "the log is not a seal: {retained}"
+        );
+    }
+
+    #[test]
     fn a_stage_hold_keeps_the_open_succession_record() {
         let root = crate::converge::native_store::private_hold_dir();
         super::super::set_root(Some(root.clone()));
@@ -163,6 +213,15 @@ mod tests {
                 Symbol::new("change"),
                 Datum::String("aspen-glow-10".to_owned()),
             )],
+        }
+    }
+
+    struct ClearHold(std::path::PathBuf);
+
+    impl Drop for ClearHold {
+        fn drop(&mut self) {
+            super::super::set_root(None);
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 }
