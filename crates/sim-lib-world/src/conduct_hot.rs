@@ -6,11 +6,12 @@
 //! Wall-clock hot no-op of the shipped quiet conductor.
 //!
 //! One untimed warmup opens a conductor and drives no-change. Each of the
-//! twenty samples does that same drive again, including the command datum.
-//! The retained conduct table is not a sample: a repeated `conduct quiet`
-//! returns one record, and these samples do not read it. The bound is five
-//! minutes for every sample. This record does not freeze a derived ceiling
-//! and does not close support 9.
+//! twenty samples drives no-change again on that same conductor, including
+//! the command datum. A fresh conductor is not a sample. The retained
+//! conduct table is not a sample: a repeated `conduct quiet` returns one
+//! record, and these samples do not read it. The bound is five minutes for
+//! every sample. This record does not freeze a derived ceiling and does
+//! not close support 9.
 
 use std::time::Instant;
 
@@ -41,13 +42,14 @@ pub(crate) fn within_hot_ceiling(elapsed_us: u64) -> bool {
     elapsed_us <= CEILING_US
 }
 
-/// Times [`SAMPLES`] fresh quiet drives after one untimed warmup.
+/// Times [`SAMPLES`] later no-change passes on the warmup conductor.
 ///
 /// # Errors
 /// Returns an error when a drive invokes an effect, the shipped quiet
 /// command disagrees, or a sample is not the quiescent no-op.
 pub(crate) fn measure_hot() -> Result<MeasuredHot, WorldError> {
-    let (warm, invokes) = one_quiet()?;
+    let drive = super::drive::WarmedQuiet::open().map_err(broke)?;
+    let (warm, invokes) = one_pass(&drive)?;
     check_quiet(&warm, invokes)?;
     let shipped = super::run("quiet")?;
     if shipped != warm {
@@ -56,7 +58,7 @@ pub(crate) fn measure_hot() -> Result<MeasuredHot, WorldError> {
     let mut raw_us = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
         let started = Instant::now();
-        let (record, sample_invokes) = one_quiet()?;
+        let (record, sample_invokes) = one_pass(&drive)?;
         let elapsed = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
         check_quiet(&record, sample_invokes)?;
         if record != warm {
@@ -80,8 +82,8 @@ pub(crate) fn measure_hot() -> Result<MeasuredHot, WorldError> {
     })
 }
 
-fn one_quiet() -> Result<(Datum, u64), WorldError> {
-    let law = super::drive::quiet().map_err(broke)?;
+fn one_pass(drive: &super::drive::WarmedQuiet) -> Result<(Datum, u64), WorldError> {
+    let law = drive.no_change().map_err(broke)?;
     let record = super::success("quiet", &law);
     Ok((record, law.invokes))
 }

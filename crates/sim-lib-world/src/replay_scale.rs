@@ -5,18 +5,23 @@
 
 //! Wall-clock cold replay of one hundred thousand semantic journal records.
 //!
-//! The batch is published first. The sample is the shipped `replay` of that
-//! stored state, including the verified entry read. Logical time is not a
-//! sample. This record does not freeze a ceiling and does not close support 9.
+//! The batch is published to a host directory first, and that journal is
+//! dropped. The sample starts at the cold reopen and runs through one
+//! shipped replay of all the records. The durable read is inside the
+//! timer. Logical time is not a sample. This record does not freeze a
+//! ceiling and does not close support 9.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use sim_kernel::{Datum, Symbol};
 use sim_lib_journal::{
-    Journal, JournalBackend, JournalEntry, JournalError, JournalObject, MemoryBackend, StoredState,
-    replay,
+    BackendCapabilities, HostDirJournalBackend, Journal, JournalBackend, JournalEntry,
+    JournalError, JournalObject, StoredState, replay,
 };
+use sim_table_fs::UbuntuHostDirPort;
 
 use crate::WorldError;
 use crate::query::{self, HostWork};
@@ -30,19 +35,25 @@ pub(crate) struct MeasuredReplay {
     pub(crate) record: Datum,
 }
 
-/// Publishes [`RECORDS`] facts, then times one shipped cold replay.
+/// Publishes [`RECORDS`] facts, drops that journal, then times one cold reopen
+/// and one shipped replay.
 ///
 /// # Errors
-/// Returns an error when the batch does not reopen, the entry count differs,
-/// a second replay disagrees, or a changed object byte is accepted.
+/// Returns an error when the directory cannot be opened, the batch does not
+/// reopen, the entry count differs, a second replay disagrees, or a changed
+/// object byte is accepted.
 pub(crate) fn measure_cold_replay() -> Result<MeasuredReplay, WorldError> {
-    let state = publish_records()?;
+    let dir = SampleDir::create()?;
+    publish_records(&dir.0)?;
     let started = Instant::now();
-    let replayed = replay(state.clone()).map_err(broke)?.collect::<Vec<_>>();
+    let backend = open_backend(&dir.0)?;
+    let journal = Journal::new(Arc::clone(&backend));
+    let replayed = journal.replay().map_err(broke)?.collect::<Vec<_>>();
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if replayed.len() != RECORDS {
         return Err(fault("cold replay record count drifted"));
     }
+    let state = backend.read_state().map_err(broke)?;
     let again = replay(state.clone()).map_err(broke)?.collect::<Vec<_>>();
     if again != replayed {
         return Err(fault("cold replay disagreed with its second read"));
@@ -56,9 +67,46 @@ pub(crate) fn measure_cold_replay() -> Result<MeasuredReplay, WorldError> {
     })
 }
 
-fn publish_records() -> Result<StoredState, WorldError> {
-    let backend = Arc::new(MemoryBackend::new());
-    let journal = Journal::new(Arc::clone(&backend));
+struct SampleDir(PathBuf);
+
+impl SampleDir {
+    fn create() -> Result<Self, WorldError> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "sim-world-cold-replay-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).map_err(|_| fault("cold replay directory"))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for SampleDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open_backend(dir: &Path) -> Result<Arc<HostDirJournalBackend>, WorldError> {
+    let port = UbuntuHostDirPort::open(dir.to_path_buf()).map_err(|_| fault("cold replay port"))?;
+    let backend = HostDirJournalBackend::open(
+        Arc::new(port),
+        BackendCapabilities {
+            linearizable_cas: true,
+            durable_publish: true,
+        },
+        RECORDS.saturating_add(1),
+    )
+    .map_err(broke)?;
+    Ok(Arc::new(backend))
+}
+
+fn publish_records(dir: &Path) -> Result<(), WorldError> {
+    let journal = Journal::new(open_backend(dir)?);
     let lease = journal.acquire_lease().map_err(broke)?;
     let kind = Symbol::qualified("world", "fact");
     let mut objects = Vec::with_capacity(RECORDS);
@@ -76,7 +124,7 @@ fn publish_records() -> Result<StoredState, WorldError> {
     journal
         .publish(&lease, None, objects, entries)
         .map_err(broke)?;
-    backend.read_state().map_err(broke)
+    Ok(())
 }
 
 fn corrupt_refuses(state: &StoredState) -> bool {
