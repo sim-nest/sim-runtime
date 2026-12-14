@@ -18,7 +18,7 @@
 //! admit claims 10 through 25.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::recover_claim;
@@ -33,14 +33,7 @@ pub(super) fn extend(
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = scope_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = recover_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes())
-    else {
+    let Ok(bound) = recover_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -52,94 +45,9 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let [first, second] = exact_pair(fields, "recover", "world/recover-v1")?;
-    let first_case = string_field(first, "case")?;
-    let first_invokes = number_field(first, "invokes")?;
-    if !first_case_law(&first_case) || first_invokes == 0 {
-        return None;
-    }
-    let retained = observed_line(first, second)?;
-    Some((retained, law_line()))
-}
-
-fn first_case_law(case: &str) -> bool {
-    matches!(case, "stop" | "admit" | "descent" | "image" | "plan")
-}
-
-fn law_line() -> String {
-    "\
-first-effects 0
-second-case native
-second-invokes 0
-second-effects 0"
-        .to_owned()
-}
-
-fn observed_line(first: &[(Symbol, Datum)], second: &[(Symbol, Datum)]) -> Option<String> {
-    let first_effects = number_field(first, "effects")?;
-    let second_case = string_field(second, "case")?;
-    let second_invokes = number_field(second, "invokes")?;
-    let second_effects = number_field(second, "effects")?;
-    if second_case.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "first-effects {first_effects}\nsecond-case {second_case}\nsecond-invokes {second_invokes}\nsecond-effects {second_effects}"
-    ))
-}
-
-fn exact_pair<'a>(
-    fields: &'a [(Symbol, Datum)],
-    vector: &str,
-    tag: &str,
-) -> Option<[&'a [(Symbol, Datum)]; 2]> {
-    let Datum::Vector(records) = field(fields, vector)? else {
-        return None;
-    };
-    if records.len() != 2 {
-        return None;
-    }
-    Some([
-        node_fields(&records[0], tag)?,
-        node_fields(&records[1], tag)?,
-    ])
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn number_field(fields: &[(Symbol, Datum)], name: &str) -> Option<u64> {
-    match field(fields, name)? {
-        Datum::Number(value) => value.canonical.parse().ok(),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    recover_claim::scope_lines(bundle)
 }
 
 #[cfg(test)]

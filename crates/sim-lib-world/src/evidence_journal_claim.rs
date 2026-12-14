@@ -18,6 +18,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_kernel::{Datum, Symbol};
+
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
@@ -46,15 +48,14 @@ pub(crate) struct AdmittedJournal {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedJournal, ProofError> {
-    if retained.is_empty() || retained != expected {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedJournal, ProofError> {
+    let Some((retained, expected)) = scope_lines(bundle) else {
+        return Err(ProofError::Refused("journal"));
+    };
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("journal"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = journal_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -62,8 +63,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -221,4 +222,75 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let Datum::Vector(rows) = field(fields, "journal")? else {
+        return None;
+    };
+    if rows.is_empty() {
+        return None;
+    }
+    let mut retained = None;
+    for record in rows {
+        let row = node_fields(record, "world/journal-export-v1")?;
+        let line = observed_line(row)?;
+        if retained.as_ref().is_some_and(|kept| kept != &line) {
+            return None;
+        }
+        retained = Some(line);
+    }
+    Some((retained?, law_line()))
+}
+
+pub(crate) fn law_line() -> String {
+    "journal-export-v1\ntelemetry side-channel\nentry-tail 0".to_owned()
+}
+
+fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
+    let header = string_field(row, "header")?;
+    let telemetry = string_field(row, "telemetry")?;
+    let tail = string_field(row, "tail")?;
+    if !plain_token(&header) || !plain_token(&telemetry) || !plain_token(&tail) {
+        return None;
+    }
+    Some(format!(
+        "{header}\ntelemetry {telemetry}\nentry-tail {tail}"
+    ))
+}
+
+fn plain_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b';')
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }

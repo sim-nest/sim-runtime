@@ -14,7 +14,9 @@
 //! unproved and leaves claim 1 as it was.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
+#[cfg(test)]
+use sim_kernel::Symbol;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::closure_claim;
@@ -30,17 +32,7 @@ pub(super) fn extend(
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
     let mut admissions = vec![admission];
-    let Some(retained) = retained_closure(bundle) else {
-        return (admissions, checks);
-    };
-    let Some(compiled) = compiled_closure() else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != compiled.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = closure_claim::admit(occurrence, retained.as_bytes(), compiled.as_bytes())
-    else {
+    let Ok(bound) = closure_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -55,7 +47,7 @@ pub(super) fn extend(
 /// Export rows the caller tests retain for the compiled closure.
 #[cfg(test)]
 pub(super) fn export_rows() -> Option<String> {
-    let text = compiled_closure()?;
+    let text = closure_claim::compiled_closure()?;
     let mut out = String::new();
     for row in text.split("; ") {
         let mut parts = row.split_whitespace();
@@ -79,115 +71,56 @@ pub(super) fn export_rows() -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+#[cfg(test)]
 fn compiled_closure() -> Option<String> {
-    semantic_closure(crate::seal::captured_inputs())
+    closure_claim::compiled_closure()
 }
 
+#[cfg(test)]
 fn semantic_closure(inputs: &str) -> Option<String> {
-    let domain = compiling_domain(inputs)?;
-    let mut rows = Vec::new();
-    for line in inputs.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 9 || parts[0] != "member" || parts[1] != domain || parts[8] != "closure" {
-            continue;
-        }
-        let origin = parts[2];
-        if !matches!(origin, "registry" | "path" | "git") {
-            return None;
-        }
-        rows.push(format!("package {} {} {origin}", parts[3], parts[4]));
-    }
-    if rows.is_empty() {
-        return None;
-    }
-    rows.sort();
-    Some(rows.join("; "))
+    closure_claim::semantic_closure(inputs)
 }
 
-fn compiling_domain(inputs: &str) -> Option<String> {
-    let mut found = None;
-    for line in inputs.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 4 || parts[0] != "domain" || parts[3] != "compiling" {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(parts[1].to_owned());
-    }
-    found
-}
-
-fn retained_closure(bundle: &Datum) -> Option<String> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(records) = field(fields, "succession")? else {
-        return None;
-    };
-    let mut found = None;
-    let mut saw = false;
-    for record in records {
-        let Some(row) = node_fields(record, "world/succession-v1") else {
-            continue;
-        };
-        saw = true;
-        let text = string_field(row, "closure")?;
-        if text.is_empty() {
-            return None;
-        }
-        if let Some(prior) = &found
-            && prior != &text
-        {
-            return None;
-        }
-        found = Some(text);
-    }
-    if saw { found } else { None }
-}
-
+#[cfg(test)]
 fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
+    closure_claim::node_fields(record, tag)
 }
 
+#[cfg(test)]
 fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    closure_claim::string_field(fields, name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{closure_claim, compiled_closure, export_rows, semantic_closure};
+    use sim_kernel::Datum;
 
     #[test]
     fn matching_closure_bytes_admit_claim_2() {
         let text = compiled_closure().expect("closure");
-        let bound = closure_claim::admit("occurrence-test", text.as_bytes(), text.as_bytes())
-            .expect("admit");
+        let bundle = closure_bundle(&text);
+        let bound = closure_claim::admit("occurrence-test", &bundle).expect("admit");
         assert_eq!(bound.admission.claim, 2);
+        let package = format!(
+            "package {} {} registry",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(closure_claim::admit("occurrence-test", &closure_bundle(&package)).is_err());
         let mut changed = text.clone();
         changed.push(' ');
+        assert!(closure_claim::admit("occurrence-test", &closure_bundle(&changed)).is_err());
+    }
+
+    fn closure_bundle(closure: &str) -> Datum {
         assert!(
-            closure_claim::admit("occurrence-test", changed.as_bytes(), text.as_bytes()).is_err()
+            !closure.contains('"') && !closure.contains('\n'),
+            "{closure}"
         );
+        let text =
+            format!("WORLD_VERSION 0.1.37\n#(world/succession-v1 (closure \"{closure}\"))\n");
+        crate::completion::native_bundle_from_log(&text).expect("bundle")
     }
 
     #[test]

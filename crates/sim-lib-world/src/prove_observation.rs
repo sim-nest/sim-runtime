@@ -16,7 +16,7 @@
 use sim_conformance_evidence::RevocationStatus;
 use sim_kernel::Datum;
 
-use crate::completion::{CheckerCatalog, ClaimAdmission, NativeStageProof};
+use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::stage_claim;
 
 /// Claim admissions after claim 6 has been considered.
@@ -26,16 +26,10 @@ use crate::evidence::release_claim::stage_claim;
 pub(super) fn extend(
     mut admissions: Vec<ClaimAdmission>,
     mut checks: CheckerCatalog,
-    _bundle: &Datum,
+    bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = scope_lines(occurrence) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = stage_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes()) else {
+    let Ok(bound) = stage_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -45,34 +39,6 @@ pub(super) fn extend(
     checks.owners.insert(checker, bound.checks.catalog);
     admissions.push(bound.admission);
     (admissions, checks)
-}
-
-fn scope_lines(occurrence: &str) -> Option<(String, String)> {
-    if !one_recorded(occurrence) {
-        return None;
-    }
-    let proof = NativeStageProof::recorded_for(occurrence)?;
-    let retained = proof.observed_stage_line()?;
-    let expected = NativeStageProof::stage_law_line(occurrence);
-    Some((retained, expected))
-}
-
-fn one_recorded(occurrence: &str) -> bool {
-    if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
-        return false;
-    }
-    let pairs = crate::stage_one::recorded_pairs();
-    let stage_prefix = format!("stage-one|{occurrence}|");
-    let cold_prefix = format!("cold-stage|{occurrence}|");
-    let stages = pairs
-        .iter()
-        .filter(|(_, body)| body.starts_with(&stage_prefix))
-        .count();
-    let colds = pairs
-        .iter()
-        .filter(|(_, body)| body.starts_with(&cold_prefix))
-        .count();
-    stages == 1 && colds == 1
 }
 
 #[cfg(test)]

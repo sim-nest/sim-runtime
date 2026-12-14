@@ -17,7 +17,7 @@
 //! claims 18 through 25 and it does not clear `claim 20 support-9`.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::journal_claim;
@@ -32,14 +32,7 @@ pub(super) fn extend(
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = scope_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = journal_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes())
-    else {
+    let Ok(bound) = journal_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -51,81 +44,21 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(rows) = field(fields, "journal")? else {
-        return None;
-    };
-    if rows.is_empty() {
-        return None;
-    }
-    let mut retained = None;
-    for record in rows {
-        let row = node_fields(record, "world/journal-export-v1")?;
-        let line = observed_line(row)?;
-        if retained.as_ref().is_some_and(|kept| kept != &line) {
-            return None;
-        }
-        retained = Some(line);
-    }
-    Some((retained?, law_line()))
+    journal_claim::scope_lines(bundle)
 }
 
+#[cfg(test)]
 fn law_line() -> String {
-    "journal-export-v1\ntelemetry side-channel\nentry-tail 0".to_owned()
-}
-
-fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
-    let header = string_field(row, "header")?;
-    let telemetry = string_field(row, "telemetry")?;
-    let tail = string_field(row, "tail")?;
-    if !plain_token(&header) || !plain_token(&telemetry) || !plain_token(&tail) {
-        return None;
-    }
-    Some(format!(
-        "{header}\ntelemetry {telemetry}\nentry-tail {tail}"
-    ))
-}
-
-fn plain_token(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() && byte != b';')
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    journal_claim::law_line()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{extend, law_line, scope_lines};
     use crate::completion::{CheckerCatalog, native_bundle_from_log};
+    use crate::evidence::release_claim::journal_claim;
     use crate::stage_one;
     use sim_kernel::Datum;
 
@@ -153,6 +86,8 @@ mod tests {
         );
         assert_eq!(admissions.len(), 1);
         assert_eq!(admissions[0].claim, 17);
+        let bound = journal_claim::admit("occurrence-test", &bundle).expect("admit");
+        assert_eq!(bound.admission.claim, 17);
     }
 
     #[test]
@@ -224,6 +159,7 @@ WORLD_VERSION 0.1.37
 ";
         let bundle = native_bundle_from_log(text).expect("bundle");
         assert!(scope_lines(&bundle).is_none());
+        assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
         assert!(admissions_empty(&bundle));
     }
 

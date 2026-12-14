@@ -14,6 +14,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_kernel::{Datum, Symbol};
+
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
@@ -42,15 +44,14 @@ pub(crate) struct AdmittedProtected {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedProtected, ProofError> {
-    if retained.is_empty() || retained != expected {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedProtected, ProofError> {
+    let Some((retained, expected)) = scope_lines(bundle) else {
+        return Err(ProofError::Refused("protected-use"));
+    };
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("protected-use"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = protected_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -58,8 +59,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -217,4 +218,116 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let (project, change) = succession_subject(fields)?;
+    let record = one_protected(fields)?;
+    let observed = observed_line(record)?;
+    let expected = law_line(&project, &change);
+    Some((observed, expected))
+}
+
+fn observed_line(record: &[(Symbol, Datum)]) -> Option<String> {
+    let project = string_field(record, "project")?;
+    let change = string_field(record, "change")?;
+    let producer = string_field(record, "producer")?;
+    let issuer = string_field(record, "issuer")?;
+    let grant = string_field(record, "grant")?;
+    let purpose = string_field(record, "purpose")?;
+    let installed = string_field(record, "installed-use")?;
+    let shape = string_field(record, "shape")?;
+    if project.is_empty()
+        || change.is_empty()
+        || producer.is_empty()
+        || issuer.is_empty()
+        || grant.is_empty()
+        || purpose.is_empty()
+        || installed.is_empty()
+        || shape.is_empty()
+    {
+        return None;
+    }
+    Some(format!(
+        "project {project}\nchange {change}\nproducer {producer}\nissuer {issuer}\ngrant {grant}\npurpose {purpose}\ninstalled-use {installed}\nshape {shape}"
+    ))
+}
+
+fn succession_subject(fields: &[(Symbol, Datum)]) -> Option<(String, String)> {
+    let Datum::Vector(rows) = field(fields, "succession")? else {
+        return None;
+    };
+    if rows.is_empty() {
+        return None;
+    }
+    let mut project = None;
+    let mut change = None;
+    for record in rows {
+        let row = node_fields(record, "world/succession-v1")?;
+        let found_project = string_field(row, "project")?;
+        let found_change = string_field(row, "change")?;
+        if found_project.is_empty() || found_change.is_empty() {
+            return None;
+        }
+        if project.as_ref().is_some_and(|kept| kept != &found_project) {
+            return None;
+        }
+        if change.as_ref().is_some_and(|kept| kept != &found_change) {
+            return None;
+        }
+        project = Some(found_project);
+        change = Some(found_change);
+    }
+    Some((project?, change?))
+}
+
+fn one_protected(fields: &[(Symbol, Datum)]) -> Option<&[(Symbol, Datum)]> {
+    let Datum::Vector(records) = field(fields, "protected")? else {
+        return None;
+    };
+    if records.len() != 1 {
+        return None;
+    }
+    node_fields(&records[0], "world/protected-use-v1")
+}
+
+fn law_line(project: &str, change: &str) -> String {
+    format!(
+        "project {project}\nchange {change}\nproducer {producer}\nissuer {issuer}\ngrant {grant}\npurpose {purpose}\ninstalled-use {installed}\nshape {shape}",
+        producer = crate::product::protected::PROTECTED_PRODUCER,
+        issuer = crate::product::protected::PRIVATE_ISSUER,
+        grant = crate::product::protected::PURPOSE_AUTHORITY,
+        purpose = crate::product::protected::PRODUCT_PURPOSE,
+        installed = crate::product::protected::PRODUCT_PURPOSE,
+        shape = crate::provider::config_symbol().as_qualified_str(),
+    )
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }

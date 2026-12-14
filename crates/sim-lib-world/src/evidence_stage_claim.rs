@@ -14,6 +14,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_kernel::Datum;
+
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
@@ -42,15 +44,14 @@ pub(crate) struct AdmittedStage {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedStage, ProofError> {
-    if retained.is_empty() || retained != expected {
+pub(crate) fn admit(occurrence: &str, _bundle: &Datum) -> Result<AdmittedStage, ProofError> {
+    let Some((retained, expected)) = scope_lines(occurrence) else {
+        return Err(ProofError::Refused("stage-observation"));
+    };
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("stage-observation"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = stage_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -58,8 +59,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -217,4 +218,32 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn scope_lines(occurrence: &str) -> Option<(String, String)> {
+    if !one_recorded(occurrence) {
+        return None;
+    }
+    let proof = crate::completion::NativeStageProof::recorded_for(occurrence)?;
+    let retained = proof.observed_stage_line()?;
+    let expected = crate::completion::NativeStageProof::stage_law_line(occurrence);
+    Some((retained, expected))
+}
+
+fn one_recorded(occurrence: &str) -> bool {
+    if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
+        return false;
+    }
+    let pairs = crate::stage_one::recorded_pairs();
+    let stage_prefix = format!("stage-one|{occurrence}|");
+    let cold_prefix = format!("cold-stage|{occurrence}|");
+    let stages = pairs
+        .iter()
+        .filter(|(_, body)| body.starts_with(&stage_prefix))
+        .count();
+    let colds = pairs
+        .iter()
+        .filter(|(_, body)| body.starts_with(&cold_prefix))
+        .count();
+    stages == 1 && colds == 1
 }

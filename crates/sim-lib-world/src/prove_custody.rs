@@ -12,7 +12,7 @@
 //! claims 1 or 2.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::custody_claim;
@@ -27,14 +27,7 @@ pub(super) fn extend(
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = custody_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = custody_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes())
-    else {
+    let Ok(bound) = custody_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -46,65 +39,9 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn custody_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(records) = field(fields, "land")? else {
-        return None;
-    };
-    if records.len() != 2 {
-        return None;
-    }
-    let first = node_fields(&records[0], "world/land-checkout-v1")?;
-    let second = node_fields(&records[1], "world/land-checkout-v1")?;
-    let first_postimage = string_field(first, "postimage-sha256")?;
-    let second_postimage = string_field(second, "postimage-sha256")?;
-    let first_writes = number_field(first, "writes")?;
-    let second_writes = number_field(second, "writes")?;
-    let reason = string_field(second, "reason")?;
-    if first_postimage.is_empty() || second_postimage.is_empty() {
-        return None;
-    }
-    let expected =
-        format!("postimage {first_postimage}\nfirst-writes 1\nwrites 0\nreason already-landed");
-    let retained = format!(
-        "postimage {second_postimage}\nfirst-writes {first_writes}\nwrites {second_writes}\nreason {reason}"
-    );
-    Some((retained, expected))
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn number_field(fields: &[(Symbol, Datum)], name: &str) -> Option<u64> {
-    match field(fields, name)? {
-        Datum::Number(value) => value.canonical.parse().ok(),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    custody_claim::custody_lines(bundle)
 }
 
 #[cfg(test)]

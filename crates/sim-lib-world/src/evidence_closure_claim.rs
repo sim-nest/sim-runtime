@@ -5,14 +5,16 @@
 
 //! Claim 2 admission for one semantic source and dependency closure.
 //!
-//! The two byte sequences are the closure retained by the caller and the
-//! closure normalized from this binary's compiled inputs. Names, versions,
+//! The admission reads the succession closure and the closure normalized
+//! from this binary's compiled inputs. The caller supplies neither sequence. Names, versions,
 //! and origins are the identity. Checksums and paths are not. A mismatch
 //! is not stamped passing. The subject is the occurrence. The result is
 //! `completion/claim-2`. This module does not admit claims 3 through 25
 //! and does not reuse the installed package line.
 
 use std::collections::BTreeMap;
+
+use sim_kernel::{Datum, Symbol};
 
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
@@ -42,15 +44,17 @@ pub(crate) struct AdmittedClosure {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    compiled: &[u8],
-) -> Result<AdmittedClosure, ProofError> {
-    if retained.is_empty() || retained != compiled {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedClosure, ProofError> {
+    let Some(retained) = retained_closure(bundle) else {
+        return Err(ProofError::Refused("closure"));
+    };
+    let Some(compiled) = compiled_closure() else {
+        return Err(ProofError::Refused("closure"));
+    };
+    if retained.is_empty() || retained.as_bytes() != compiled.as_bytes() {
         return Err(ProofError::Refused("closure"));
     }
-    let storage = sha256_hex(compiled);
+    let storage = sha256_hex(compiled.as_bytes());
     let source = source_deck(&storage);
     let row = closure_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -58,8 +62,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: compiled.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: compiled.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -217,4 +221,98 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn compiled_closure() -> Option<String> {
+    semantic_closure(crate::seal::captured_inputs())
+}
+
+pub(crate) fn semantic_closure(inputs: &str) -> Option<String> {
+    let domain = compiling_domain(inputs)?;
+    let mut rows = Vec::new();
+    for line in inputs.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 9 || parts[0] != "member" || parts[1] != domain || parts[8] != "closure" {
+            continue;
+        }
+        let origin = parts[2];
+        if !matches!(origin, "registry" | "path" | "git") {
+            return None;
+        }
+        rows.push(format!("package {} {} {origin}", parts[3], parts[4]));
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort();
+    Some(rows.join("; "))
+}
+
+fn compiling_domain(inputs: &str) -> Option<String> {
+    let mut found = None;
+    for line in inputs.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() < 4 || parts[0] != "domain" || parts[3] != "compiling" {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(parts[1].to_owned());
+    }
+    found
+}
+
+fn retained_closure(bundle: &Datum) -> Option<String> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let Datum::Vector(records) = field(fields, "succession")? else {
+        return None;
+    };
+    let mut found = None;
+    let mut saw = false;
+    for record in records {
+        let Some(row) = node_fields(record, "world/succession-v1") else {
+            continue;
+        };
+        saw = true;
+        let text = string_field(row, "closure")?;
+        if text.is_empty() {
+            return None;
+        }
+        if let Some(prior) = &found
+            && prior != &text
+        {
+            return None;
+        }
+        found = Some(text);
+    }
+    if saw { found } else { None }
+}
+
+pub(crate) fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+pub(crate) fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }

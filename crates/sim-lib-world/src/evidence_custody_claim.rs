@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_kernel::{Datum, Symbol};
+
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
@@ -43,15 +45,14 @@ pub(crate) struct AdmittedCustody {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedCustody, ProofError> {
-    if retained.is_empty() || retained != expected {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedCustody, ProofError> {
+    let Some((retained, expected)) = custody_lines(bundle) else {
+        return Err(ProofError::Refused("custody"));
+    };
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("custody"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = custody_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -59,8 +60,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -218,4 +219,65 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn custody_lines(bundle: &Datum) -> Option<(String, String)> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let Datum::Vector(records) = field(fields, "land")? else {
+        return None;
+    };
+    if records.len() != 2 {
+        return None;
+    }
+    let first = node_fields(&records[0], "world/land-checkout-v1")?;
+    let second = node_fields(&records[1], "world/land-checkout-v1")?;
+    let first_postimage = string_field(first, "postimage-sha256")?;
+    let second_postimage = string_field(second, "postimage-sha256")?;
+    let first_writes = number_field(first, "writes")?;
+    let second_writes = number_field(second, "writes")?;
+    let reason = string_field(second, "reason")?;
+    if first_postimage.is_empty() || second_postimage.is_empty() {
+        return None;
+    }
+    let expected =
+        format!("postimage {first_postimage}\nfirst-writes 1\nwrites 0\nreason already-landed");
+    let retained = format!(
+        "postimage {second_postimage}\nfirst-writes {first_writes}\nwrites {second_writes}\nreason {reason}"
+    );
+    Some((retained, expected))
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn number_field(fields: &[(Symbol, Datum)], name: &str) -> Option<u64> {
+    match field(fields, name)? {
+        Datum::Number(value) => value.canonical.parse().ok(),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }

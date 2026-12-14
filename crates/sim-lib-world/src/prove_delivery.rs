@@ -13,7 +13,7 @@
 //! 1, 2, or 3. This module does not read the land pair.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::delivery_claim;
@@ -28,14 +28,7 @@ pub(super) fn extend(
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = delivery_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = delivery_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes())
-    else {
+    let Ok(bound) = delivery_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -47,82 +40,9 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn delivery_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let selected = selected_change(fields)?;
-    let Datum::Vector(records) = field(fields, "deliver")? else {
-        return None;
-    };
-    if records.len() != 2 {
-        return None;
-    }
-    node_fields(&records[0], "world/deliver-v1")?;
-    let second = node_fields(&records[1], "world/deliver-v1")?;
-    let change = string_field(second, "change")?;
-    let publication = string_field(second, "publication")?;
-    if change.is_empty() || publication.is_empty() {
-        return None;
-    }
-    let expected = format!("change {selected}\npublication deliver/native/{selected}");
-    let retained = format!("change {change}\npublication {publication}");
-    Some((retained, expected))
-}
-
-fn selected_change(fields: &[(Symbol, Datum)]) -> Option<String> {
-    let Datum::Vector(rows) = field(fields, "succession")? else {
-        return None;
-    };
-    if rows.is_empty() {
-        return None;
-    }
-    let mut selected = None;
-    for record in rows {
-        let row = node_fields(record, "world/succession-v1")?;
-        let id = string_field(row, "change-id")?;
-        if !is_hex(&id) {
-            return None;
-        }
-        if selected.as_ref().is_some_and(|found| found != &id) {
-            return None;
-        }
-        selected = Some(id);
-    }
-    selected
-}
-
-fn is_hex(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    delivery_claim::delivery_lines(bundle)
 }
 
 #[cfg(test)]

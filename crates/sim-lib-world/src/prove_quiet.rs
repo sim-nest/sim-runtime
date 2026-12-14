@@ -16,7 +16,7 @@
 //! the package line. It does not admit claims 12 through 25.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::quiet_claim;
@@ -31,13 +31,7 @@ pub(super) fn extend(
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = scope_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = quiet_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes()) else {
+    let Ok(bound) = quiet_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -49,81 +43,9 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(rows) = field(fields, "succession")? else {
-        return None;
-    };
-    if rows.is_empty() {
-        return None;
-    }
-    let mut retained = None;
-    for record in rows {
-        let row = node_fields(record, "world/succession-v1")?;
-        let line = observed_line(row)?;
-        if retained.as_ref().is_some_and(|kept| kept != &line) {
-            return None;
-        }
-        retained = Some(line);
-    }
-    Some((retained?, law_line()))
-}
-
-fn law_line() -> String {
-    "\
-converge-second 0
-deliver-second 0
-holds 0
-recovery match"
-        .to_owned()
-}
-
-fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
-    let converge_second = number_field(row, "converge-second")?;
-    let deliver_second = number_field(row, "deliver-second")?;
-    let holds = number_field(row, "holds")?;
-    let recovery = string_field(row, "recovery")?;
-    if recovery.is_empty() || recovery.bytes().any(|byte| byte == b'\n' || byte == b'\r') {
-        return None;
-    }
-    Some(format!(
-        "converge-second {converge_second}\ndeliver-second {deliver_second}\nholds {holds}\nrecovery {recovery}"
-    ))
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::String(value) => Some(value.clone()),
-        _ => None,
-    }
-}
-
-fn number_field(fields: &[(Symbol, Datum)], name: &str) -> Option<u64> {
-    match field(fields, name)? {
-        Datum::Number(value) => value.canonical.parse().ok(),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    quiet_claim::scope_lines(bundle)
 }
 
 #[cfg(test)]

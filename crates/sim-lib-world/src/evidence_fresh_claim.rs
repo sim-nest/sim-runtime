@@ -15,6 +15,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_kernel::{Datum, Symbol};
+
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
@@ -43,15 +45,14 @@ pub(crate) struct AdmittedFresh {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedFresh, ProofError> {
-    if retained.is_empty() || retained != expected {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedFresh, ProofError> {
+    let Some((retained, expected)) = scope_lines(bundle) else {
+        return Err(ProofError::Refused("fresh"));
+    };
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("fresh"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = fresh_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -59,8 +60,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -218,4 +219,123 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let (project, change) = succession_subject(fields)?;
+    let [first, second] = exact_pair(fields, "fresh", "world/fresh-v1")?;
+    let retained = observed_line(first)?;
+    if retained != observed_line(second)? {
+        return None;
+    }
+    Some((retained, law_line(&change, &project)))
+}
+
+fn succession_subject(fields: &[(Symbol, Datum)]) -> Option<(String, String)> {
+    let Datum::Vector(rows) = field(fields, "succession")? else {
+        return None;
+    };
+    if rows.is_empty() {
+        return None;
+    }
+    let mut project = None;
+    let mut change = None;
+    for record in rows {
+        let row = node_fields(record, "world/succession-v1")?;
+        let found_project = one_line(&string_field(row, "project")?)?;
+        let found_change = one_line(&string_field(row, "change")?)?;
+        if project.as_ref().is_some_and(|kept| kept != &found_project) {
+            return None;
+        }
+        if change.as_ref().is_some_and(|kept| kept != &found_change) {
+            return None;
+        }
+        project = Some(found_project);
+        change = Some(found_change);
+    }
+    Some((project?, change?))
+}
+
+fn one_line(value: &str) -> Option<String> {
+    if value.is_empty() || value.bytes().any(|byte| byte == b'\n' || byte == b'\r') {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+fn law_line(change: &str, project: &str) -> String {
+    format!(
+        "change {change}\nproject {project}\nlinux native\nresident true\nseal unclaimed\nsuccession native"
+    )
+}
+
+fn observed_line(record: &[(Symbol, Datum)]) -> Option<String> {
+    let change = one_line(&string_field(record, "change")?)?;
+    let project = one_line(&string_field(record, "project")?)?;
+    let linux = one_line(&string_field(record, "linux")?)?;
+    let resident = bool_field(record, "resident")?;
+    let seal = one_line(&string_field(record, "seal")?)?;
+    let succession = one_line(&string_field(record, "succession")?)?;
+    Some(format!(
+        "change {change}\nproject {project}\nlinux {linux}\nresident {resident}\nseal {seal}\nsuccession {succession}",
+        resident = flag_text(resident),
+    ))
+}
+
+fn flag_text(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn exact_pair<'a>(
+    fields: &'a [(Symbol, Datum)],
+    vector: &str,
+    tag: &str,
+) -> Option<[&'a [(Symbol, Datum)]; 2]> {
+    let Datum::Vector(records) = field(fields, vector)? else {
+        return None;
+    };
+    if records.len() != 2 {
+        return None;
+    }
+    Some([
+        node_fields(&records[0], tag)?,
+        node_fields(&records[1], tag)?,
+    ])
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn bool_field(fields: &[(Symbol, Datum)], name: &str) -> Option<bool> {
+    match field(fields, name)? {
+        Datum::Bool(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }

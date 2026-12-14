@@ -119,13 +119,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     {
         return None;
     }
-    let retained = retained_package_line(begin)?;
-    let compiled = compiled_package_line();
-    if retained.as_bytes() != compiled.as_bytes() {
-        return None;
-    }
-    let installed =
-        release_claim::admit(occurrence, retained.as_bytes(), compiled.as_bytes()).ok()?;
+    let installed = release_claim::admit(occurrence, bundle).ok()?;
     let (admissions, checks) =
         super::prove_closure::extend(installed.admission, installed.checks, bundle, occurrence);
     let (admissions, checks) = super::prove_custody::extend(admissions, checks, bundle, occurrence);
@@ -155,7 +149,7 @@ pub(super) fn bind(bundle: &Datum, occurrence: &str) -> Option<BoundSelection> {
     Some(BoundSelection {
         selection: selection.to_owned(),
         begin: begin.to_owned(),
-        digest: sha256_hex(compiled.as_bytes()),
+        digest: sha256_hex(release_claim::compiled_package_line().as_bytes()),
         admissions,
         checks,
     })
@@ -204,67 +198,14 @@ fn project_of_begin(begin: &str) -> &str {
         .unwrap_or("")
 }
 
+#[cfg(test)]
 fn retained_package_line(begin: &str) -> Option<String> {
-    let name = env!("CARGO_PKG_NAME");
-    let mut found = None;
-    for part in package_components(begin)? {
-        if !package_name_adjacent(part, name) {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(part.to_owned());
-    }
-    found
+    release_claim::retained_package_line(begin)
 }
 
-/// Splits `begin` on the exact delimiter `; `.
-///
-/// A semicolon that is not followed by a space is refused. Shifting that
-/// space onto the previous component would otherwise glue `;package` into
-/// one token and hide an earlier package entry.
-fn package_components(begin: &str) -> Option<Vec<&str>> {
-    let mut rest = begin;
-    let mut parts = Vec::new();
-    loop {
-        match rest.find(';') {
-            Some(index) => {
-                if !rest[index..].starts_with("; ") {
-                    return None;
-                }
-                parts.push(&rest[..index]);
-                rest = &rest[index + 2..];
-            }
-            None => {
-                parts.push(rest);
-                break;
-            }
-        }
-    }
-    Some(parts)
-}
-
-fn package_name_adjacent(part: &str, name: &str) -> bool {
-    let mut previous: Option<&str> = None;
-    for token in part.split_whitespace() {
-        if let Some(prior) = previous
-            && prior.eq_ignore_ascii_case("package")
-            && token.eq_ignore_ascii_case(name)
-        {
-            return true;
-        }
-        previous = Some(token);
-    }
-    false
-}
-
+#[cfg(test)]
 fn compiled_package_line() -> String {
-    format!(
-        "package {} {} registry",
-        env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION")
-    )
+    release_claim::compiled_package_line()
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -307,6 +248,7 @@ mod tests {
     use sim_kernel::Datum;
 
     use super::super::ProveCommandLib;
+    use crate::evidence::release_claim;
     use crate::stage_one;
 
     struct ClearRoot;
@@ -558,6 +500,26 @@ input provider/widget observed widget-body
             "project bramble; linux native; package sim-lib-world\t0.0.0 registry; package sim-lib-world {version} registry"
         );
         assert!(super::retained_package_line(&begin).is_none());
+    }
+
+    #[test]
+    fn a_package_line_bundle_admits_claim_1_without_caller_bytes() {
+        let version = env!("CARGO_PKG_VERSION");
+        let begin =
+            format!("project bramble; linux native; package sim-lib-world {version} registry");
+        let log = format!(
+            "WORLD_VERSION {version}\n#(world/succession-v1 (begin \"{begin}\") (origin \"registry\") (project \"bramble\") (selection \"pin-release-commit bramble provider/shade observed shade-next\"))\n"
+        );
+        let bundle = crate::completion::native_bundle_from_log(&log).expect("bundle");
+        let bound = release_claim::admit("occurrence-test", &bundle).expect("admit");
+        assert_eq!(bound.admission.claim, 1);
+        let wrong =
+            "project bramble; linux native; package sim-lib-world 0.0.0 registry".to_string();
+        let log = format!(
+            "WORLD_VERSION {version}\n#(world/succession-v1 (begin \"{wrong}\") (origin \"registry\") (project \"bramble\") (selection \"pin-release-commit bramble provider/shade observed shade-next\"))\n"
+        );
+        let bundle = crate::completion::native_bundle_from_log(&log).expect("bundle");
+        assert!(release_claim::admit("occurrence-test", &bundle).is_err());
     }
 
     #[test]

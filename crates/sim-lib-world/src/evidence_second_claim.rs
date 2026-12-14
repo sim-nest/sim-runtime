@@ -14,6 +14,8 @@
 
 use std::collections::BTreeMap;
 
+use sim_kernel::{Datum, Symbol};
+
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
@@ -42,15 +44,14 @@ pub(crate) struct AdmittedSecond {
 /// # Errors
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedSecond, ProofError> {
-    if retained.is_empty() || retained != expected {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedSecond, ProofError> {
+    let Some((retained, expected)) = scope_lines(bundle) else {
+        return Err(ProofError::Refused("second-pass"));
+    };
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("second-pass"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = pass_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -58,8 +59,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -217,4 +218,124 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let [first_converge, second_converge] = exact_pair(fields, "converge", "world/converge-v1")?;
+    let [first_deliver, second_deliver] = exact_pair(fields, "deliver", "world/deliver-v1")?;
+    let first_case = string_field(first_converge, "case")?;
+    let first_invokes = number_field(first_converge, "invokes")?;
+    if !first_case_law(&first_case) || first_invokes == 0 {
+        return None;
+    }
+    let retained = observed_line(second_converge, first_deliver, second_deliver)?;
+    let expected = law_line();
+    Some((retained, expected))
+}
+
+fn first_case_law(case: &str) -> bool {
+    matches!(
+        case,
+        "preserve" | "invalidate" | "oscillate" | "parallel" | "honest"
+    )
+}
+
+fn law_line() -> String {
+    "\
+first-realization native
+first-noop false
+second-case native
+second-invokes 0
+second-effects 0
+second-noop true
+second-realization native
+second-deliver-effects 0"
+        .to_owned()
+}
+
+fn observed_line(
+    second_converge: &[(Symbol, Datum)],
+    first_deliver: &[(Symbol, Datum)],
+    second_deliver: &[(Symbol, Datum)],
+) -> Option<String> {
+    let first_realization = string_field(first_deliver, "realization")?;
+    let first_noop = bool_field(first_deliver, "noop")?;
+    let second_case = string_field(second_converge, "case")?;
+    let second_invokes = number_field(second_converge, "invokes")?;
+    let second_effects = number_field(second_converge, "effects")?;
+    let second_noop = bool_field(second_deliver, "noop")?;
+    let second_realization = string_field(second_deliver, "realization")?;
+    let second_deliver_effects = number_field(second_deliver, "effects")?;
+    if first_realization.is_empty() || second_case.is_empty() || second_realization.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "first-realization {first_realization}\nfirst-noop {first_noop}\nsecond-case {second_case}\nsecond-invokes {second_invokes}\nsecond-effects {second_effects}\nsecond-noop {second_noop}\nsecond-realization {second_realization}\nsecond-deliver-effects {second_deliver_effects}",
+        first_noop = flag_text(first_noop),
+        second_noop = flag_text(second_noop),
+    ))
+}
+
+fn flag_text(value: bool) -> &'static str {
+    if value { "true" } else { "false" }
+}
+
+fn exact_pair<'a>(
+    fields: &'a [(Symbol, Datum)],
+    vector: &str,
+    tag: &str,
+) -> Option<[&'a [(Symbol, Datum)]; 2]> {
+    let Datum::Vector(records) = field(fields, vector)? else {
+        return None;
+    };
+    if records.len() != 2 {
+        return None;
+    }
+    Some([
+        node_fields(&records[0], tag)?,
+        node_fields(&records[1], tag)?,
+    ])
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn number_field(fields: &[(Symbol, Datum)], name: &str) -> Option<u64> {
+    match field(fields, name)? {
+        Datum::Number(value) => value.canonical.parse().ok(),
+        _ => None,
+    }
+}
+
+fn bool_field(fields: &[(Symbol, Datum)], name: &str) -> Option<bool> {
+    match field(fields, name)? {
+        Datum::Bool(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }

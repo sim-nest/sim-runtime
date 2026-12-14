@@ -17,7 +17,7 @@
 //! not clear `claim 20 support-9`.
 
 use sim_conformance_evidence::RevocationStatus;
-use sim_kernel::{Datum, Symbol};
+use sim_kernel::Datum;
 
 use crate::completion::{CheckerCatalog, ClaimAdmission};
 use crate::evidence::release_claim::seal_claim;
@@ -32,13 +32,7 @@ pub(super) fn extend(
     bundle: &Datum,
     occurrence: &str,
 ) -> (Vec<ClaimAdmission>, CheckerCatalog) {
-    let Some((retained, expected)) = scope_lines(bundle) else {
-        return (admissions, checks);
-    };
-    if retained.as_bytes() != expected.as_bytes() {
-        return (admissions, checks);
-    }
-    let Ok(bound) = seal_claim::admit(occurrence, retained.as_bytes(), expected.as_bytes()) else {
+    let Ok(bound) = seal_claim::admit(occurrence, bundle) else {
         return (admissions, checks);
     };
     let checker = bound.admission.checker.clone();
@@ -50,67 +44,9 @@ pub(super) fn extend(
     (admissions, checks)
 }
 
+#[cfg(test)]
 fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
-    let fields = node_fields(bundle, "world/linux-native-v1")?;
-    let Datum::Vector(rows) = field(fields, "succession")? else {
-        return None;
-    };
-    if rows.is_empty() {
-        return None;
-    }
-    let mut retained = None;
-    for record in rows {
-        let row = node_fields(record, "world/succession-v1")?;
-        let line = observed_line(row)?;
-        if retained.as_ref().is_some_and(|kept| kept != &line) {
-            return None;
-        }
-        retained = Some(line);
-    }
-    Some((retained?, law_line()))
-}
-
-fn law_line() -> String {
-    "seal 2".to_owned()
-}
-
-fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
-    let seal = count_text(row, "seal")?;
-    Some(format!("seal {seal}"))
-}
-
-fn count_text(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    match field(fields, name)? {
-        Datum::Number(value) => {
-            let token = value.canonical.as_str();
-            if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            Some(token.to_owned())
-        }
-        _ => None,
-    }
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
-}
-
-fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some(value);
-    }
-    found
+    seal_claim::scope_lines(bundle)
 }
 
 #[cfg(test)]

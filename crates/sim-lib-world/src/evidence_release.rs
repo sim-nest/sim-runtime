@@ -5,13 +5,15 @@
 
 //! Claim 1 admission for the installed package line.
 //!
-//! The two byte sequences are the package line retained in the succession
-//! begin field and the line formed from this binary's compiled name and
-//! version. A mismatch is not stamped passing. The subject is the
+//! The admission reads the package line from each succession begin field
+//! and compares it with the line formed from this binary's compiled name
+//! and version. The caller supplies neither sequence. A mismatch is not stamped passing. The subject is the
 //! occurrence. The result is `completion/claim-1`. This module does not
 //! admit claims 2 through 25 and does not derive a seal.
 
 use std::collections::BTreeMap;
+
+use sim_kernel::{Datum, Symbol};
 
 use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
@@ -84,22 +86,16 @@ pub(crate) struct InstalledClaim {
 /// # Errors
 /// Returns an error when the lines differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    compiled: &[u8],
-) -> Result<InstalledClaim, ProofError> {
-    if retained.is_empty() || retained != compiled {
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<InstalledClaim, ProofError> {
+    let Some(retained) = retained_line(bundle) else {
+        return Err(ProofError::Refused("package-line"));
+    };
+    let expected = compiled_package_line();
+    if retained.is_empty() || retained != expected {
         return Err(ProofError::Refused("package-line"));
     }
-    let package_line =
-        std::str::from_utf8(compiled).map_err(|_| ProofError::Refused("package-line"))?;
+    let storage = sha256_hex(expected.as_bytes());
     let version = env!("CARGO_PKG_VERSION");
-    let expected = format!("package {} {version} registry", env!("CARGO_PKG_NAME"));
-    if package_line != expected {
-        return Err(ProofError::Refused("package-line"));
-    }
-    let storage = sha256_hex(compiled);
     let source = source_deck(version, &storage);
     // sim-lib-roadmap-runner 0.3.0 keeps discovery private and recomputes it
     // from this text during admission. The row below is that same member.
@@ -109,8 +105,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: compiled.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&package];
     let template = claim(
@@ -266,4 +262,121 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(crate) fn retained_package_line(begin: &str) -> Option<String> {
+    let name = env!("CARGO_PKG_NAME");
+    let mut found = None;
+    for part in package_components(begin)? {
+        if !package_name_adjacent(part, name) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(part.to_owned());
+    }
+    found
+}
+
+/// Splits `begin` on the exact delimiter `; `.
+///
+/// A semicolon that is not followed by a space is refused. Shifting that
+/// space onto the previous component would otherwise glue `;package` into
+/// one token and hide an earlier package entry.
+fn package_components(begin: &str) -> Option<Vec<&str>> {
+    let mut rest = begin;
+    let mut parts = Vec::new();
+    loop {
+        match rest.find(';') {
+            Some(index) => {
+                if !rest[index..].starts_with("; ") {
+                    return None;
+                }
+                parts.push(&rest[..index]);
+                rest = &rest[index + 2..];
+            }
+            None => {
+                parts.push(rest);
+                break;
+            }
+        }
+    }
+    Some(parts)
+}
+
+fn package_name_adjacent(part: &str, name: &str) -> bool {
+    let mut previous: Option<&str> = None;
+    for token in part.split_whitespace() {
+        if let Some(prior) = previous
+            && prior.eq_ignore_ascii_case("package")
+            && token.eq_ignore_ascii_case(name)
+        {
+            return true;
+        }
+        previous = Some(token);
+    }
+    false
+}
+
+pub(crate) fn compiled_package_line() -> String {
+    format!(
+        "package {} {} registry",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Package line read from every succession begin field.
+///
+/// Rows that are not `world/succession-v1` are skipped. A missing begin, a
+/// missing package component, or two different package lines return nothing.
+pub(crate) fn retained_line(bundle: &Datum) -> Option<String> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let Datum::Vector(records) = field(fields, "succession")? else {
+        return None;
+    };
+    let mut found = None;
+    let mut saw = false;
+    for record in records {
+        let Some(row) = node_fields(record, "world/succession-v1") else {
+            continue;
+        };
+        saw = true;
+        let begin = string_field(row, "begin")?;
+        let line = retained_package_line(&begin)?;
+        if found.as_ref().is_some_and(|kept| kept != &line) {
+            return None;
+        }
+        found = Some(line);
+    }
+    if saw { found } else { None }
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }
