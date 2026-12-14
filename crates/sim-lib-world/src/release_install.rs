@@ -412,10 +412,70 @@ mod tests {
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].name, "sim-lib-world");
         assert_eq!(releases[0].version, "0.1.37");
-        assert!(releases[0].registry_published);
+        assert!(
+            !releases[0].registry_published,
+            "a local plant published the crate"
+        );
         assert_eq!(releases[0].source_release, digest);
         let _ = fs::remove_dir_all(
             extract
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap(),
+        );
+    }
+
+    #[test]
+    fn a_local_index_row_does_not_publish() {
+        let crate_body = b"crate-bytes-v1";
+        let digest = sha256(crate_body);
+        let other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_ne!(digest, other);
+        let extract = plant(
+            "index-flag",
+            "sim-lib-world-0.1.37",
+            b"pub fn marker() {}\n",
+            crate_body,
+            &digest,
+        );
+        let index = extract
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("index/index.crates.io-test/si/m-");
+        fs::create_dir_all(&index).unwrap();
+        let index_file = index.join("sim-lib-world");
+        fs::write(
+            &index_file,
+            format!("{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{other}\"}}\n"),
+        )
+        .unwrap();
+        let different = crate::completion::verified_release(&extract);
+        assert_eq!(different[0].source_release, digest);
+        assert!(!different[0].registry_published);
+        fs::write(
+            &index_file,
+            format!(
+                "{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.36\",\"cksum\":\"{digest}\"}}\n{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{digest}\"}}\n"
+            ),
+        )
+        .unwrap();
+        let matched = crate::completion::verified_release(&extract);
+        assert_eq!(matched[0].source_release, digest);
+        assert!(
+            !matched[0].registry_published,
+            "a local index row published the crate"
+        );
+        let _ = fs::remove_dir_all(
+            extract
+                .parent()
+                .unwrap()
                 .parent()
                 .unwrap()
                 .parent()

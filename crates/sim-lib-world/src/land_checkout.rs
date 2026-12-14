@@ -415,6 +415,7 @@ fn success(
         Ok(bytes) => bytes,
         Err(reason) => return gap(&seen.head, reason, &seen.head, writes),
     };
+    let observed_hash = digest(Some(&observed));
     node(
         "land-checkout-v1",
         vec![
@@ -424,7 +425,7 @@ fn success(
             ("generated-sha256", text(&digest(seen.generated.as_deref()))),
             ("git-commit", text("absent")),
             ("head", text(&seen.head)),
-            ("observed-sha256", text(&digest(Some(&observed)))),
+            ("observed-sha256", text(&observed_hash)),
             ("postimage-sha256", text(&digest(Some(postimage)))),
             ("reason", text(reason)),
             ("writes", query::count_datum(writes)),

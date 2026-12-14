@@ -118,6 +118,10 @@ pub(crate) fn read_succession() -> Option<String> {
     observation::read_succession()
 }
 
+pub(crate) fn observation_root() -> Option<std::path::PathBuf> {
+    observation::observation_root()
+}
+
 pub(crate) fn begin_succession() -> bool {
     observation::begin_succession()
 }

@@ -34,11 +34,11 @@ mod seal;
 pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 pub(crate) use installed_release::{installed_releases, verified_release};
-pub(crate) use land_observed::land_artifacts;
+pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
 };
-pub(crate) use native_cleanup::reopen_recorded;
+pub(crate) use native_cleanup::cleanup_for;
 pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
 pub use native_join::complete_native;
 pub(crate) use native_join::complete_retained;

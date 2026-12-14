@@ -107,7 +107,14 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         second_pass_work: 0,
         leases: Vec::new(),
         uncertain_effects: Vec::new(),
-        artifacts: crate::completion::land_artifacts(&fresh),
+        artifacts: {
+            let refused = crate::completion::land_artifacts(&fresh);
+            if refused.is_empty() {
+                crate::completion::artifacts_for_occurrence(&document.occurrence)
+            } else {
+                Vec::new()
+            }
+        },
     };
     let evidence = EvidenceCatalog {
         id: EvidenceSetId {
@@ -127,7 +134,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         linux: LinuxBoundary::Native,
         model_provider_credential: false,
         stages: None,
-        cleanup: crate::completion::reopen_recorded(&document.occurrence),
+        cleanup: crate::completion::cleanup_for(&document.occurrence),
         stage_evidence: Some(stage),
     };
     let derived =
@@ -528,7 +535,7 @@ mod tests {
             "{missing}"
         );
         assert!(
-            missing.lines().all(|line| line != "claim 17 replay-digest"),
+            missing.lines().any(|line| line == "claim 17 replay-digest"),
             "{missing}"
         );
         assert!(

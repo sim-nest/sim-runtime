@@ -7,8 +7,12 @@
 //!
 //! `recovered` is the token the fresh command recomputed. `compared` is
 //! the change sentence that token was checked against. The two strings
-//! are a replay pair only when they differ and the token is the first
-//! word of the sentence. Two copies of one string are not that pair.
+//! are a replay pair only when they differ, the token is the first word
+//! of the sentence, the token is the succession change, and the sentence
+//! is both the succession selection and the bound human selection. Two
+//! copies of one string are not that pair. An agreeing pair for a
+//! different change is not that pair. An empty human selection is not
+//! that pair.
 
 use sim_kernel::{Datum, Symbol};
 
@@ -28,18 +32,62 @@ pub(crate) fn replay_inputs(bundle: &Datum) -> Option<(String, String)> {
 
 /// Whether the two digest slots carry the fresh pair, or one shared digest
 /// when the fresh rows do not store the pair.
-pub(crate) fn replay_accepted(state: &str, evidence: &str, fresh: &Datum) -> bool {
+pub(crate) fn replay_accepted(
+    state: &str,
+    evidence: &str,
+    fresh: &Datum,
+    human_selection: &str,
+) -> bool {
     let state = state.trim();
     let evidence = evidence.trim();
-    if state.is_empty() || evidence.is_empty() {
+    let human_selection = human_selection.trim();
+    if state.is_empty() || evidence.is_empty() || human_selection.is_empty() {
         return false;
     }
     if rows_store_sides(fresh) {
+        let Some((change, selection)) = selected_pair(fresh) else {
+            return false;
+        };
         return replay_inputs(fresh).is_some_and(|(recovered, compared)| {
-            state == recovered.trim() && evidence == compared.trim()
+            state == recovered.trim()
+                && evidence == compared.trim()
+                && state == change.trim()
+                && evidence == selection.trim()
+                && evidence == human_selection
         });
     }
-    state == evidence
+    state == evidence && state == human_selection
+}
+
+fn selected_pair(bundle: &Datum) -> Option<(String, String)> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let Datum::Vector(records) = field(fields, "succession")? else {
+        return None;
+    };
+    let mut change = None;
+    let mut selection = None;
+    let mut count = 0_u32;
+    for record in records {
+        let Some(row) = node_fields(record, "world/succession-v1") else {
+            continue;
+        };
+        let row_change = string_field(row, "change")?;
+        let row_selection = string_field(row, "selection")?;
+        if change.as_ref().is_some_and(|found| found != &row_change)
+            || selection
+                .as_ref()
+                .is_some_and(|found| found != &row_selection)
+        {
+            return None;
+        }
+        change = Some(row_change);
+        selection = Some(row_selection);
+        count = count.saturating_add(1);
+    }
+    if count == 0 {
+        return None;
+    }
+    Some((change?, selection?))
 }
 
 fn relation(recovered: &str, compared: &str) -> bool {
@@ -129,54 +177,139 @@ mod tests {
         }
     }
 
-    fn bundle(rows: Vec<Datum>) -> Datum {
+    fn succession(change: &str, selection: &str) -> Datum {
+        Datum::Node {
+            tag: Symbol::qualified("world", "succession-v1"),
+            fields: vec![
+                (Symbol::new("change"), Datum::String(change.to_owned())),
+                (
+                    Symbol::new("selection"),
+                    Datum::String(selection.to_owned()),
+                ),
+            ],
+        }
+    }
+
+    fn bundle(rows: Vec<Datum>, succession_rows: Vec<Datum>) -> Datum {
         Datum::Node {
             tag: Symbol::qualified("world", "linux-native-v1"),
-            fields: vec![(Symbol::new("fresh"), Datum::Vector(rows))],
+            fields: vec![
+                (Symbol::new("fresh"), Datum::Vector(rows)),
+                (Symbol::new("succession"), Datum::Vector(succession_rows)),
+            ],
         }
     }
 
     #[test]
     fn agreeing_rows_keep_the_token_and_the_sentence_apart() {
         let sentence = "drift9a bramble provider/marker observed marker-next";
-        let fresh = bundle(vec![row("drift9a", sentence), row("drift9a", sentence)]);
+        let selected = vec![
+            succession("drift9a", sentence),
+            succession("drift9a", sentence),
+        ];
+        let fresh = bundle(
+            vec![row("drift9a", sentence), row("drift9a", sentence)],
+            selected.clone(),
+        );
         let pair = replay_inputs(&fresh).expect("pair");
         assert_eq!(pair.0, "drift9a");
         assert_eq!(pair.1, sentence);
         assert_ne!(pair.0, pair.1);
-        assert!(replay_accepted("drift9a", sentence, &fresh));
-        assert!(!replay_accepted("drift9a", "drift9a", &fresh));
+        assert!(replay_accepted("drift9a", sentence, &fresh, sentence));
+        assert!(!replay_accepted("drift9a", sentence, &fresh, ""));
+        assert!(!replay_accepted("drift9a", "drift9a", &fresh, sentence));
         assert!(!replay_accepted(
             "f78046f9ce9c28d03d30f59a84707496df31388d991aeeeae95f685fc671f3fb",
             "f78046f9ce9c28d03d30f59a84707496df31388d991aeeeae95f685fc671f3fb",
-            &fresh
+            &fresh,
+            sentence
         ));
         let stored = format!("{sentence}\n");
-        let newline = bundle(vec![row("drift9a", &stored), row("drift9a", &stored)]);
-        assert!(replay_accepted("drift9a", &stored, &newline));
-        assert!(replay_accepted("drift9a", sentence, &newline));
+        let newline = bundle(
+            vec![row("drift9a", &stored), row("drift9a", &stored)],
+            selected,
+        );
+        assert!(replay_accepted("drift9a", &stored, &newline, sentence));
+        assert!(replay_accepted("drift9a", sentence, &newline, sentence));
+        assert!(!replay_accepted(
+            "drift9a",
+            sentence,
+            &newline,
+            "other selection"
+        ));
+        let unrelated = bundle(
+            vec![
+                row(
+                    "other",
+                    "other bramble provider/marker observed marker-next",
+                ),
+                row(
+                    "other",
+                    "other bramble provider/marker observed marker-next",
+                ),
+            ],
+            vec![
+                succession("drift9a", sentence),
+                succession("drift9a", sentence),
+            ],
+        );
+        assert!(!replay_accepted(
+            "other",
+            "other bramble provider/marker observed marker-next",
+            &unrelated,
+            sentence
+        ));
     }
 
     #[test]
     fn a_copied_token_or_a_disagreement_is_not_the_pair() {
         let sentence = "drift9a bramble provider/marker observed marker-next";
-        let copied = bundle(vec![row("drift9a", "drift9a"), row("drift9a", "drift9a")]);
+        let selected = vec![
+            succession("drift9a", sentence),
+            succession("drift9a", sentence),
+        ];
+        let copied = bundle(
+            vec![row("drift9a", "drift9a"), row("drift9a", "drift9a")],
+            selected.clone(),
+        );
         assert!(replay_inputs(&copied).is_none());
-        assert!(!replay_accepted("drift9a", "drift9a", &copied));
-        let split = bundle(vec![row("drift9a", sentence), row("other", sentence)]);
+        assert!(!replay_accepted("drift9a", "drift9a", &copied, sentence));
+        let split = bundle(
+            vec![row("drift9a", sentence), row("other", sentence)],
+            selected,
+        );
         assert!(replay_inputs(&split).is_none());
-        assert!(!replay_accepted("drift9a", sentence, &split));
+        assert!(!replay_accepted("drift9a", sentence, &split, sentence));
     }
 
     #[test]
     fn a_log_without_the_pair_still_accepts_one_shared_digest() {
-        let fresh = bundle(vec![Datum::Node {
-            tag: Symbol::qualified("world", "fresh-v1"),
-            fields: vec![(Symbol::new("change"), Datum::String("drift9a".to_owned()))],
-        }]);
+        let fresh = bundle(
+            vec![Datum::Node {
+                tag: Symbol::qualified("world", "fresh-v1"),
+                fields: vec![(Symbol::new("change"), Datum::String("drift9a".to_owned()))],
+            }],
+            Vec::new(),
+        );
         assert!(replay_inputs(&fresh).is_none());
-        assert!(replay_accepted("replay-digest", "replay-digest", &fresh));
-        assert!(!replay_accepted("", "", &fresh));
-        assert!(!replay_accepted("replay-digest", "other-digest", &fresh));
+        assert!(replay_accepted(
+            "replay-digest",
+            "replay-digest",
+            &fresh,
+            "replay-digest"
+        ));
+        assert!(!replay_accepted(
+            "replay-digest",
+            "replay-digest",
+            &fresh,
+            ""
+        ));
+        assert!(!replay_accepted("", "", &fresh, "replay-digest"));
+        assert!(!replay_accepted(
+            "replay-digest",
+            "other-digest",
+            &fresh,
+            "replay-digest"
+        ));
     }
 }

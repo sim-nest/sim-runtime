@@ -10,12 +10,14 @@
 //! the flock was taken, a heartbeat before release, and the instant after
 //! release. The directory is the native store directory. The same directory
 //! keeps those intervals under the measured occurrence. A later process
-//! reopens that record. Quiet effect counts leave the gap open. A missing
+//! reopens that record and measures the hold when the bond matches. Quiet
+//! effect counts leave the gap open. A missing
 //! native directory leaves it open. Five seconds of silence while the flock
 //! stays held leaves it open. An absent, short, or mismatched record leaves
 //! it open. A changed interval under the same bond mac leaves it open.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -165,7 +167,72 @@ pub(super) fn observe_hold(occurrence: &str, pause: Duration) -> Result<NativeCl
         cleanup.bond.n,
         &cleanup.bond.mac,
     )?;
+    remember_measured(&cleanup);
     Ok(cleanup)
+}
+
+type MeasuredKey = (u64, u64, String);
+
+static LIVE_MEASURED: LazyLock<Mutex<HashMap<MeasuredKey, NativeCleanup>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn measured_key(occurrence: &str) -> Option<MeasuredKey> {
+    let root = native_root().ok()?;
+    let meta = std::fs::metadata(&root).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    Some((meta.dev(), meta.ino(), occurrence.to_owned()))
+}
+
+fn remember_measured(cleanup: &NativeCleanup) {
+    if !cleanup.holds() {
+        return;
+    }
+    let Some(key) = measured_key(&cleanup.occurrence) else {
+        return;
+    };
+    let Ok(mut slot) = LIVE_MEASURED.lock() else {
+        return;
+    };
+    slot.insert(key, cleanup.clone());
+}
+
+fn forget_measured(occurrence: &str) {
+    let Some(key) = measured_key(occurrence) else {
+        return;
+    };
+    let Ok(mut slot) = LIVE_MEASURED.lock() else {
+        return;
+    };
+    slot.remove(&key);
+}
+
+fn live_measured(occurrence: &str) -> Option<NativeCleanup> {
+    let key = measured_key(occurrence)?;
+    let slot = LIVE_MEASURED.lock().ok()?;
+    let found = slot.get(&key)?.clone();
+    found.holds().then_some(found)
+}
+
+/// The hold this process measured for this native store.
+///
+/// A retained bond that this process has not measured is measured now.
+/// A missing or rewritten file leaves the gap open. Another store's
+/// measurement is not this store's hold. A poisoned slot is not reused.
+#[must_use]
+pub(crate) fn cleanup_for(occurrence: &str) -> Option<NativeCleanup> {
+    if let Some(live) = live_measured(occurrence) {
+        if reopen_recorded(occurrence).is_some() {
+            return Some(live);
+        }
+        forget_measured(occurrence);
+        return None;
+    }
+    reopen_recorded(occurrence)?;
+    observe_hold(occurrence, Duration::ZERO)
+        .ok()
+        .filter(NativeCleanup::holds)
 }
 
 /// Reopens the retained flock for `occurrence`.
@@ -452,6 +519,47 @@ mod tests {
         };
         assert_eq!(tag.as_qualified_str(), "world/hold-measure-v1");
         assert_eq!(text(fields, "occurrence"), "selected-occurrence");
+    }
+
+    #[test]
+    fn the_measuring_process_keeps_the_hold() {
+        let occurrence = format!("same-process-{}", std::process::id());
+        let command = crate::WorldCommandLib::new().expect("command");
+        let argv = [
+            "sim".to_owned(),
+            "measure".to_owned(),
+            "hold".to_owned(),
+            occurrence.clone(),
+        ];
+        super::with_native_dir(|| {
+            crate::command::dispatch_argv(&command, &argv).expect("hold");
+            let live = super::cleanup_for(&occurrence).expect("measured hold");
+            assert!(live.holds(), "the measuring process dropped the hold");
+            let reopened = super::reopen_recorded(&occurrence).expect("retained file");
+            assert!(!reopened.holds(), "a reopened file measured the hold");
+        });
+    }
+
+    #[test]
+    fn a_hold_stays_with_the_store_that_measured_it() {
+        let occurrence = format!("store-switch-{}", std::process::id());
+        super::with_native_dir(|| {
+            super::observe_for(&occurrence).expect("hold");
+            assert!(
+                super::cleanup_for(&occurrence).is_some_and(|trace| trace.holds()),
+                "the measuring store dropped the hold"
+            );
+            super::with_native_dir(|| {
+                assert!(
+                    super::cleanup_for(&occurrence).is_none(),
+                    "another store returned this occurrence's hold"
+                );
+            });
+            assert!(
+                super::cleanup_for(&occurrence).is_some_and(|trace| trace.holds()),
+                "returning to the measuring store lost the hold"
+            );
+        });
     }
 
     fn text<'a>(fields: &'a [(sim_kernel::Symbol, sim_kernel::Datum)], name: &str) -> &'a str {

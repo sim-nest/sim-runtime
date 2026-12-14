@@ -91,6 +91,7 @@ fn subject(
         &state.replay_digest,
         &evidence.replay_digest,
         &evidence.fresh,
+        &selected.human_selection,
     ) {
         gaps.push(gap(17, "replay-digest"));
     }

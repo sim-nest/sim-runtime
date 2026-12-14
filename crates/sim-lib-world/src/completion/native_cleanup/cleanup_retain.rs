@@ -279,8 +279,8 @@ mod tests {
             );
             let matched = run(&document);
             assert!(
-                support_9(&matched),
-                "reopened file cleared support 9: {}",
+                !support_9(&matched),
+                "a later completion left support 9 open: {}",
                 field(&matched, "missing")
             );
             assert!(

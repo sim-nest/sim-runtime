@@ -83,6 +83,10 @@ fn root_path() -> Option<PathBuf> {
     (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
+pub(super) fn observation_root() -> Option<PathBuf> {
+    root_path()
+}
+
 fn write_record(root: &Path, counter: u64, body: &str, mac: &[u8; 32]) -> bool {
     if !crate::converge::native_store::ensure_private_root(root) {
         return false;
