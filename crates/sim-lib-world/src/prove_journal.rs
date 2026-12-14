@@ -7,7 +7,8 @@
 //!
 //! The expected line is the compiled journal law. The retained line is the
 //! header, the telemetry, and the entry tail derived from the retained
-//! entry lines. A tail field admits nothing. Every journal
+//! entry lines. A tail field admits nothing, including a repeated tail
+//! name. An entry that contains a line break admits nothing. Every journal
 //! row must be `world/journal-export-v1` and every row must produce the
 //! same line. A gap, a disagreement, or a different byte leaves claim 17
 //! unproved. This module does not read the warm marks, the seal count, the
@@ -187,6 +188,41 @@ WORLD_VERSION 0.1.37
     }
 
     #[test]
+    fn two_tail_fields_admit_nothing() {
+        let export = replay_export();
+        let (header, telemetry, entries) = export_parts(&export);
+        let row = journal_datum(&header, &telemetry, &entries);
+        assert!(row.ends_with(')'));
+        let with_tails = format!("{} (tail \"0\") (tail \"1\"))", &row[..row.len() - 1]);
+        let text = format!("WORLD_VERSION 0.1.37\n{with_tails}\n");
+        let bundle = native_bundle_from_log(&text).expect("bundle");
+        assert!(scope_lines(&bundle).is_none());
+        assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
+        assert!(admissions_empty(&bundle));
+    }
+
+    #[test]
+    fn an_embedded_line_break_admits_nothing() {
+        let export = replay_export();
+        let (header, telemetry, entries) = export_parts(&export);
+        let (body, tail) = entries[0].rsplit_once(' ').expect("tail");
+        let broken = [
+            format!("{body} 1\neffects 0"),
+            format!("{body} 1\n{body} {tail}"),
+        ];
+        for smuggled in broken {
+            assert!(smuggled.contains('\n'), "{smuggled}");
+            let record = format!(
+                "#(world/journal-export-v1 (entries [\"{smuggled}\"]) (header \"{header}\") (telemetry \"{telemetry}\"))"
+            );
+            let bundle = bundle_from_record(&record);
+            assert!(scope_lines(&bundle).is_none(), "{smuggled}");
+            assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
+            assert!(admissions_empty(&bundle));
+        }
+    }
+
+    #[test]
     fn an_entry_tail_disagreement_admits_nothing() {
         let export = replay_export();
         let (header, telemetry, entries) = export_parts(&export);
@@ -266,6 +302,11 @@ WORLD_VERSION 0.1.37
                 format!("{body} {tail}x")
             })
             .collect()
+    }
+
+    fn bundle_from_record(record: &str) -> Datum {
+        let text = format!("#(world/linux-native-v1 (journal [{record}]))");
+        crate::deliver::parse_datum(&text).expect("bundle")
     }
 
     fn journal_datum(header: &str, telemetry: &str, entries: &[String]) -> String {

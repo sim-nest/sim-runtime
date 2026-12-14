@@ -7,8 +7,9 @@
 //!
 //! The two byte sequences are the journal header, the telemetry, and the
 //! entry tail derived from the retained entry lines, and the compiled
-//! journal law. A caller-supplied tail field is not that tail. A mismatch
-//! is not stamped passing. The subject is the occurrence. The result is
+//! journal law. A caller-supplied tail field is not that tail. A repeated
+//! tail name is still that field. An entry that contains a line break is
+//! not one entry line. A mismatch is not stamped passing. The subject is the occurrence. The result is
 //! `completion/claim-17`. This module does not admit claims 18 through 25
 //! and does not read the warm marks, the seal count, the host counters,
 //! the profile tokens, the image counts, the quiet counters, the fresh
@@ -250,7 +251,7 @@ pub(crate) fn law_line() -> String {
 }
 
 fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
-    if field(row, "tail").is_some() {
+    if field_is_present(row, "tail") {
         return None;
     }
     let header = string_field(row, "header")?;
@@ -266,8 +267,9 @@ fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
 
 /// Last token shared by every retained `entry` line.
 ///
-/// The export text keeps one line per journal entry. This function reads
-/// those lines and does not read a `tail` field.
+/// The export text keeps one line per journal entry. A line break inside
+/// one entry admits nothing, before any tail token is read. This function
+/// does not read a `tail` field.
 fn entry_tail(row: &[(Symbol, Datum)]) -> Option<String> {
     let Datum::Vector(entries) = field(row, "entries")? else {
         return None;
@@ -280,6 +282,9 @@ fn entry_tail(row: &[(Symbol, Datum)]) -> Option<String> {
         let Datum::String(line) = entry else {
             return None;
         };
+        if line.contains('\n') || line.contains('\r') {
+            return None;
+        }
         let rest = line.strip_prefix("entry ")?;
         if rest.contains(';') {
             return None;
@@ -315,6 +320,12 @@ fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
         Datum::String(value) => Some(value.clone()),
         _ => None,
     }
+}
+
+fn field_is_present(fields: &[(Symbol, Datum)], name: &str) -> bool {
+    fields
+        .iter()
+        .any(|(symbol, _)| symbol.as_qualified_str() == name)
 }
 
 fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
