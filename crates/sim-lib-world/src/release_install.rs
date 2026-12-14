@@ -363,7 +363,7 @@ fn node(tag: &str, fields: Vec<(&str, String)>) -> Datum {
 
 #[cfg(test)]
 #[path = "release_crate_pack.rs"]
-mod crate_pack;
+pub(crate) mod crate_pack;
 
 #[cfg(test)]
 mod tests {

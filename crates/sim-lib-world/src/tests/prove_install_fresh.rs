@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Fresh-process proof that `sim prove complete` hashes the installer extract.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use sha2::{Digest, Sha256};
+
+const TEST: &str = "prove_command::prove_complete::tests::prove_install_fresh::a_fresh_process_admits_the_installer_prefix";
+
+#[test]
+fn a_fresh_process_admits_the_installer_prefix() {
+    if std::env::var_os("LC11_INSTALL_CHILD").is_some() {
+        fresh_child();
+        return;
+    }
+    // Prediction, written before the run.
+    // A copied binary whose parent directory is named bin hashes the
+    // installer extract beside that prefix. sim prove complete then omits
+    // claim 21 release-missing. claim-unproved stays. Removing the installer
+    // file and leaving the sparse cache emits
+    // unpublished-git-source:sim-lib-world. Removing the registry emits
+    // release-missing. The harness binary, whose parent is not bin, supplies
+    // nothing. The compile-time crate directory is not consulted.
+    let prefix = crate::converge::native_store::private_hold_dir();
+    let _clear = super::ClearRoot;
+    crate::stage_one::set_stage_observation_root(Some(prefix.clone()));
+    assert!(
+        crate::completion::installer_publication().is_empty(),
+        "the harness binary published from the compile-time directory"
+    );
+    let digest = plant(&prefix);
+    let log = super::open_command_log();
+    let occurrence = super::succession_id(&log);
+    crate::stage_one::execute_for(&occurrence).expect("stage owner");
+    let document = super::document(&log, None);
+    let doc_path = prefix.join("document.txt");
+    fs::write(&doc_path, &document).expect("document");
+    let mut doc_perms = fs::metadata(&doc_path)
+        .expect("document meta")
+        .permissions();
+    doc_perms.set_mode(0o600);
+    fs::set_permissions(&doc_path, doc_perms).expect("document mode");
+    let copied = copy_into_bin(&prefix);
+    let installer = spawn(&copied, &prefix, &doc_path, "installer");
+    expect_mode(&installer, "installer");
+    fs::remove_file(extract(&prefix).join(".cargo-checksum.json")).expect("checksum");
+    write_cache(&prefix, &digest);
+    let cache = spawn(&copied, &prefix, &doc_path, "cache");
+    expect_mode(&cache, "cache");
+    fs::remove_dir_all(prefix.join("registry")).expect("registry");
+    let absent = spawn(&copied, &prefix, &doc_path, "absent");
+    expect_mode(&absent, "absent");
+    let _ = fs::remove_dir_all(&prefix);
+}
+
+fn fresh_child() {
+    let root = std::env::var("LC11_STAGE_ROOT").expect("stage root");
+    crate::stage_one::set_stage_observation_root(Some(PathBuf::from(root)));
+    let doc = fs::read_to_string(std::env::var("LC11_STAGE_DOC").expect("document")).expect("read");
+    let mode = std::env::var("LC11_INSTALL_MODE").expect("mode");
+    let returned = super::run(&doc);
+    let missing = super::field(&returned, "missing");
+    let domain = super::field(&returned, "domain");
+    let exe = std::env::current_exe().expect("exe");
+    let parent = exe
+        .parent()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    println!("FRESH_INSTALL_MODE {mode}");
+    println!("FRESH_INSTALL_DOMAIN [{domain}]");
+    println!("FRESH_INSTALL_PARENT {parent}");
+    println!("FRESH_INSTALL_EXE {}", exe.display());
+    println!("FRESH_INSTALL_MISSING {}", missing.replace('\n', " | "));
+}
+
+fn spawn(exe: &Path, stage: &Path, document: &Path, mode: &str) -> std::process::Output {
+    Command::new(exe)
+        .env("LC11_INSTALL_CHILD", "1")
+        .env("LC11_STAGE_ROOT", stage)
+        .env("LC11_STAGE_DOC", document)
+        .env("LC11_INSTALL_MODE", mode)
+        .arg("--exact")
+        .arg(TEST)
+        .arg("--nocapture")
+        .output()
+        .expect("fresh process")
+}
+
+fn expect_mode(output: &std::process::Output, mode: &str) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{mode} status {}\n{stdout}\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains(&format!("FRESH_INSTALL_MODE {mode}")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("FRESH_INSTALL_DOMAIN []"), "{stdout}");
+    assert!(stdout.contains("FRESH_INSTALL_PARENT bin"), "{stdout}");
+    let missing = stdout
+        .lines()
+        .find(|line| line.starts_with("FRESH_INSTALL_MISSING "))
+        .unwrap_or("");
+    assert!(
+        missing.contains("claim 20 support-9"),
+        "support 9 cleared\n{missing}"
+    );
+    assert!(
+        !missing.contains("claim 21 support-10"),
+        "support 10 cleared\n{missing}"
+    );
+    match mode {
+        "installer" => {
+            assert!(
+                !missing.contains("claim 21 release-missing"),
+                "installer file left release-missing\n{missing}"
+            );
+            assert!(
+                !missing.contains("unpublished-git-source:sim-lib-world"),
+                "installer file stayed unpublished\n{missing}"
+            );
+            assert!(
+                missing.contains("claim 21 claim-unproved"),
+                "installer file sealed claim 21\n{missing}"
+            );
+        }
+        "cache" => {
+            assert!(
+                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "{missing}"
+            );
+            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+        }
+        "absent" => {
+            assert!(missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(
+                !missing.contains("unpublished-git-source:sim-lib-world"),
+                "{missing}"
+            );
+        }
+        _ => panic!("mode"),
+    }
+}
+
+fn copy_into_bin(prefix: &Path) -> PathBuf {
+    let bin = prefix.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let source = std::env::current_exe().expect("exe");
+    let copied = bin.join("fresh-prove");
+    fs::copy(&source, &copied).expect("copy");
+    let mut perms = fs::metadata(&copied).expect("meta").permissions();
+    perms.set_mode(perms.mode() | 0o755);
+    fs::set_permissions(&copied, perms).expect("mode");
+    copied
+}
+
+fn plant(prefix: &Path) -> String {
+    let index = "index.crates.io-test";
+    let dir_name = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    let extract = prefix.join("registry/src").join(index).join(&dir_name);
+    fs::create_dir_all(extract.join("src")).expect("extract");
+    fs::create_dir_all(prefix.join("registry/cache").join(index)).expect("cache");
+    let manifest = format!(
+        "[package]\nname = \"{}\"\nversion = \"{}\"\n\n[dependencies]\nfoo = {{ version = \"9.9.9\" }}\n",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION")
+    );
+    let body = b"pub fn marker() {}\n";
+    fs::write(extract.join("Cargo.toml"), &manifest).expect("manifest");
+    fs::write(extract.join("src/lib.rs"), body).expect("source");
+    let archive = crate::release::crate_pack::gzip_tar(
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        &[("Cargo.toml", manifest.as_bytes()), ("src/lib.rs", body)],
+    );
+    let digest = sha256(&archive);
+    let files = format!(
+        "{{\"files\":{{\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"}},\"package\":\"{digest}\"}}",
+        sha256(manifest.as_bytes()),
+        sha256(body)
+    );
+    fs::write(extract.join(".cargo-checksum.json"), files).expect("checksum");
+    fs::write(
+        prefix
+            .join("registry/cache")
+            .join(index)
+            .join(format!("{dir_name}.crate")),
+        archive,
+    )
+    .expect("crate");
+    digest
+}
+
+fn extract(prefix: &Path) -> PathBuf {
+    prefix
+        .join("registry/src/index.crates.io-test")
+        .join(format!(
+            "{}-{}",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION")
+        ))
+}
+
+fn write_cache(prefix: &Path, digest: &str) {
+    let path = prefix.join("registry/index/index.crates.io-test/.cache/si/m-/sim-lib-world");
+    fs::create_dir_all(path.parent().expect("cache parent")).expect("cache dir");
+    let mut bytes = b"\x03\x02\x00\x00\x00etag: \"unit\"\0".to_vec();
+    bytes.extend(env!("CARGO_PKG_VERSION").as_bytes());
+    bytes.push(0);
+    let json = format!(
+        "{{\"name\":\"{}\",\"vers\":\"{}\",\"cksum\":\"{digest}\"}}",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION")
+    );
+    bytes.extend(json.as_bytes());
+    bytes.push(0);
+    fs::write(path, bytes).expect("cache row");
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}

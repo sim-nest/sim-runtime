@@ -10,7 +10,10 @@
 //! The installer checksum file is the publication evidence. A local
 //! sparse-cache row does not set `registry_published`. Rows copied into
 //! a completion document do not set it either. A digest of the compiled
-//! package line is not that checksum.
+//! package line is not that checksum. The extract `sim prove complete`
+//! hashes is the registry source directory beside a binary that lives in
+//! a directory named `bin`. The compile-time crate directory is not that
+//! extract.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -60,6 +63,49 @@ fn installer_authenticated(fields: &[(Symbol, Datum)]) -> bool {
 /// Matching that file does not mean a registry published the crate.
 fn local_cache_publishes() -> bool {
     false
+}
+
+/// Release row for the installer extract beside this running binary.
+///
+/// Cargo keeps the executable in a directory named `bin` and the extract
+/// under `registry/src` beside that prefix. A binary whose parent
+/// directory is not `bin` supplies nothing. Two matching extracts supply
+/// nothing. This does not read the compile-time crate directory.
+pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
+    let Some(extract) = installer_extract() else {
+        return Vec::new();
+    };
+    verified_release(&extract)
+}
+
+fn installer_extract() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bin = exe.parent()?;
+    if bin.file_name().and_then(|name| name.to_str()) != Some("bin") {
+        return None;
+    }
+    let src = bin.parent()?.join("registry").join("src");
+    let wanted = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    let mut found = None;
+    for entry in std::fs::read_dir(src).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        let candidate = entry.path().join(&wanted);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) if meta.file_type().is_dir() => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(candidate);
+            }
+            Ok(_) => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    found
 }
 
 /// Submitted release rows do not publish a crate.

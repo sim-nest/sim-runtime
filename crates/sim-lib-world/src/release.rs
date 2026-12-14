@@ -29,6 +29,8 @@ mod install;
 #[cfg(test)]
 pub(crate) use install::cksum_in_file;
 #[cfg(test)]
+pub(crate) use install::crate_pack;
+#[cfg(test)]
 pub(crate) use install::local_index_cksum;
 pub(crate) use install::{observe_compiled, record};
 

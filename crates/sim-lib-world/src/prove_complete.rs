@@ -21,10 +21,14 @@
 //! was checked against. They stay empty when those fields are missing,
 //! disagree, or are the same string. The artifact list stays empty. Land
 //! rows in the document are not the second file read. The release list
-//! stays empty unless this process hashes an extract whose installer
-//! checksum matches the `.crate` bytes for this crate's name and version,
-//! and that hash is not the digest of the compiled package line. Rows in
-//! the document do not set that obligation. Authority transfers stay
+//! stays empty unless this process hashes the installer extract beside
+//! the running binary. That extract is the registry source directory for
+//! this crate's name and version when the binary's parent directory is
+//! named `bin`, the installer checksum matches the `.crate` bytes, and
+//! that hash is not the digest of the compiled package line. The
+//! compile-time crate directory is not that extract. A binary outside
+//! `bin` supplies nothing. Rows in the document do not set that
+//! obligation. Authority transfers stay
 //! empty. Claim 25
 //! reads the stage proof recorded for this occurrence and the succession
 //! begin. It does not write that proof. A missing stage proof leaves
@@ -127,7 +131,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         admissions,
         fresh,
         releases: if crate::completion::installed_releases(&document.log).is_empty() {
-            crate::completion::verified_release(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+            crate::completion::installer_publication()
         } else {
             Vec::new()
         },
@@ -578,4 +582,7 @@ input remote/hostile unavailable -
         crate::fresh::run(export, change).expect("second fresh");
         crate::stage_one::read_succession().expect("retained")
     }
+
+    #[path = "prove_install_fresh.rs"]
+    mod prove_install_fresh;
 }

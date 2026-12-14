@@ -13,7 +13,7 @@ use std::io::Write;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-pub(super) fn gzip_tar(name: &str, version: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn gzip_tar(name: &str, version: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for (rel, bytes) in files {
         let path = format!("{name}-{version}/{rel}");
