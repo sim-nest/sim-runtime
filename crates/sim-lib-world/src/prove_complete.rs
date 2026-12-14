@@ -22,10 +22,10 @@
 //! disagree, or are the same string. The artifact list stays empty. Land
 //! rows in the document are not the second file read. The release list
 //! stays empty unless this process hashes the installer extract beside
-//! the running binary. That extract is the registry source directory for
-//! this crate's name and version when the binary's parent directory is
-//! named `bin`. The archive matches the extract. Publication requires
-//! the sparse index to bind that archive digest. The hash is not the
+//! the running binary. That extract is `registry/src` beside the prefix
+//! that contains `bin`, or `cargo-home/registry/src` beside the install
+//! root. The archive matches the extract. A sparse-index file beside
+//! the extract does not mark the crate published. The hash is not the
 //! digest of the compiled package line. The
 //! compile-time crate directory is not that extract. A binary outside
 //! `bin` supplies nothing. Rows in the document do not set that

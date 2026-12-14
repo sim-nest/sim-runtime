@@ -9,8 +9,8 @@
 //! file with that archive. The installer file, when it is present, has to
 //! name the same archive digest and the same file bytes. A missing installer
 //! file still hashes a `.crate` whose digest the extract's sparse cache
-//! names. Publication is that cache binding of name, version, and digest.
-//! The installer file alone does not mark the row published. A missing file,
+//! names. That cache row does not mark the crate published. The installer
+//! file alone does not mark the row published. A missing file,
 //! a different byte, or a path that leaves the extract is a gap. The begin
 //! line is not an input.
 
@@ -102,8 +102,9 @@ fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str
         return Err("absent");
     }
     archive::matches_extract(extract, name, version, &crate_bytes)?;
-    let published = cache_authenticates(extract, name, version, &observed);
-    Ok((name.to_owned(), version.to_owned(), observed, published))
+    // A sparse-index file beside this extract is not independent registry
+    // evidence. The row stays unpublished.
+    Ok((name.to_owned(), version.to_owned(), observed, false))
 }
 
 fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &'static str> {
@@ -479,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_matching_index_publishes_and_a_different_digest_does_not() {
+    fn a_matching_local_index_does_not_publish() {
         let other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let (extract, digest) = plant(
             "index-flag",
@@ -513,15 +514,15 @@ mod tests {
         );
         let bound = crate::completion::verified_release(&extract);
         assert!(
-            bound[0].registry_published,
-            "a matching index left the checksum-backed crate unpublished"
+            !bound[0].registry_published,
+            "a matching local index published the crate"
         );
         fs::remove_file(extract.join(".cargo-checksum.json")).unwrap();
         let matched = crate::completion::verified_release(&extract);
         assert_eq!(matched[0].source_release, digest);
         assert!(
-            matched[0].registry_published,
-            "a matching index row left the crate unpublished"
+            !matched[0].registry_published,
+            "a matching local index published the crate"
         );
         fs::write(
             &index_file,

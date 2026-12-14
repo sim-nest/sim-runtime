@@ -61,14 +61,14 @@ fn a_missing_installer_file_still_hashes_the_authenticated_crate() {
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].source_release, digest);
     assert!(
-        releases[0].registry_published,
-        "a matching index row left the crate unpublished"
+        !releases[0].registry_published,
+        "a local index row published"
     );
     let gaps = crate::completion::release_claim_gaps(&releases);
     assert!(
         gaps.iter()
-            .all(|gap| gap.reason != "unpublished-git-source:sim-lib-world"),
-        "a matching index row stayed unpublished"
+            .any(|gap| gap.reason == "unpublished-git-source:sim-lib-world"),
+        "a local index row cleared the unpublished gap"
     );
     let _ = fs::remove_dir_all(base_of(&extract));
 }

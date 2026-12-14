@@ -7,14 +7,14 @@
 //!
 //! The install command compares the archive with the extracted files.
 //! This module admits that checksum only for the extract it just hashed.
-//! The sparse index binds the package name, version, and archive digest.
-//! That binding is the publication evidence. A checksum file alone does
-//! not set `registry_published`. Rows copied into
+//! A sparse-index file beside the extract is not publication evidence.
+//! A checksum file alone does not set `registry_published`. A matching
+//! local index row does not set it either. Rows copied into
 //! a completion document do not set it either. A digest of the compiled
 //! package line is not that checksum. The extract `sim prove complete`
-//! hashes is the registry source directory beside a binary that lives in
-//! a directory named `bin`. The compile-time crate directory is not that
-//! extract.
+//! hashes is `registry/src` beside a binary that lives in a directory
+//! named `bin`, or `cargo-home/registry/src` beside the install root.
+//! The compile-time crate directory is not that extract.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -61,8 +61,9 @@ fn index_cksum_matches(fields: &[(Symbol, Datum)], recorded: &str) -> bool {
 
 /// Release row for the installer extract beside this running binary.
 ///
-/// Cargo keeps the executable in a directory named `bin` and the extract
-/// under `registry/src` beside that prefix. A binary whose parent
+/// Cargo keeps the executable in a directory named `bin`. The extract is
+/// `registry/src` beside that prefix, or `cargo-home/registry/src` beside
+/// the install root that contains `root/bin`. A binary whose parent
 /// directory is not `bin` supplies nothing. Two matching extracts supply
 /// nothing. This does not read the compile-time crate directory.
 pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
@@ -78,28 +79,45 @@ fn installer_extract() -> Option<std::path::PathBuf> {
     if bin.file_name().and_then(|name| name.to_str()) != Some("bin") {
         return None;
     }
-    let src = bin.parent()?.join("registry").join("src");
+    let prefix = bin.parent()?;
+    let mut roots = vec![prefix.join("registry").join("src")];
+    if let Some(install) = prefix.parent() {
+        roots.push(install.join("cargo-home").join("registry").join("src"));
+    }
     let wanted = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
     let mut found = None;
-    for entry in std::fs::read_dir(src).ok()? {
+    for src in roots {
+        for candidate in extracts_named(&src, &wanted)? {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(candidate);
+        }
+    }
+    found
+}
+
+fn extracts_named(src: &std::path::Path, wanted: &str) -> Option<Vec<std::path::PathBuf>> {
+    let entries = match std::fs::read_dir(src) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
         let entry = entry.ok()?;
         if !entry.file_type().ok()?.is_dir() {
             return None;
         }
-        let candidate = entry.path().join(&wanted);
+        let candidate = entry.path().join(wanted);
         match std::fs::symlink_metadata(&candidate) {
-            Ok(meta) if meta.file_type().is_dir() => {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(candidate);
-            }
+            Ok(meta) if meta.file_type().is_dir() => found.push(candidate),
             Ok(_) => return None,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
         }
     }
-    found
+    Some(found)
 }
 
 /// Submitted release rows do not publish a crate.

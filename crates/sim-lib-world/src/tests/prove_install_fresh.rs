@@ -22,12 +22,14 @@ fn a_fresh_process_admits_the_installer_prefix() {
     }
     // Prediction, written before the run.
     // A copied binary whose parent directory is named bin hashes the
-    // extract beside that prefix. A checksum file without a sparse-index
-    // binding leaves claim 21 unpublished-git-source. A sparse-index row
-    // that names the same archive digest omits that gap and omits
-    // release-missing. claim-unproved stays. Removing the registry emits
-    // release-missing. The harness binary, whose parent is not bin, supplies
-    // nothing. The compile-time crate directory is not consulted.
+    // extract beside that prefix. A checksum file leaves claim 21
+    // unpublished-git-source and omits release-missing. A sparse-index
+    // row written beside that archive also leaves the crate unpublished.
+    // A binary under root/bin hashes the extract under
+    // cargo-home/registry/src and omits release-missing. claim-unproved
+    // stays. Removing both registry trees emits release-missing. The
+    // harness binary, whose parent is not bin, supplies nothing. The
+    // compile-time crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
     let _clear = super::ClearRoot;
     crate::stage_one::set_stage_observation_root(Some(prefix.clone()));
@@ -54,7 +56,12 @@ fn a_fresh_process_admits_the_installer_prefix() {
     write_cache(&prefix, &digest);
     let cache = spawn(&copied, &prefix, &doc_path, "cache");
     expect_mode(&cache, "cache");
+    plant_under(&prefix.join("cargo-home/registry"));
+    let split_bin = copy_exe(&prefix.join("root/bin"));
+    let split = spawn(&split_bin, &prefix, &doc_path, "split");
+    expect_mode(&split, "split");
     fs::remove_dir_all(prefix.join("registry")).expect("registry");
+    fs::remove_dir_all(prefix.join("cargo-home")).expect("cargo-home");
     let absent = spawn(&copied, &prefix, &doc_path, "absent");
     expect_mode(&absent, "absent");
     let _ = fs::remove_dir_all(&prefix);
@@ -121,24 +128,13 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
         "support 10 cleared\n{missing}"
     );
     match mode {
-        "installer" => {
+        "installer" | "cache" | "split" => {
             assert!(
                 missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a local checksum file published\n{missing}"
+                "a local archive published\n{missing}"
             );
             assert!(!missing.contains("claim 21 release-missing"), "{missing}");
             assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
-        }
-        "cache" => {
-            assert!(
-                !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a matching index stayed unpublished\n{missing}"
-            );
-            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(
-                missing.contains("claim 21 claim-unproved"),
-                "a matching index sealed claim 21\n{missing}"
-            );
         }
         "absent" => {
             assert!(missing.contains("claim 21 release-missing"), "{missing}");
@@ -152,8 +148,11 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
 }
 
 fn copy_into_bin(prefix: &Path) -> PathBuf {
-    let bin = prefix.join("bin");
-    fs::create_dir_all(&bin).expect("bin");
+    copy_exe(&prefix.join("bin"))
+}
+
+fn copy_exe(bin: &Path) -> PathBuf {
+    fs::create_dir_all(bin).expect("bin");
     let source = std::env::current_exe().expect("exe");
     let copied = bin.join("fresh-prove");
     fs::copy(&source, &copied).expect("copy");
@@ -164,11 +163,15 @@ fn copy_into_bin(prefix: &Path) -> PathBuf {
 }
 
 fn plant(prefix: &Path) -> String {
+    plant_under(&prefix.join("registry"))
+}
+
+fn plant_under(registry: &Path) -> String {
     let index = "index.crates.io-test";
     let dir_name = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
-    let extract = prefix.join("registry/src").join(index).join(&dir_name);
+    let extract = registry.join("src").join(index).join(&dir_name);
     fs::create_dir_all(extract.join("src")).expect("extract");
-    fs::create_dir_all(prefix.join("registry/cache").join(index)).expect("cache");
+    fs::create_dir_all(registry.join("cache").join(index)).expect("cache");
     let manifest = format!(
         "[package]\nname = \"{}\"\nversion = \"{}\"\n\n[dependencies]\nfoo = {{ version = \"9.9.9\" }}\n",
         env!("CARGO_PKG_NAME"),
@@ -190,8 +193,8 @@ fn plant(prefix: &Path) -> String {
     );
     fs::write(extract.join(".cargo-checksum.json"), files).expect("checksum");
     fs::write(
-        prefix
-            .join("registry/cache")
+        registry
+            .join("cache")
             .join(index)
             .join(format!("{dir_name}.crate")),
         archive,
