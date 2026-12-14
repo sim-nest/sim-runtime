@@ -139,7 +139,8 @@ mod tests {
         assert_eq!(count(fields, "effects"), 0);
         assert_eq!(count(fields, "subprocesses"), 0);
         assert!(flag(fields, "resident"));
-        let _elapsed = count(fields, "elapsed-ms");
+        let elapsed = count(fields, "elapsed-ms");
+        eprintln!("elapsed-ms {elapsed}");
     }
 
     fn node<'a>(value: &'a Datum, tag: &str) -> &'a [(sim_kernel::Symbol, Datum)] {
