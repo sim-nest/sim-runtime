@@ -6,9 +6,10 @@
 //! Retained flock intervals for one native cleanup occurrence.
 //!
 //! `observe_hold` writes this record after a trace that stayed strictly
-//! under five seconds. A later `prove complete` reads it by the evidence
-//! occurrence. A missing file, a short trace, a gap at the ceiling, or a
-//! different occurrence is not a cleanup witness.
+//! under five seconds, including the bond that hold issued. A later
+//! `prove complete` restores that bond by the evidence occurrence. A
+//! missing file, a short trace, a gap at the ceiling, a different
+//! occurrence, or a bond line that does not match is not a cleanup witness.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
@@ -21,12 +22,24 @@ const HEADER: &str = "native-cleanup-hold-v1";
 const DIR_NAME: &str = "cleanup-hold";
 const LIMIT_BYTES: u64 = 4096;
 
-pub(super) fn retain(root: &Path, occurrence: &str, intervals: &[u128]) -> Result<(), WorldError> {
-    if !acceptable(occurrence, intervals) {
+pub(super) struct RecordedHold {
+    pub(super) intervals: Vec<u128>,
+    pub(super) bond_n: u64,
+    pub(super) bond_mac: [u8; 32],
+}
+
+pub(super) fn retain(
+    root: &Path,
+    occurrence: &str,
+    intervals: &[u128],
+    bond_n: u64,
+    bond_mac: &[u8; 32],
+) -> Result<(), WorldError> {
+    if !acceptable(occurrence, intervals) || bond_n == 0 || *bond_mac == [0; 32] {
         return Err(fault());
     }
     let dir = hold_dir(root).ok_or_else(fault)?;
-    let body = encode(occurrence, intervals);
+    let body = encode(occurrence, intervals, bond_n, bond_mac);
     let temporary = dir.join(format!(".{occurrence}.tmp"));
     let final_path = dir.join(occurrence);
     write_private(&temporary, body.as_bytes())?;
@@ -35,13 +48,14 @@ pub(super) fn retain(root: &Path, occurrence: &str, intervals: &[u128]) -> Resul
     Ok(())
 }
 
-pub(super) fn read_verified(root: &Path, occurrence: &str) -> Option<Vec<u128>> {
+pub(super) fn read_verified(root: &Path, occurrence: &str) -> Option<RecordedHold> {
     if !safe_component(occurrence) {
         return None;
     }
     let path = root.join(DIR_NAME).join(occurrence);
     let text = read_private(&path)?;
-    decode(occurrence, &text).filter(|intervals| acceptable(occurrence, intervals))
+    let recorded = decode(occurrence, &text)?;
+    acceptable(occurrence, &recorded.intervals).then_some(recorded)
 }
 
 fn acceptable(occurrence: &str, intervals: &[u128]) -> bool {
@@ -59,16 +73,21 @@ fn safe_component(occurrence: &str) -> bool {
         && occurrence != ".."
 }
 
-fn encode(occurrence: &str, intervals: &[u128]) -> String {
+fn encode(occurrence: &str, intervals: &[u128], bond_n: u64, bond_mac: &[u8; 32]) -> String {
     let mut body = format!("{HEADER}\n{occurrence}\n{}\n", intervals.len());
     for gap in intervals {
         body.push_str(&gap.to_string());
         body.push('\n');
     }
+    body.push_str("bond ");
+    body.push_str(&bond_n.to_string());
+    body.push(' ');
+    body.push_str(&encode_mac(bond_mac));
+    body.push('\n');
     body
 }
 
-fn decode(occurrence: &str, text: &str) -> Option<Vec<u128>> {
+fn decode(occurrence: &str, text: &str) -> Option<RecordedHold> {
     if !text.ends_with('\n') || text.bytes().any(|byte| byte == b'\r') {
         return None;
     }
@@ -82,10 +101,56 @@ fn decode(occurrence: &str, text: &str) -> Option<Vec<u128>> {
         let gap = lines.next()?.parse().ok()?;
         intervals.push(gap);
     }
+    let bond = lines.next()?;
     if lines.next().is_some() || intervals.len() != count {
         return None;
     }
-    Some(intervals)
+    let mut parts = bond.split(' ');
+    if parts.next()? != "bond" {
+        return None;
+    }
+    let bond_n: u64 = parts.next()?.parse().ok()?;
+    let bond_mac = decode_mac(parts.next()?)?;
+    if parts.next().is_some() || bond_n == 0 || bond_mac == [0; 32] {
+        return None;
+    }
+    Some(RecordedHold {
+        intervals,
+        bond_n,
+        bond_mac,
+    })
+}
+
+fn encode_mac(mac: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in mac {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+fn decode_mac(text: &str) -> Option<[u8; 32]> {
+    if text.len() != 64 {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let mut mac = [0u8; 32];
+    for (index, chunk) in bytes.chunks(2).enumerate() {
+        let hi = hex_nibble(chunk[0])?;
+        let lo = hex_nibble(chunk[1])?;
+        mac[index] = (hi << 4) | lo;
+    }
+    Some(mac)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
 }
 
 fn hold_dir(root: &Path) -> Option<PathBuf> {
@@ -150,8 +215,6 @@ fn fault() -> WorldError {
 mod tests {
     use sim_kernel::Datum;
 
-    use super::super::observe_for;
-
     struct ClearRoot;
 
     impl Drop for ClearRoot {
@@ -162,6 +225,10 @@ mod tests {
 
     #[test]
     fn prove_complete_reopens_the_retained_flock_by_occurrence() {
+        if std::env::var_os("SIM_WORLD_HOLD_CHILD").is_some() {
+            shipped_hold_child();
+            return;
+        }
         let stage = crate::converge::native_store::private_hold_dir();
         let _clear = ClearRoot;
         crate::stage_one::set_stage_observation_root(Some(stage.clone()));
@@ -170,19 +237,40 @@ mod tests {
         crate::stage_one::execute_for(&occurrence).expect("stage owner");
         let document = document(&log);
         let ceiling = super::super::NativeCleanup::silence_ceiling_ns();
+        let spare = [1u8; 32];
         super::super::with_native_dir(|| {
             let absent = run(&document);
             assert!(support_9(&absent), "{}", field(&absent, "missing"));
-            plant(&occurrence, &super::encode(&occurrence, &[1, 2]));
+            plant(&occurrence, &super::encode(&occurrence, &[1, 2], 1, &spare));
             let short = run(&document);
             assert!(support_9(&short), "{}", field(&short, "missing"));
-            plant(&occurrence, &super::encode(&occurrence, &[1, 2, ceiling]));
+            plant(
+                &occurrence,
+                &super::encode(&occurrence, &[1, 2, ceiling], 1, &spare),
+            );
             let silent = run(&document);
             assert!(support_9(&silent), "{}", field(&silent, "missing"));
-            plant(&occurrence, &super::encode("other-occurrence", &[1, 2, 3]));
+            plant(
+                &occurrence,
+                &super::encode("other-occurrence", &[1, 2, 3], 1, &spare),
+            );
             let mismatched = run(&document);
             assert!(support_9(&mismatched), "{}", field(&mismatched, "missing"));
-            observe_for(&occurrence).expect("selected flock");
+            plant(&occurrence, &forged_intervals(&occurrence));
+            let integers = run(&document);
+            assert!(support_9(&integers), "{}", field(&integers, "missing"));
+            plant(&occurrence, &forged_bond(&occurrence));
+            let zero_bond = run(&document);
+            assert!(support_9(&zero_bond), "{}", field(&zero_bond, "missing"));
+            plant(&occurrence, &forged_mac(&occurrence));
+            let wrong_bond = run(&document);
+            assert!(support_9(&wrong_bond), "{}", field(&wrong_bond, "missing"));
+            let root = super::super::native_root().expect("native dir");
+            assert!(
+                std::env::var_os("SIM_WORLD_NATIVE_DIR").is_none(),
+                "parent switched onto the native dir"
+            );
+            shipped_hold(&root, &occurrence);
             let matched = run(&document);
             assert!(
                 !support_9(&matched),
@@ -193,7 +281,16 @@ mod tests {
                 !field(&matched, "missing").is_empty(),
                 "matched flock sealed the open log"
             );
-            for returned in [&absent, &short, &silent, &mismatched, &matched] {
+            for returned in [
+                &absent,
+                &short,
+                &silent,
+                &mismatched,
+                &integers,
+                &zero_bond,
+                &wrong_bond,
+                &matched,
+            ] {
                 let missing = field(returned, "missing");
                 assert_eq!(field(returned, "domain"), "", "{missing}");
                 assert!(
@@ -209,6 +306,67 @@ mod tests {
             }
         });
         let _ = std::fs::remove_dir_all(stage);
+    }
+
+    fn forged_intervals(occurrence: &str) -> String {
+        format!("{}\n{occurrence}\n3\n1\n2\n3\n", super::HEADER)
+    }
+
+    fn forged_bond(occurrence: &str) -> String {
+        format!(
+            "{}\nbond 1 {}\n",
+            forged_intervals(occurrence).trim_end(),
+            "0".repeat(64)
+        )
+    }
+
+    fn forged_mac(occurrence: &str) -> String {
+        format!(
+            "{}\nbond 1 {}\n",
+            forged_intervals(occurrence).trim_end(),
+            "a".repeat(64)
+        )
+    }
+
+    fn shipped_hold(root: &std::path::Path, occurrence: &str) {
+        let mut child = std::process::Command::new(std::env::current_exe().expect("test exe"));
+        child.env("SIM_WORLD_HOLD_CHILD", "1");
+        child.env("SIM_WORLD_NATIVE_DIR", root);
+        child.env("SIM_WORLD_HOLD_OCCURRENCE", occurrence);
+        child.arg(
+            "completion::native_cleanup::cleanup_retain::tests::prove_complete_reopens_the_retained_flock_by_occurrence",
+        );
+        child.arg("--exact");
+        child.arg("--quiet");
+        let output = child.output().expect("spawn hold");
+        assert!(
+            output.status.success(),
+            "shipped hold failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn shipped_hold_child() {
+        let occurrence = std::env::var("SIM_WORLD_HOLD_OCCURRENCE").expect("occurrence");
+        let command = crate::WorldCommandLib::new().expect("command");
+        let argv = [
+            "sim".to_owned(),
+            "measure".to_owned(),
+            "hold".to_owned(),
+            occurrence.clone(),
+        ];
+        let measured = crate::command::dispatch_argv(&command, &argv).expect("hold dispatch");
+        let Datum::Node { fields, .. } = &measured else {
+            panic!("hold record is not a node");
+        };
+        let found = fields
+            .iter()
+            .find(|(symbol, _)| symbol.as_qualified_str() == "occurrence");
+        let Some((_, Datum::String(text))) = found else {
+            panic!("occurrence missing");
+        };
+        assert_eq!(text, &occurrence);
     }
 
     fn plant(occurrence: &str, body: &str) {

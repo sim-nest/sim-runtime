@@ -31,9 +31,10 @@ const LIMIT_NS: u128 = LIMIT.as_nanos();
 
 /// Cleanup intervals measured while one owned resource stayed held.
 ///
-/// The bond matches only in the process that issued it. The measuring
-/// process issues it for the trace it just took. A later process issues
-/// one only after the retained record matches the requested occurrence.
+/// The measuring process issues the bond for the trace it just took and
+/// writes that bond with the intervals. A later process restores the same
+/// bond when the recorded mac matches this occurrence. It does not issue
+/// a fresh bond from the file text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCleanup {
     occurrence: String,
@@ -95,6 +96,20 @@ impl NativeCleanup {
         Self { bond, ..cleanup }
     }
 
+    fn restore(occurrence: &str, recorded: cleanup_retain::RecordedHold) -> Option<Self> {
+        let cleanup = Self {
+            occurrence: occurrence.to_owned(),
+            intervals_ns: recorded.intervals,
+            bond: Bond::invalid(),
+        };
+        if cleanup.intervals_ns.len() < 3 || cleanup.intervals_ns.iter().any(|gap| *gap >= LIMIT_NS)
+        {
+            return None;
+        }
+        let bond = Bond::restore(recorded.bond_n, recorded.bond_mac, &cleanup.body())?;
+        Some(Self { bond, ..cleanup })
+    }
+
     fn body(&self) -> String {
         format!("native-cleanup|{}|under-5s", self.occurrence)
     }
@@ -126,19 +141,26 @@ pub(super) fn observe_hold(occurrence: &str, pause: Duration) -> Result<NativeCl
         occurrence,
         &crate::converge::native_store::measure_lock_hold(&root, pause)?,
     )?;
-    cleanup_retain::retain(&root, &cleanup.occurrence, &cleanup.intervals_ns)?;
+    cleanup_retain::retain(
+        &root,
+        &cleanup.occurrence,
+        &cleanup.intervals_ns,
+        cleanup.bond.n,
+        &cleanup.bond.mac,
+    )?;
     Ok(cleanup)
 }
 
 /// Reopens the retained flock for `occurrence`.
 ///
-/// A missing file, a short trace, a gap at five seconds, or a different
-/// occurrence returns nothing. This does not take a new flock.
+/// A missing file, a short trace, a gap at five seconds, a different
+/// occurrence, or a bond that does not match this occurrence returns
+/// nothing. This does not take a new flock and does not issue a bond.
 #[must_use]
 pub(crate) fn reopen_recorded(occurrence: &str) -> Option<NativeCleanup> {
     let root = native_root().ok()?;
-    let intervals = cleanup_retain::read_verified(&root, occurrence)?;
-    Some(NativeCleanup::issue(occurrence, intervals))
+    let recorded = cleanup_retain::read_verified(&root, occurrence)?;
+    NativeCleanup::restore(occurrence, recorded)
 }
 
 fn native_root() -> Result<std::path::PathBuf, WorldError> {
@@ -249,12 +271,33 @@ fn fault(text: &str) -> WorldError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Bond {
+    n: u64,
     mac: [u8; 32],
 }
 
 impl Bond {
     fn issue(body: &str) -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mac = Self::mac_for(n, body);
+        registry()
+            .lock()
+            .expect("cleanup bond registry")
+            .insert(mac, body.to_owned());
+        Self { n, mac }
+    }
+
+    fn restore(n: u64, mac: [u8; 32], body: &str) -> Option<Self> {
+        if n == 0 || mac == [0; 32] || mac != Self::mac_for(n, body) {
+            return None;
+        }
+        registry()
+            .lock()
+            .expect("cleanup bond registry")
+            .insert(mac, body.to_owned());
+        Some(Self { n, mac })
+    }
+
+    fn mac_for(n: u64, body: &str) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(b"sim-lib-world.native-cleanup-bond.v1");
         hasher.update([0]);
@@ -263,15 +306,11 @@ impl Bond {
         let digest = hasher.finalize();
         let mut mac = [0u8; 32];
         mac.copy_from_slice(&digest);
-        registry()
-            .lock()
-            .expect("cleanup bond registry")
-            .insert(mac, body.to_owned());
-        Self { mac }
+        mac
     }
 
     fn invalid() -> Self {
-        Self { mac: [0; 32] }
+        Self { n: 0, mac: [0; 32] }
     }
 
     fn matches(&self, body: &str) -> bool {
@@ -370,6 +409,20 @@ mod tests {
         assert_eq!(count(fields, "subprocesses"), 0);
         assert!(flag(fields, "resident"));
         eprintln!("hold-max-ns {max_ns}");
+        let named_argv = [
+            "sim".to_owned(),
+            "measure".to_owned(),
+            "hold".to_owned(),
+            "selected-occurrence".to_owned(),
+        ];
+        let named = super::with_native_dir(|| {
+            crate::command::dispatch_argv(&command, &named_argv).expect("named hold")
+        });
+        let Datum::Node { tag, fields } = &named else {
+            panic!("named hold record is not a node: {named:?}");
+        };
+        assert_eq!(tag.as_qualified_str(), "world/hold-measure-v1");
+        assert_eq!(text(fields, "occurrence"), "selected-occurrence");
     }
 
     fn text<'a>(fields: &'a [(sim_kernel::Symbol, sim_kernel::Datum)], name: &str) -> &'a str {

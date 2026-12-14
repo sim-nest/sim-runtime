@@ -9,9 +9,11 @@
 //! does not know is a usage refusal. The replay row records a cold sample
 //! and does not apply a ceiling. The hot row applies the fixed five-minute
 //! bound and does not clear support 9. The hold row records the heartbeat
-//! gaps while the native store lock stays held. It uses the fixed five-second
-//! bound and does not clear support 9. The proof row times one shipped cold
-//! assay, records elapsed-ms, and does not apply a ceiling or clear support 9.
+//! gaps while the native store lock stays held. The bare verb retains
+//! `measure-hold`. An occurrence argument retains that occurrence. It uses
+//! the fixed five-second bound and does not clear support 9. The proof row
+//! times one shipped cold assay, records elapsed-ms, and does not apply a
+//! ceiling or clear support 9.
 //! The cold row times the shipped cold-stage command the same way.
 
 use sim_kernel::{Datum, Result, Symbol};
@@ -34,7 +36,7 @@ impl super::WorldEntrypoint {
             "seal" => self.measure_seal_outcome(),
             "stop" => self.measure_stop_outcome(),
             "cleanup" => self.measure_cleanup_outcome(),
-            "hold" => self.measure_hold_outcome(),
+            "hold" => self.measure_hold_for("measure-hold"),
             "missed" => self.measure_missed_outcome(),
             "replay" => self.measure_replay_outcome(),
             "hot" => self.measure_hot_outcome(),
@@ -89,9 +91,9 @@ impl super::WorldEntrypoint {
             .map_err(super::eval_error)
     }
 
-    fn measure_hold_outcome(&self) -> Result<Outcome> {
+    pub(super) fn measure_hold_for(&self, occurrence: &str) -> Result<Outcome> {
         let held =
-            crate::completion::observe_native_cleanup("measure-hold").map_err(super::eval_error)?;
+            crate::completion::observe_native_cleanup(occurrence).map_err(super::eval_error)?;
         let work = query::HostWork::default();
         Ok(Outcome::Value(hold_record(
             &held,
