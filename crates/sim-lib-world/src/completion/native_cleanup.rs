@@ -8,9 +8,9 @@
 //! Support 9 reads the intervals `observe_for` measured while the exclusive
 //! flock on the native store lock stayed held. The samples are the instant
 //! the flock was taken, a heartbeat before release, and the instant after
-//! release. Quiet effect counts leave the gap open. A missing native
-//! directory leaves it open. Five seconds of silence while the flock stays
-//! held leaves it open.
+//! release. The directory is the native store directory. Quiet effect
+//! counts leave the gap open. A missing native directory leaves it open.
+//! Five seconds of silence while the flock stays held leaves it open.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,7 +81,7 @@ impl NativeCleanup {
 /// performed on that hold, and end after release.
 ///
 /// # Errors
-/// Returns an error when `SIM_WORLD_NATIVE_DIR` is unset, the flock is not
+/// Returns an error when the native store has no directory, the flock is not
 /// held, or any interval reaches five seconds.
 pub fn observe_for(occurrence: &str) -> Result<NativeCleanup, WorldError> {
     observe_hold(occurrence, Duration::ZERO)
@@ -93,7 +93,7 @@ pub fn observe_for(occurrence: &str) -> Result<NativeCleanup, WorldError> {
 /// different operation and does not replace this trace.
 ///
 /// # Errors
-/// Returns an error when the native directory is missing, the flock is not
+/// Returns an error when the native store has no directory, the flock is not
 /// held, or any interval reaches five seconds.
 pub(super) fn observe_hold(occurrence: &str, pause: Duration) -> Result<NativeCleanup, WorldError> {
     let root = native_root()?;
@@ -115,11 +115,7 @@ fn native_root() -> Result<std::path::PathBuf, WorldError> {
             return chosen.map_err(|()| fault("native flock was not held"));
         }
     }
-    let root = std::env::var("SIM_WORLD_NATIVE_DIR").unwrap_or_default();
-    if root.is_empty() {
-        return Err(fault("native flock was not held"));
-    }
-    Ok(std::path::PathBuf::from(root))
+    crate::converge::native_store::directory().ok_or_else(|| fault("native flock was not held"))
 }
 
 #[cfg(test)]
@@ -260,6 +256,35 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 #[cfg(test)]
 mod tests {
     use super::observe_for;
+
+    #[test]
+    fn cleanup_measures_the_native_store_directory() {
+        let home = std::path::Path::new("/home/operator");
+        let fallback =
+            crate::converge::native_store::directory_from(None, Some(home.as_os_str()), false);
+        let mut expected = std::path::PathBuf::from(home);
+        expected.extend([".local", "state", "sim", "world-native"]);
+        assert_eq!(fallback.as_deref(), Some(expected.as_path()));
+        assert!(
+            crate::converge::native_store::directory_from(None, Some(home.as_os_str()), true)
+                .is_none()
+        );
+        let explicit = std::path::Path::new("/srv/sim/world-native");
+        assert_eq!(
+            crate::converge::native_store::directory_from(
+                Some(explicit.as_os_str()),
+                Some(home.as_os_str()),
+                false,
+            )
+            .as_deref(),
+            Some(explicit)
+        );
+        let missing = observe_for("world-final").expect_err("memory store measured a flock");
+        assert!(
+            missing.to_string().contains("native flock was not held"),
+            "{missing}"
+        );
+    }
 
     #[test]
     fn native_flock_missing_directory_leaves_support_9_open() {

@@ -104,6 +104,32 @@ fn place_from(
     }
 }
 
+/// Directory this process uses for the native store, when it has one.
+///
+/// Tests without `SIM_WORLD_NATIVE_DIR` keep the store in memory. Production
+/// uses that variable, then `$HOME/.local/state/sim/world-native`.
+#[must_use]
+pub(crate) fn directory() -> Option<PathBuf> {
+    match place() {
+        Place::Dir(root) => Some(root),
+        Place::MemoryOnly | Place::Unavailable => None,
+    }
+}
+
+/// Resolves the native store directory from the same inputs as `place`.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn directory_from(
+    explicit: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    memory_only: bool,
+) -> Option<PathBuf> {
+    match place_from(explicit, home, memory_only) {
+        Place::Dir(root) => Some(root),
+        Place::MemoryOnly | Place::Unavailable => None,
+    }
+}
+
 fn law(kind: &str, case: &str) -> bool {
     laws(kind).contains(&case)
 }
