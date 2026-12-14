@@ -25,7 +25,10 @@
 //! the running binary. That extract is `registry/src` beside the prefix
 //! that contains `bin`, or `cargo-home/registry/src` beside the install
 //! root. The archive matches the extract. A sparse-index file beside
-//! the extract does not mark the crate published. The hash is not the
+//! the extract does not mark the crate published. A retained
+//! `registry-binding` file at the install prefix, or at the install root
+//! beside `cargo-home`, sets `registry_published` only when its checksum
+//! matches the verified archive. The hash is not the
 //! digest of the compiled package line. The
 //! compile-time crate directory is not that extract. A binary outside
 //! `bin` supplies nothing. Rows in the document do not set that

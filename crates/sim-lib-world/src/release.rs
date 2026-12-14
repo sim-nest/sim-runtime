@@ -13,6 +13,8 @@
 //! that archive's digest is the installer digest or the sparse-cache
 //! digest for the same extract. A sparse-index file beside the extract
 //! does not mark the crate published. A checksum file alone does not.
+//! A `registry-binding` file retained by the installer marks the crate
+//! published only when its checksum matches the verified archive.
 
 use std::collections::BTreeSet;
 

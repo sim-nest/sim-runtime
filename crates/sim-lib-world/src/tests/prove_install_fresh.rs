@@ -26,10 +26,13 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // unpublished-git-source and omits release-missing. A sparse-index
     // row written beside that archive also leaves the crate unpublished.
     // A binary under root/bin hashes the extract under
-    // cargo-home/registry/src and omits release-missing. claim-unproved
-    // stays. Removing both registry trees emits release-missing. The
-    // harness binary, whose parent is not bin, supplies nothing. The
-    // compile-time crate directory is not consulted.
+    // cargo-home/registry/src and omits release-missing. A registry-binding
+    // file whose checksum is that archive omits unpublished-git-source
+    // for both layouts. A different checksum leaves unpublished-git-source
+    // and still omits release-missing. claim-unproved stays. Removing the
+    // binding and both registry trees emits release-missing. The harness
+    // binary, whose parent is not bin, supplies nothing. The compile-time
+    // crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
     let _clear = super::ClearRoot;
     crate::stage_one::set_stage_observation_root(Some(prefix.clone()));
@@ -56,10 +59,42 @@ fn a_fresh_process_admits_the_installer_prefix() {
     write_cache(&prefix, &digest);
     let cache = spawn(&copied, &prefix, &doc_path, "cache");
     expect_mode(&cache, "cache");
-    plant_under(&prefix.join("cargo-home/registry"));
+    let split_digest = plant_under(&prefix.join("cargo-home/registry"));
+    assert_eq!(split_digest, digest);
     let split_bin = copy_exe(&prefix.join("root/bin"));
     let split = spawn(&split_bin, &prefix, &doc_path, "split");
     expect_mode(&split, "split");
+    assert!(
+        prefix
+            .parent()
+            .and_then(|parent| fs::symlink_metadata(parent.join("registry-binding")).err())
+            .is_some(),
+        "a binding outside this hold would hide the retained file"
+    );
+    crate::completion::retain_registry_binding(
+        &prefix,
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        &digest,
+    )
+    .expect("binding");
+    let bound = spawn(&copied, &prefix, &doc_path, "bound");
+    expect_mode(&bound, "bound");
+    let splitbound = spawn(&split_bin, &prefix, &doc_path, "splitbound");
+    expect_mode(&splitbound, "splitbound");
+    fs::remove_file(prefix.join("registry-binding")).expect("binding");
+    let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    assert_ne!(other, digest);
+    crate::completion::retain_registry_binding(
+        &prefix,
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION"),
+        other,
+    )
+    .expect("mismatch binding");
+    let mismatch = spawn(&copied, &prefix, &doc_path, "mismatch");
+    expect_mode(&mismatch, "mismatch");
+    fs::remove_file(prefix.join("registry-binding")).expect("binding");
     fs::remove_dir_all(prefix.join("registry")).expect("registry");
     fs::remove_dir_all(prefix.join("cargo-home")).expect("cargo-home");
     let absent = spawn(&copied, &prefix, &doc_path, "absent");
@@ -132,6 +167,22 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
             assert!(
                 missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
                 "a local archive published\n{missing}"
+            );
+            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
+        }
+        "bound" | "splitbound" => {
+            assert!(
+                !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a retained binding stayed unpublished\n{missing}"
+            );
+            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
+        }
+        "mismatch" => {
+            assert!(
+                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a different checksum published\n{missing}"
             );
             assert!(!missing.contains("claim 21 release-missing"), "{missing}");
             assert!(missing.contains("claim 21 claim-unproved"), "{missing}");

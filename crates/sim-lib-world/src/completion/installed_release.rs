@@ -9,12 +9,17 @@
 //! This module admits that checksum only for the extract it just hashed.
 //! A sparse-index file beside the extract is not publication evidence.
 //! A checksum file alone does not set `registry_published`. A matching
-//! local index row does not set it either. Rows copied into
-//! a completion document do not set it either. A digest of the compiled
-//! package line is not that checksum. The extract `sim prove complete`
-//! hashes is `registry/src` beside a binary that lives in a directory
-//! named `bin`, or `cargo-home/registry/src` beside the install root.
-//! The compile-time crate directory is not that extract.
+//! local index row does not set it either. The installer retains one
+//! `registry-binding` file. That file sets `registry_published` only when
+//! its name, version, and checksum match the archive this process just
+//! verified. Rows copied into a completion document do not set it either.
+//! A digest of the compiled package line is not that checksum. The extract
+//! `sim prove complete` hashes is `registry/src` beside a binary that lives
+//! in a directory named `bin`, or `cargo-home/registry/src` beside the
+//! install root. The compile-time crate directory is not that extract.
+
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -65,21 +70,29 @@ fn index_cksum_matches(fields: &[(Symbol, Datum)], recorded: &str) -> bool {
 /// `registry/src` beside that prefix, or `cargo-home/registry/src` beside
 /// the install root that contains `root/bin`. A binary whose parent
 /// directory is not `bin` supplies nothing. Two matching extracts supply
-/// nothing. This does not read the compile-time crate directory.
+/// nothing. `registry_published` is set only when the retained binding
+/// matches the archive just verified. This does not read the compile-time
+/// crate directory.
 pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
-    let Some(extract) = installer_extract() else {
+    let Some(prefix) = install_prefix() else {
         return Vec::new();
     };
-    verified_release(&extract)
+    let Some(extract) = installer_extract(&prefix) else {
+        return Vec::new();
+    };
+    carry_binding(verified_release(&extract), &prefix)
 }
 
-fn installer_extract() -> Option<std::path::PathBuf> {
+fn install_prefix() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bin = exe.parent()?;
     if bin.file_name().and_then(|name| name.to_str()) != Some("bin") {
         return None;
     }
-    let prefix = bin.parent()?;
+    Some(bin.parent()?.to_path_buf())
+}
+
+fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut roots = vec![prefix.join("registry").join("src")];
     if let Some(install) = prefix.parent() {
         roots.push(install.join("cargo-home").join("registry").join("src"));
@@ -126,6 +139,184 @@ pub(crate) fn installed_releases(log: &str) -> Vec<ReleaseObligation> {
     Vec::new()
 }
 
+/// Writes the registry binding the installer obtained for `root`.
+///
+/// `cksum` is an input. This function does not hash an archive. An existing
+/// `registry-binding` or `registry-binding.tmp` is refused. The file mode
+/// is `0600`. `sim prove complete` reads the file and does not write it.
+/// The fresh-process installer is the caller until the next guest install.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn retain_registry_binding(
+    root: &std::path::Path,
+    name: &str,
+    version: &str,
+    cksum: &str,
+) -> Result<(), &'static str> {
+    if !binding_token(name) || !binding_token(version) || !is_cksum(cksum) {
+        return Err("binding token");
+    }
+    let meta = std::fs::symlink_metadata(root).map_err(|_| "binding root")?;
+    if !meta.file_type().is_dir() {
+        return Err("binding root");
+    }
+    let dest = root.join(BINDING_FILE);
+    let temp = root.join(BINDING_TEMP);
+    if metadata_present(&dest) || metadata_present(&temp) {
+        return Err("binding exists");
+    }
+    let body = format!("registry crates.io\nname {name}\nversion {version}\ncksum {cksum}\n");
+    write_binding(&temp, body.as_bytes())?;
+    if std::fs::rename(&temp, &dest).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        return Err("binding write");
+    }
+    Ok(())
+}
+
+const BINDING_FILE: &str = "registry-binding";
+#[cfg_attr(not(test), allow(dead_code))]
+const BINDING_TEMP: &str = "registry-binding.tmp";
+const BINDING_LIMIT: u64 = 512;
+
+struct RegistryBinding {
+    name: String,
+    version: String,
+    cksum: String,
+}
+
+enum BindingRead {
+    Missing,
+    Refuse,
+    One(RegistryBinding),
+}
+
+fn carry_binding(
+    mut rows: Vec<ReleaseObligation>,
+    prefix: &std::path::Path,
+) -> Vec<ReleaseObligation> {
+    let binding = retained_binding(prefix);
+    for row in &mut rows {
+        row.registry_published = binding.as_ref().is_some_and(|binding| {
+            row.name == binding.name
+                && row.version == binding.version
+                && row.source_release == binding.cksum
+        });
+    }
+    rows
+}
+
+fn retained_binding(prefix: &std::path::Path) -> Option<RegistryBinding> {
+    let mut found = None;
+    for path in binding_candidates(prefix) {
+        match read_binding(&path) {
+            BindingRead::Missing => {}
+            BindingRead::One(binding) => {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(binding);
+            }
+            BindingRead::Refuse => return None,
+        }
+    }
+    found
+}
+
+fn binding_candidates(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut paths = vec![prefix.join(BINDING_FILE)];
+    if let Some(parent) = prefix.parent() {
+        let parent_path = parent.join(BINDING_FILE);
+        if parent_path != paths[0] {
+            paths.push(parent_path);
+        }
+    }
+    paths
+}
+
+fn read_binding(path: &std::path::Path) -> BindingRead {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return BindingRead::Missing,
+        Err(_) => return BindingRead::Refuse,
+    };
+    if !meta.file_type().is_file() || meta.len() > BINDING_LIMIT {
+        return BindingRead::Refuse;
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) if u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= BINDING_LIMIT => bytes,
+        _ => return BindingRead::Refuse,
+    };
+    parse_binding(&bytes).map_or(BindingRead::Refuse, BindingRead::One)
+}
+
+fn parse_binding(bytes: &[u8]) -> Option<RegistryBinding> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut lines = text.split('\n');
+    let registry = lines.next()?;
+    let name = name_line(lines.next()?)?;
+    let version = version_line(lines.next()?)?;
+    let cksum = cksum_line(lines.next()?)?;
+    let tail = lines.next()?;
+    if lines.next().is_some() || !tail.is_empty() || registry != "registry crates.io" {
+        return None;
+    }
+    if !binding_token(name) || !binding_token(version) || !is_cksum(cksum) {
+        return None;
+    }
+    Some(RegistryBinding {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        cksum: cksum.to_owned(),
+    })
+}
+
+fn name_line(line: &str) -> Option<&str> {
+    line.strip_prefix("name ")
+}
+
+fn version_line(line: &str) -> Option<&str> {
+    line.strip_prefix("version ")
+}
+
+fn cksum_line(line: &str) -> Option<&str> {
+    line.strip_prefix("cksum ")
+}
+
+fn binding_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+}
+
+fn is_cksum(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn metadata_present(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn write_binding(path: &std::path::Path, bytes: &[u8]) -> Result<(), &'static str> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| "binding write")?;
+    if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+        let _ = std::fs::remove_file(path);
+        return Err("binding write");
+    }
+    Ok(())
+}
+
 fn package_line_digest() -> String {
     sha256(crate::evidence::release_claim::compiled_package_line().as_bytes())
 }
@@ -142,15 +333,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 fn hash_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
     let text = text(fields, name)?;
-    if text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        Some(text)
-    } else {
-        None
-    }
+    is_cksum(&text).then_some(text)
 }
 
 fn text(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
@@ -269,5 +452,84 @@ mod tests {
         std::fs::write(&path, lines).unwrap();
         assert!(crate::release::cksum_in_file(&path, "sim-lib-world", "0.1.37").is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn obligation(cksum: &str) -> crate::completion::ReleaseObligation {
+        crate::completion::ReleaseObligation {
+            name: "sim-lib-world".to_owned(),
+            registry_published: false,
+            source_release: cksum.to_owned(),
+            version: "0.1.37".to_owned(),
+            order: 0,
+        }
+    }
+
+    fn nested_prefix() -> (std::path::PathBuf, std::path::PathBuf) {
+        let hold = crate::converge::native_store::private_hold_dir();
+        let prefix = hold.join("prefix");
+        std::fs::create_dir(&prefix).expect("prefix");
+        (hold, prefix)
+    }
+
+    #[test]
+    fn a_matching_binding_publishes_only_that_archive() {
+        use std::os::unix::fs::PermissionsExt;
+        let cksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        let (hold, prefix) = nested_prefix();
+        assert_eq!(
+            super::retain_registry_binding(&prefix, "sim lib", "0.1.37", cksum),
+            Err("binding token")
+        );
+        super::retain_registry_binding(&prefix, "sim-lib-world", "0.1.37", cksum).expect("retain");
+        let mode = std::fs::symlink_metadata(prefix.join("registry-binding"))
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let published = super::carry_binding(vec![obligation(cksum)], &prefix);
+        assert!(published[0].registry_published);
+        let gaps = crate::completion::release_claim_gaps(&published);
+        assert!(
+            gaps.iter()
+                .all(|gap| gap.reason != "unpublished-git-source:sim-lib-world")
+        );
+        assert_eq!(
+            super::retain_registry_binding(&prefix, "sim-lib-world", "0.1.37", other),
+            Err("binding exists")
+        );
+        std::fs::remove_file(prefix.join("registry-binding")).expect("remove");
+        super::retain_registry_binding(&prefix, "sim-lib-world", "0.1.37", other).expect("other");
+        let unpublished = super::carry_binding(vec![obligation(cksum)], &prefix);
+        assert!(!unpublished[0].registry_published);
+        let gaps = crate::completion::release_claim_gaps(&unpublished);
+        assert!(
+            gaps.iter()
+                .any(|gap| gap.claim == 21 && gap.reason == "unpublished-git-source:sim-lib-world")
+        );
+        let _ = std::fs::remove_dir_all(hold);
+    }
+
+    #[test]
+    fn two_bindings_or_a_symlink_stay_unpublished() {
+        use std::os::unix::fs::symlink;
+        let cksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let (hold, prefix) = nested_prefix();
+        super::retain_registry_binding(&prefix, "sim-lib-world", "0.1.37", cksum).expect("child");
+        super::retain_registry_binding(&hold, "sim-lib-world", "0.1.37", cksum).expect("parent");
+        let doubled = super::carry_binding(vec![obligation(cksum)], &prefix);
+        assert!(!doubled[0].registry_published);
+        std::fs::remove_file(prefix.join("registry-binding")).expect("child binding");
+        std::fs::remove_file(hold.join("registry-binding")).expect("parent binding");
+        let real = hold.join("binding-body");
+        std::fs::write(
+            &real,
+            format!("registry crates.io\nname sim-lib-world\nversion 0.1.37\ncksum {cksum}\n"),
+        )
+        .expect("body");
+        symlink(&real, prefix.join("registry-binding")).expect("symlink");
+        let linked = super::carry_binding(vec![obligation(cksum)], &prefix);
+        assert!(!linked[0].registry_published);
+        let _ = std::fs::remove_dir_all(hold);
     }
 }
