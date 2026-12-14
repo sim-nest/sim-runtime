@@ -29,14 +29,13 @@ mod linux_native;
 mod native_cleanup;
 mod native_join;
 mod owner_admit;
+mod registry_observe;
 mod seal;
 
 #[cfg(test)]
 pub(crate) use check::release_claim_gaps;
 pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
-#[cfg(test)]
-pub(crate) use installed_release::retain_registry_binding;
 #[cfg(test)]
 pub(crate) use installed_release::verified_release;
 pub(crate) use installed_release::{installed_releases, installer_publication};

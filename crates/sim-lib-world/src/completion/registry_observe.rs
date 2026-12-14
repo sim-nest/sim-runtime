@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One crates.io sparse-index checksum, read by this process.
+//!
+//! The observation is the checksum line the registry serves for one
+//! crate name and version. A file on disk is not that observation.
+//! Proxy environment variables are ignored. Redirects are refused.
+//! Any failure, including a second row for the same version, returns
+//! nothing.
+
+use std::io::Read;
+use std::time::Duration;
+
+const HOST: &str = "index.crates.io";
+const BODY_LIMIT: u64 = 1_048_576;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn observe(name: &str, version: &str) -> Option<String> {
+    let url = registry_url(name)?;
+    if !crate_token(version) {
+        return None;
+    }
+    let response = agent().get(&url).call().ok()?;
+    if response.status() != 200 {
+        return None;
+    }
+    let mut body = Vec::new();
+    response
+        .into_reader()
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut body)
+        .ok()?;
+    if u64::try_from(body.len()).unwrap_or(u64::MAX) > BODY_LIMIT {
+        return None;
+    }
+    let text = std::str::from_utf8(&body).ok()?;
+    cksum_in_body(text, name, version)
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .https_only(true)
+        .redirects(0)
+        .timeout(TIMEOUT)
+        .timeout_connect(TIMEOUT)
+        .try_proxy_from_env(false)
+        .user_agent("sim-lib-world")
+        .build()
+}
+
+fn registry_url(name: &str) -> Option<String> {
+    let path = index_path(name)?;
+    Some(format!("https://{HOST}/{path}"))
+}
+
+fn index_path(name: &str) -> Option<String> {
+    if !crate_token(name) {
+        return None;
+    }
+    let path = match name.len() {
+        1 => format!("1/{name}"),
+        2 => format!("2/{name}"),
+        3 => format!("3/{}/{name}", &name[..1]),
+        _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
+    };
+    if path.contains("//") || path.split('/').any(|part| part.is_empty() || part == "..") {
+        return None;
+    }
+    Some(path)
+}
+
+fn cksum_in_body(body: &str, name: &str, version: &str) -> Option<String> {
+    let mut found = None;
+    for line in body.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if json_string(line, "name") != Some(name) || json_string(line, "vers") != Some(version) {
+            continue;
+        }
+        let cksum = json_string(line, "cksum")?;
+        if !is_hex64(cksum) {
+            return None;
+        }
+        if found.replace(cksum.to_owned()).is_some() {
+            return None;
+        }
+    }
+    found
+}
+
+fn json_string<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let pattern = format!("\"{key}\"");
+    let at = line.find(&pattern)?;
+    let rest = line[at + pattern.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    if rest[..end].contains('\\') {
+        return None;
+    }
+    Some(&rest[..end])
+}
+
+fn crate_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+}
+
+fn is_hex64(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cksum_in_body, index_path, registry_url};
+
+    const OLDER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const SELECTED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn the_sparse_path_stays_inside_the_registry_host() {
+        assert_eq!(
+            index_path("sim-lib-world").as_deref(),
+            Some("si/m-/sim-lib-world")
+        );
+        assert_eq!(
+            registry_url("sim-lib-world").as_deref(),
+            Some("https://index.crates.io/si/m-/sim-lib-world")
+        );
+        assert!(index_path("sim/lib").is_none());
+        assert!(index_path("").is_none());
+        assert!(index_path("..").is_none());
+    }
+
+    #[test]
+    fn the_index_body_selects_one_version() {
+        let body = format!(
+            "{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.36\",\"cksum\":\"{OLDER}\"}}\n{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{SELECTED}\"}}\n"
+        );
+        assert_eq!(
+            cksum_in_body(&body, "sim-lib-world", "0.1.37").as_deref(),
+            Some(SELECTED)
+        );
+        assert_eq!(
+            cksum_in_body(&body, "sim-lib-world", "0.1.36").as_deref(),
+            Some(OLDER)
+        );
+        let doubled = format!(
+            "{body}{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{OLDER}\"}}\n"
+        );
+        assert!(cksum_in_body(&doubled, "sim-lib-world", "0.1.37").is_none());
+        assert!(cksum_in_body("not-json\n", "sim-lib-world", "0.1.37").is_none());
+        let upper = body.replace(SELECTED, &SELECTED.to_ascii_uppercase());
+        assert!(cksum_in_body(&upper, "sim-lib-world", "0.1.37").is_none());
+    }
+
+    #[test]
+    fn crates_io_observations_of_two_versions_differ() {
+        let older = super::observe("sim-lib-world", "0.1.36").expect("0.1.36");
+        let selected = super::observe("sim-lib-world", "0.1.37").expect("0.1.37");
+        assert!(is_lower_hex(&older), "{older}");
+        assert!(is_lower_hex(&selected), "{selected}");
+        assert_ne!(older, selected);
+    }
+
+    fn is_lower_hex(text: &str) -> bool {
+        super::is_hex64(text)
+    }
+}

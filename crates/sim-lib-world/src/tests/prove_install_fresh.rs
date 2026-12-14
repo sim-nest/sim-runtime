@@ -27,9 +27,10 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // row written beside that archive also leaves the crate unpublished.
     // A binary under root/bin hashes the extract under
     // cargo-home/registry/src and omits release-missing. A registry-binding
-    // file whose checksum is that archive omits unpublished-git-source
-    // for both layouts. A different checksum leaves unpublished-git-source
-    // and still omits release-missing. claim-unproved stays. Removing the
+    // file whose checksum is that archive still leaves
+    // unpublished-git-source for both layouts. A different checksum leaves
+    // unpublished-git-source and still omits release-missing.
+    // claim-unproved stays. Removing the
     // binding and both registry trees emits release-missing. The harness
     // binary, whose parent is not bin, supplies nothing. The compile-time
     // crate directory is not consulted.
@@ -71,13 +72,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
             .is_some(),
         "a binding outside this hold would hide the retained file"
     );
-    crate::completion::retain_registry_binding(
-        &prefix,
-        env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        &digest,
-    )
-    .expect("binding");
+    write_planted_binding(&prefix, &digest);
     let bound = spawn(&copied, &prefix, &doc_path, "bound");
     expect_mode(&bound, "bound");
     let splitbound = spawn(&split_bin, &prefix, &doc_path, "splitbound");
@@ -85,13 +80,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
     fs::remove_file(prefix.join("registry-binding")).expect("binding");
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     assert_ne!(other, digest);
-    crate::completion::retain_registry_binding(
-        &prefix,
-        env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        other,
-    )
-    .expect("mismatch binding");
+    write_planted_binding(&prefix, other);
     let mismatch = spawn(&copied, &prefix, &doc_path, "mismatch");
     expect_mode(&mismatch, "mismatch");
     fs::remove_file(prefix.join("registry-binding")).expect("binding");
@@ -173,8 +162,8 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
         }
         "bound" | "splitbound" => {
             assert!(
-                !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a retained binding stayed unpublished\n{missing}"
+                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a planted binding published\n{missing}"
             );
             assert!(!missing.contains("claim 21 release-missing"), "{missing}");
             assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
@@ -262,6 +251,15 @@ fn extract(prefix: &Path) -> PathBuf {
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION")
         ))
+}
+
+fn write_planted_binding(root: &Path, cksum: &str) {
+    let body = format!(
+        "registry crates.io\nname {}\nversion {}\ncksum {cksum}\n",
+        env!("CARGO_PKG_NAME"),
+        env!("CARGO_PKG_VERSION")
+    );
+    fs::write(root.join("registry-binding"), body).expect("plant");
 }
 
 fn write_cache(prefix: &Path, digest: &str) {
