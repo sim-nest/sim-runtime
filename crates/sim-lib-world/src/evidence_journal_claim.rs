@@ -5,8 +5,9 @@
 
 //! Claim 17 admission for the journal export.
 //!
-//! The two byte sequences are the journal header, telemetry, and entry
-//! tail retained from the export and the compiled journal law. A mismatch
+//! The two byte sequences are the journal header, the telemetry, and the
+//! entry tail derived from the retained entry lines, and the compiled
+//! journal law. A caller-supplied tail field is not that tail. A mismatch
 //! is not stamped passing. The subject is the occurrence. The result is
 //! `completion/claim-17`. This module does not admit claims 18 through 25
 //! and does not read the warm marks, the seal count, the host counters,
@@ -249,15 +250,50 @@ pub(crate) fn law_line() -> String {
 }
 
 fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
+    if field(row, "tail").is_some() {
+        return None;
+    }
     let header = string_field(row, "header")?;
     let telemetry = string_field(row, "telemetry")?;
-    let tail = string_field(row, "tail")?;
+    let tail = entry_tail(row)?;
     if !plain_token(&header) || !plain_token(&telemetry) || !plain_token(&tail) {
         return None;
     }
     Some(format!(
         "{header}\ntelemetry {telemetry}\nentry-tail {tail}"
     ))
+}
+
+/// Last token shared by every retained `entry` line.
+///
+/// The export text keeps one line per journal entry. This function reads
+/// those lines and does not read a `tail` field.
+fn entry_tail(row: &[(Symbol, Datum)]) -> Option<String> {
+    let Datum::Vector(entries) = field(row, "entries")? else {
+        return None;
+    };
+    if entries.is_empty() {
+        return None;
+    }
+    let mut tail = None;
+    for entry in entries {
+        let Datum::String(line) = entry else {
+            return None;
+        };
+        let rest = line.strip_prefix("entry ")?;
+        if rest.contains(';') {
+            return None;
+        }
+        let token = rest.rsplit(' ').next()?;
+        if !plain_token(token) {
+            return None;
+        }
+        if tail.as_ref().is_some_and(|kept| kept != token) {
+            return None;
+        }
+        tail = Some(token.to_owned());
+    }
+    tail
 }
 
 fn plain_token(token: &str) -> bool {

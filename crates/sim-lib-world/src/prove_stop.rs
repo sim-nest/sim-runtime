@@ -497,17 +497,18 @@ WORLD_VERSION {version}
             .lines()
             .find_map(|line| line.strip_prefix("telemetry "))
             .expect("telemetry");
-        let mut tails = Vec::new();
+        let mut entries = Vec::new();
         for line in export.lines() {
-            if let Some(rest) = line.strip_prefix("entry ") {
-                tails.push(rest.rsplit(' ').next().expect("tail").to_owned());
+            if line.starts_with("entry ") {
+                assert!(!line.contains('"') && !line.contains('\\'), "{line}");
+                entries.push(format!("\"{line}\""));
             }
         }
-        assert!(!tails.is_empty(), "{export}");
-        assert!(tails.iter().all(|tail| tail == &tails[0]), "{tails:?}");
-        let tail = &tails[0];
+        assert!(entries.len() >= 2, "{export}");
+        assert!(!header.contains('"') && !telemetry.contains('"'));
         format!(
-            "#(world/journal-export-v1 (header \"{header}\") (telemetry \"{telemetry}\") (tail \"{tail}\"))"
+            "#(world/journal-export-v1 (entries [{}]) (header \"{header}\") (telemetry \"{telemetry}\"))",
+            entries.join(" ")
         )
     }
 

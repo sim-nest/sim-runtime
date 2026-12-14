@@ -6,7 +6,8 @@
 //! Claim 17 binding for the journal export.
 //!
 //! The expected line is the compiled journal law. The retained line is the
-//! header, telemetry, and entry tail on each journal export. Every journal
+//! header, the telemetry, and the entry tail derived from the retained
+//! entry lines. A tail field admits nothing. Every journal
 //! row must be `world/journal-export-v1` and every row must produce the
 //! same line. A gap, a disagreement, or a different byte leaves claim 17
 //! unproved. This module does not read the warm marks, the seal count, the
@@ -67,8 +68,9 @@ mod tests {
         let export = replay_export();
         assert_ne!(export, law_line());
         assert!(export.contains("subject "), "{export}");
-        let (header, telemetry, tail) = export_tokens(&export);
-        let row = journal_datum(&header, &telemetry, &tail);
+        let (header, telemetry, entries) = export_parts(&export);
+        let row = journal_datum(&header, &telemetry, &entries);
+        assert!(!row.contains("(tail "), "{row}");
         let text = format!("WORLD_VERSION 0.1.37\n{row}\n{row}\n");
         let bundle = native_bundle_from_log(&text).expect("bundle");
         let (retained, expected) = scope_lines(&bundle).expect("journal");
@@ -93,14 +95,14 @@ mod tests {
     #[test]
     fn a_one_byte_export_change_admits_nothing() {
         let export = replay_export();
-        let (header, telemetry, tail) = export_tokens(&export);
+        let (header, telemetry, entries) = export_parts(&export);
+        let shifted = shift_entry_tails(&entries);
         let cases = [
-            (format!("{header}x"), telemetry.clone(), tail.clone()),
-            (header.clone(), format!("{telemetry}x"), tail.clone()),
-            (header, telemetry, format!("{tail}x")),
+            journal_datum(&format!("{header}x"), &telemetry, &entries),
+            journal_datum(&header, &format!("{telemetry}x"), &entries),
+            journal_datum(&header, &telemetry, &shifted),
         ];
-        for (header, telemetry, tail) in cases {
-            let row = journal_datum(&header, &telemetry, &tail);
+        for row in cases {
             let text = format!("WORLD_VERSION 0.1.37\n{row}\n");
             let bundle = native_bundle_from_log(&text).expect("bundle");
             let (retained, expected) = scope_lines(&bundle).expect("journal");
@@ -112,12 +114,12 @@ mod tests {
     #[test]
     fn a_journal_disagreement_admits_nothing() {
         let export = replay_export();
-        let (header, telemetry, tail) = export_tokens(&export);
+        let (header, telemetry, entries) = export_parts(&export);
         let changed = format!("{telemetry}x");
         let text = format!(
             "WORLD_VERSION 0.1.37\n{}\n{}\n",
-            journal_datum(&header, &telemetry, &tail),
-            journal_datum(&header, &changed, &tail)
+            journal_datum(&header, &telemetry, &entries),
+            journal_datum(&header, &changed, &entries)
         );
         let bundle = native_bundle_from_log(&text).expect("bundle");
         assert!(scope_lines(&bundle).is_none());
@@ -127,9 +129,14 @@ mod tests {
     #[test]
     fn a_duplicate_header_admits_nothing() {
         let export = replay_export();
-        let (header, telemetry, tail) = export_tokens(&export);
+        let (header, telemetry, entries) = export_parts(&export);
+        let rendered = entries
+            .iter()
+            .map(|entry| format!("\"{entry}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
         let text = format!(
-            "WORLD_VERSION 0.1.37\n#(world/journal-export-v1 (header \"{header}\") (header \"{header}\") (telemetry \"{telemetry}\") (tail \"{tail}\"))\n"
+            "WORLD_VERSION 0.1.37\n#(world/journal-export-v1 (entries [{rendered}]) (header \"{header}\") (header \"{header}\") (telemetry \"{telemetry}\"))\n"
         );
         let bundle = native_bundle_from_log(&text).expect("bundle");
         assert!(scope_lines(&bundle).is_none());
@@ -139,10 +146,14 @@ mod tests {
     #[test]
     fn a_numeric_tail_admits_nothing() {
         let export = replay_export();
-        let (header, telemetry, tail) = export_tokens(&export);
-        assert_eq!(tail, "0");
+        let (header, telemetry, entries) = export_parts(&export);
+        let rendered = entries
+            .iter()
+            .map(|entry| format!("\"{entry}\""))
+            .collect::<Vec<_>>()
+            .join(" ");
         let text = format!(
-            "WORLD_VERSION 0.1.37\n#(world/journal-export-v1 (header \"{header}\") (telemetry \"{telemetry}\") (tail 0))\n"
+            "WORLD_VERSION 0.1.37\n#(world/journal-export-v1 (entries [{rendered}]) (header \"{header}\") (tail 0) (telemetry \"{telemetry}\"))\n"
         );
         let bundle = native_bundle_from_log(&text).expect("bundle");
         assert!(scope_lines(&bundle).is_none());
@@ -160,6 +171,33 @@ WORLD_VERSION 0.1.37
         let bundle = native_bundle_from_log(text).expect("bundle");
         assert!(scope_lines(&bundle).is_none());
         assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
+        assert!(admissions_empty(&bundle));
+    }
+
+    #[test]
+    fn a_tail_field_without_entries_admits_nothing() {
+        let text = "\
+WORLD_VERSION 0.1.37
+#(world/journal-export-v1 (header \"journal-export-v1\") (telemetry \"side-channel\") (tail \"0\"))
+";
+        let bundle = native_bundle_from_log(text).expect("bundle");
+        assert!(scope_lines(&bundle).is_none());
+        assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
+        assert!(admissions_empty(&bundle));
+    }
+
+    #[test]
+    fn an_entry_tail_disagreement_admits_nothing() {
+        let export = replay_export();
+        let (header, telemetry, entries) = export_parts(&export);
+        let mut changed = entries.clone();
+        let last = changed.last_mut().expect("entry");
+        let (body, tail) = last.rsplit_once(' ').expect("tail");
+        *last = format!("{body} {tail}x");
+        let row = journal_datum(&header, &telemetry, &changed);
+        let text = format!("WORLD_VERSION 0.1.37\n{row}\n");
+        let bundle = native_bundle_from_log(&text).expect("bundle");
+        assert!(scope_lines(&bundle).is_none());
         assert!(admissions_empty(&bundle));
     }
 
@@ -198,7 +236,7 @@ WORLD_VERSION 0.1.37
         crate::journal::take_export().expect("export")
     }
 
-    fn export_tokens(export: &str) -> (String, String, String) {
+    fn export_parts(export: &str) -> (String, String, Vec<String>) {
         assert!(export.starts_with("journal-export-v1\n"), "{export}");
         let header = export.lines().next().expect("header").to_owned();
         let telemetry = export
@@ -206,22 +244,44 @@ WORLD_VERSION 0.1.37
             .find_map(|line| line.strip_prefix("telemetry "))
             .expect("telemetry")
             .to_owned();
-        let mut tails = Vec::new();
-        for line in export.lines() {
-            if let Some(rest) = line.strip_prefix("entry ") {
-                let tail = rest.rsplit(' ').next().expect("tail");
-                assert_eq!(tail, "0", "{line}");
-                tails.push(tail.to_owned());
-            }
-        }
-        assert!(!tails.is_empty(), "{export}");
-        (header, telemetry, tails[0].clone())
+        let entries = export
+            .lines()
+            .filter(|line| line.starts_with("entry "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert!(entries.len() >= 2, "{export}");
+        let tails = entries
+            .iter()
+            .map(|line| line.rsplit(' ').next().expect("tail"))
+            .collect::<Vec<_>>();
+        assert!(tails.iter().all(|tail| *tail == "0"), "{tails:?}");
+        (header, telemetry, entries)
     }
 
-    fn journal_datum(header: &str, telemetry: &str, tail: &str) -> String {
-        assert!(!header.contains('"') && !telemetry.contains('"') && !tail.contains('"'));
+    fn shift_entry_tails(entries: &[String]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| {
+                let (body, tail) = entry.rsplit_once(' ').expect("tail");
+                format!("{body} {tail}x")
+            })
+            .collect()
+    }
+
+    fn journal_datum(header: &str, telemetry: &str, entries: &[String]) -> String {
+        assert!(!header.contains('"') && !telemetry.contains('"'));
+        assert!(!entries.is_empty());
+        let rendered = entries
+            .iter()
+            .map(|entry| {
+                assert!(entry.starts_with("entry "), "{entry}");
+                assert!(!entry.contains('"') && !entry.contains('\\'), "{entry}");
+                format!("\"{entry}\"")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         format!(
-            "#(world/journal-export-v1 (header \"{header}\") (telemetry \"{telemetry}\") (tail \"{tail}\"))"
+            "#(world/journal-export-v1 (entries [{rendered}]) (header \"{header}\") (telemetry \"{telemetry}\"))"
         )
     }
 
@@ -307,8 +367,8 @@ input provider/widget observed widget-body
         let head = "e178aeacff702e626af81f3e92f9bd7facd17b2a";
         let hash = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
         let replay = replay_export();
-        let (header, telemetry, tail) = export_tokens(&replay);
-        let journal = journal_datum(&header, &telemetry, &tail);
+        let (header, telemetry, entries) = export_parts(&replay);
+        let journal = journal_datum(&header, &telemetry, &entries);
         format!(
             "\
 WORLD_VERSION {version}
