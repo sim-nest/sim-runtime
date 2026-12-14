@@ -282,7 +282,7 @@ fn entry_tail(row: &[(Symbol, Datum)]) -> Option<String> {
         let Datum::String(line) = entry else {
             return None;
         };
-        if line.contains('\n') || line.contains('\r') {
+        if has_line_break(line) {
             return None;
         }
         let rest = line.strip_prefix("entry ")?;
@@ -299,6 +299,18 @@ fn entry_tail(row: &[(Symbol, Datum)]) -> Option<String> {
         tail = Some(token.to_owned());
     }
     tail
+}
+
+/// Mandatory Unicode line breaks. A separator before the last token must
+/// not supply that token. CR and LF are the ASCII members. VT, FF, NEL,
+/// U+2028, and U+2029 are the same break before tail extraction.
+fn has_line_break(line: &str) -> bool {
+    line.chars().any(|ch| {
+        matches!(
+            ch,
+            '\n' | '\u{000B}' | '\u{000C}' | '\r' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        )
+    })
 }
 
 fn plain_token(token: &str) -> bool {

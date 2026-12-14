@@ -223,6 +223,25 @@ WORLD_VERSION 0.1.37
     }
 
     #[test]
+    fn a_unicode_line_separator_admits_nothing() {
+        let export = replay_export();
+        let (header, telemetry, entries) = export_parts(&export);
+        let (body, _tail) = entries[0].rsplit_once(' ').expect("tail");
+        for separator in ['\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}'] {
+            let smuggled = format!("{body} 1{separator}effects 0");
+            assert!(smuggled.contains(separator), "{smuggled:?}");
+            assert_eq!(smuggled.rsplit(' ').next(), Some("0"), "{smuggled:?}");
+            let record = format!(
+                "#(world/journal-export-v1 (entries [\"{smuggled}\"]) (header \"{header}\") (telemetry \"{telemetry}\"))"
+            );
+            let bundle = bundle_from_record(&record);
+            assert!(scope_lines(&bundle).is_none(), "{separator:?}");
+            assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
+            assert!(admissions_empty(&bundle));
+        }
+    }
+
+    #[test]
     fn an_entry_tail_disagreement_admits_nothing() {
         let export = replay_export();
         let (header, telemetry, entries) = export_parts(&export);
