@@ -7,7 +7,8 @@
 //!
 //! Each verb calls the measurement that owns that row. A name this module
 //! does not know is a usage refusal. The replay row records a cold sample
-//! and does not apply a ceiling.
+//! and does not apply a ceiling. The hot row applies the fixed five-minute
+//! bound and does not clear support 9.
 
 use sim_kernel::Result;
 
@@ -28,6 +29,7 @@ impl super::WorldEntrypoint {
             "cleanup" => self.measure_cleanup_outcome(),
             "missed" => self.measure_missed_outcome(),
             "replay" => self.measure_replay_outcome(),
+            "hot" => self.measure_hot_outcome(),
             _ => Ok(Outcome::Refused {
                 call: "usage".to_owned(),
                 reason: "usage".to_owned(),
@@ -111,5 +113,17 @@ impl super::WorldEntrypoint {
         crate::journal::measure_cold_replay()
             .map(|measured| Outcome::Value(measured.record))
             .map_err(super::eval_error)
+    }
+
+    fn measure_hot_outcome(&self) -> Result<Outcome> {
+        let measured = crate::conduct::measure_hot().map_err(super::eval_error)?;
+        if measured.within_ceiling {
+            Ok(Outcome::Value(measured.record))
+        } else {
+            Ok(Outcome::OverCeiling {
+                value: measured.record,
+                command: "hot",
+            })
+        }
     }
 }
