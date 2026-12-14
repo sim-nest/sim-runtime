@@ -13,7 +13,7 @@
 //! reopens that record. Quiet effect counts leave the gap open. A missing
 //! native directory leaves it open. Five seconds of silence while the flock
 //! stays held leaves it open. An absent, short, or mismatched record leaves
-//! it open.
+//! it open. A changed interval under the same bond mac leaves it open.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,8 +33,9 @@ const LIMIT_NS: u128 = LIMIT.as_nanos();
 ///
 /// The measuring process issues the bond for the trace it just took and
 /// writes that bond with the intervals. A later process restores the same
-/// bond when the recorded mac matches this occurrence. It does not issue
-/// a fresh bond from the file text.
+/// bond when the recorded mac matches this occurrence and these intervals.
+/// It does not issue a fresh bond from the file text. The mac is a public
+/// hash, not a key.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeCleanup {
     occurrence: String,
@@ -69,18 +70,22 @@ impl NativeCleanup {
     }
 
     /// Reports whether every captured interval is strictly under five seconds.
+    ///
+    /// The bond mac has to match these intervals. A substituted interval
+    /// does not hold.
     #[must_use]
     pub fn holds(&self) -> bool {
         !self.intervals_ns.is_empty()
             && self.intervals_ns.iter().all(|gap| *gap < LIMIT_NS)
-            && self.bond.matches(&self.body())
+            && self.bond.covers(&self.body(), &self.intervals_ns)
     }
 
     /// Identity mixed into the seal digest.
     ///
     /// The seal records that the measured hold stayed under five seconds.
-    /// The raw samples stay on this trace for that check and are not part
-    /// of the digest, so a later healthy measurement does not rename the seal.
+    /// The raw samples stay out of that digest, so a later healthy
+    /// measurement does not rename the seal. The bond mac still covers
+    /// the samples.
     #[must_use]
     pub fn digest_token(&self) -> String {
         self.body()
@@ -92,7 +97,7 @@ impl NativeCleanup {
             intervals_ns,
             bond: Bond::invalid(),
         };
-        let bond = Bond::issue(&cleanup.body());
+        let bond = Bond::issue(&cleanup.body(), &cleanup.intervals_ns);
         Self { bond, ..cleanup }
     }
 
@@ -106,7 +111,12 @@ impl NativeCleanup {
         {
             return None;
         }
-        let bond = Bond::restore(recorded.bond_n, recorded.bond_mac, &cleanup.body())?;
+        let bond = Bond::restore(
+            recorded.bond_n,
+            recorded.bond_mac,
+            &cleanup.body(),
+            &cleanup.intervals_ns,
+        )?;
         Some(Self { bond, ..cleanup })
     }
 
@@ -276,9 +286,9 @@ struct Bond {
 }
 
 impl Bond {
-    fn issue(body: &str) -> Self {
+    fn issue(body: &str, intervals: &[u128]) -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let mac = Self::mac_for(n, body);
+        let mac = Self::mac_for(n, body, intervals);
         registry()
             .lock()
             .expect("cleanup bond registry")
@@ -286,8 +296,8 @@ impl Bond {
         Self { n, mac }
     }
 
-    fn restore(n: u64, mac: [u8; 32], body: &str) -> Option<Self> {
-        if n == 0 || mac == [0; 32] || mac != Self::mac_for(n, body) {
+    fn restore(n: u64, mac: [u8; 32], body: &str, intervals: &[u128]) -> Option<Self> {
+        if n == 0 || mac == [0; 32] || mac != Self::mac_for(n, body, intervals) {
             return None;
         }
         registry()
@@ -297,12 +307,22 @@ impl Bond {
         Some(Self { n, mac })
     }
 
-    fn mac_for(n: u64, body: &str) -> [u8; 32] {
+    /// Public hash of the occurrence body and the interval values.
+    ///
+    /// Anyone can recompute it. A file that keeps this mac and changes an
+    /// interval does not restore.
+    fn mac_for(n: u64, body: &str, intervals: &[u128]) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(b"sim-lib-world.native-cleanup-bond.v1");
         hasher.update([0]);
         hasher.update(n.to_le_bytes());
         hasher.update(body.as_bytes());
+        hasher.update([0]);
+        let count = u64::try_from(intervals.len()).unwrap_or(u64::MAX);
+        hasher.update(count.to_le_bytes());
+        for gap in intervals {
+            hasher.update(gap.to_le_bytes());
+        }
         let digest = hasher.finalize();
         let mut mac = [0u8; 32];
         mac.copy_from_slice(&digest);
@@ -313,12 +333,13 @@ impl Bond {
         Self { n: 0, mac: [0; 32] }
     }
 
-    fn matches(&self, body: &str) -> bool {
-        registry()
-            .lock()
-            .expect("cleanup bond registry")
-            .get(&self.mac)
-            .is_some_and(|saved| saved == body)
+    fn covers(&self, body: &str, intervals: &[u128]) -> bool {
+        self.mac == Self::mac_for(self.n, body, intervals)
+            && registry()
+                .lock()
+                .expect("cleanup bond registry")
+                .get(&self.mac)
+                .is_some_and(|saved| saved == body)
     }
 }
 

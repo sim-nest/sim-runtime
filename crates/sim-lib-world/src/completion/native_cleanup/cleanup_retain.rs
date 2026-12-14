@@ -9,7 +9,8 @@
 //! under five seconds, including the bond that hold issued. A later
 //! `prove complete` restores that bond by the evidence occurrence. A
 //! missing file, a short trace, a gap at the ceiling, a different
-//! occurrence, or a bond line that does not match is not a cleanup witness.
+//! occurrence, a bond line that does not match, or a changed interval
+//! under that same bond is not a cleanup witness.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
@@ -281,6 +282,13 @@ mod tests {
                 !field(&matched, "missing").is_empty(),
                 "matched flock sealed the open log"
             );
+            rewrite_one_interval(&occurrence);
+            let altered = run(&document);
+            assert!(
+                support_9(&altered),
+                "altered intervals restored: {}",
+                field(&altered, "missing")
+            );
             for returned in [
                 &absent,
                 &short,
@@ -290,6 +298,7 @@ mod tests {
                 &zero_bond,
                 &wrong_bond,
                 &matched,
+                &altered,
             ] {
                 let missing = field(returned, "missing");
                 assert_eq!(field(returned, "domain"), "", "{missing}");
@@ -367,6 +376,25 @@ mod tests {
             panic!("occurrence missing");
         };
         assert_eq!(text, &occurrence);
+    }
+
+    fn rewrite_one_interval(occurrence: &str) {
+        let root = super::super::native_root().expect("native dir");
+        let path = root.join("cleanup-hold").join(occurrence);
+        let text = std::fs::read_to_string(&path).expect("read hold");
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        assert!(lines.len() >= 4, "hold file is short");
+        let count: usize = lines[2].parse().expect("count");
+        assert!(count >= 3, "hold did not record three intervals");
+        let original: u128 = lines[3].parse().expect("gap");
+        let replacement = if original == 1 { 2 } else { 1 };
+        assert_ne!(replacement, original);
+        assert!(replacement < super::super::NativeCleanup::silence_ceiling_ns());
+        lines[3] = replacement.to_string();
+        let mut body = lines.join("\n");
+        body.push('\n');
+        assert!(body.contains("bond "), "rewritten hold dropped the bond");
+        super::write_private(&path, body.as_bytes()).expect("rewrite");
     }
 
     fn plant(occurrence: &str, body: &str) {
