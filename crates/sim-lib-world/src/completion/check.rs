@@ -87,7 +87,11 @@ fn subject(
     if selected.final_world != evidence.final_world || selected.final_world != state.final_world {
         gaps.push(gap(11, "final-subject-mismatch"));
     }
-    if evidence.replay_digest.trim().is_empty() || evidence.replay_digest != state.replay_digest {
+    if !super::replay_accepted(
+        &state.replay_digest,
+        &evidence.replay_digest,
+        &evidence.fresh,
+    ) {
         gaps.push(gap(17, "replay-digest"));
     }
 }

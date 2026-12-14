@@ -15,7 +15,11 @@
 //! reported, and they do not decide claim 8. `derive_completion` stays
 //! pure. This command selects the recorded line and reopens the retained
 //! cleanup intervals for that occurrence. It does not take a new flock.
-//! An absent, short, or mismatched record stays an open support. Claim 25
+//! An absent, short, or mismatched record stays an open support. The two
+//! replay inputs are the fresh command's recovered token and the change
+//! sentence that token was checked against. They stay empty when those
+//! fields are missing, disagree, or are the same string. The release list
+//! and the authority transfers stay empty. Claim 25
 //! reads the stage proof recorded for this occurrence and the succession
 //! begin. It does not write that proof. A missing stage proof leaves
 //! claim 25 unproved.
@@ -88,9 +92,10 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         source_digest: source_digest.clone(),
         sibling_dependency: None,
     };
+    let (recovered, compared) = crate::completion::replay_inputs(&fresh).unwrap_or_default();
     let state = RebuiltExecution {
         final_world: world.clone(),
-        replay_digest: String::new(),
+        replay_digest: recovered,
         frontier: Vec::new(),
         continuation: None,
         second_pass_work: 0,
@@ -105,7 +110,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         roadmap,
         final_world: world,
         source_digest,
-        replay_digest: String::new(),
+        replay_digest: compared,
         admissions,
         fresh,
         releases: Vec::new(),
@@ -510,6 +515,22 @@ mod tests {
         );
         assert!(
             missing.lines().any(|line| line == "claim 20 support-9"),
+            "{missing}"
+        );
+        assert!(
+            missing.lines().all(|line| line != "claim 17 replay-digest"),
+            "{missing}"
+        );
+        assert!(
+            missing
+                .lines()
+                .any(|line| line == "claim 12 artifact-postimage"),
+            "{missing}"
+        );
+        assert!(
+            missing
+                .lines()
+                .any(|line| line == "claim 21 release-missing"),
             "{missing}"
         );
         assert!(

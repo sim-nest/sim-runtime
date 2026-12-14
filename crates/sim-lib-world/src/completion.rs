@@ -20,6 +20,7 @@
 
 mod assemble;
 mod check;
+mod fresh_replay;
 mod fresh_set;
 mod guest_entries;
 mod linux_native;
@@ -28,6 +29,7 @@ mod native_join;
 mod owner_admit;
 mod seal;
 
+pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
