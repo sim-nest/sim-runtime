@@ -42,6 +42,18 @@ impl NativeCleanup {
         !occurrence.is_empty() && self.occurrence == occurrence && self.holds()
     }
 
+    /// Heartbeat gaps, in nanoseconds, taken while the flock stayed held.
+    #[must_use]
+    pub(crate) fn intervals_ns(&self) -> &[u128] {
+        &self.intervals_ns
+    }
+
+    /// Fixed silence bound. Five seconds is the contract gap, not a sample.
+    #[must_use]
+    pub(crate) fn silence_ceiling_ns() -> u128 {
+        LIMIT_NS
+    }
+
     /// Reports whether every captured interval is strictly under five seconds.
     #[must_use]
     pub fn holds(&self) -> bool {
@@ -255,6 +267,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(test)]
 mod tests {
+    use sim_kernel::Datum;
+
     use super::observe_for;
 
     #[test]
@@ -296,6 +310,86 @@ mod tests {
             "{error}"
         );
         assert!(modeled.is_ok(), "modeled session ask failed: {modeled:?}");
+    }
+
+    #[test]
+    fn measure_hold_uses_the_shipped_command() {
+        let command = crate::WorldCommandLib::new().expect("command");
+        let argv = ["sim".to_owned(), "measure".to_owned(), "hold".to_owned()];
+        let missing = super::without_native_dir(|| crate::command::dispatch_argv(&command, &argv));
+        let error = missing.expect_err("a hidden native directory returned a hold");
+        assert!(error.contains("native flock was not held"), "{error}");
+        let measured = super::with_native_dir(|| {
+            crate::command::dispatch_argv(&command, &argv).expect("hold dispatch")
+        });
+        let Datum::Node { tag, fields } = &measured else {
+            panic!("hold record is not a node: {measured:?}");
+        };
+        assert_eq!(tag.as_qualified_str(), "world/hold-measure-v1");
+        assert_eq!(text(fields, "command"), "hold");
+        let intervals = numbers(fields, "intervals-ns");
+        assert!(intervals.len() >= 3, "flock hold recorded too few gaps");
+        let ceiling = count(fields, "ceiling-ns");
+        assert_eq!(ceiling, 5_000_000_000);
+        assert!(intervals.iter().all(|gap| *gap < ceiling));
+        let max_ns = intervals.iter().copied().max().unwrap_or(0);
+        assert_eq!(count(fields, "max-ns"), max_ns);
+        assert_eq!(
+            count(fields, "samples"),
+            u64::try_from(intervals.len()).unwrap()
+        );
+        assert!(flag(fields, "within"));
+        assert_eq!(count(fields, "effects"), 0);
+        assert_eq!(count(fields, "subprocesses"), 0);
+        assert!(flag(fields, "resident"));
+        eprintln!("hold-max-ns {max_ns}");
+    }
+
+    fn text<'a>(fields: &'a [(sim_kernel::Symbol, sim_kernel::Datum)], name: &str) -> &'a str {
+        let sim_kernel::Datum::String(value) = field(fields, name) else {
+            panic!("{name} is not text");
+        };
+        value
+    }
+
+    fn count(fields: &[(sim_kernel::Symbol, sim_kernel::Datum)], name: &str) -> u64 {
+        let sim_kernel::Datum::Number(value) = field(fields, name) else {
+            panic!("{name} is not a number");
+        };
+        value.canonical.parse().expect(name)
+    }
+
+    fn flag(fields: &[(sim_kernel::Symbol, sim_kernel::Datum)], name: &str) -> bool {
+        let sim_kernel::Datum::Bool(value) = field(fields, name) else {
+            panic!("{name} is not a bool");
+        };
+        *value
+    }
+
+    fn numbers(fields: &[(sim_kernel::Symbol, sim_kernel::Datum)], name: &str) -> Vec<u64> {
+        let sim_kernel::Datum::Vector(values) = field(fields, name) else {
+            panic!("{name} is not a vector");
+        };
+        values
+            .iter()
+            .map(|value| {
+                let sim_kernel::Datum::Number(number) = value else {
+                    panic!("{name} item is not a number");
+                };
+                number.canonical.parse().expect(name)
+            })
+            .collect()
+    }
+
+    fn field<'a>(
+        fields: &'a [(sim_kernel::Symbol, sim_kernel::Datum)],
+        name: &str,
+    ) -> &'a sim_kernel::Datum {
+        fields
+            .iter()
+            .find(|(symbol, _)| symbol.as_qualified_str() == name)
+            .map(|(_, value)| value)
+            .unwrap_or_else(|| panic!("missing {name}"))
     }
 
     #[test]
