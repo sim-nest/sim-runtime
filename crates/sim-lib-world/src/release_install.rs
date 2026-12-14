@@ -9,8 +9,8 @@
 //! file with that archive. The installer file, when it is present, has to
 //! name the same archive digest and the same file bytes. A missing installer
 //! file still hashes a `.crate` whose digest the extract's sparse cache
-//! names. That cache match does not mark the row published. The installer
-//! file does, once the archive members match the extract. A missing file,
+//! names. Publication is that cache binding of name, version, and digest.
+//! The installer file alone does not mark the row published. A missing file,
 //! a different byte, or a path that leaves the extract is a gap. The begin
 //! line is not an input.
 
@@ -64,7 +64,6 @@ fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str
         Err("absent") => None,
         Err(other) => return Err(other),
     };
-    let installer = checksum.is_some();
     let dir_name = extract
         .file_name()
         .and_then(|name| name.to_str())
@@ -103,7 +102,8 @@ fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str
         return Err("absent");
     }
     archive::matches_extract(extract, name, version, &crate_bytes)?;
-    Ok((name.to_owned(), version.to_owned(), observed, installer))
+    let published = cache_authenticates(extract, name, version, &observed);
+    Ok((name.to_owned(), version.to_owned(), observed, published))
 }
 
 fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &'static str> {
@@ -339,7 +339,7 @@ fn success(verified: &(String, String, String, bool)) -> Datum {
         ("version", verified.1.clone()),
     ];
     if verified.3 {
-        fields.push(("installer-authenticated", "file".to_owned()));
+        fields.push(("index-cksum", verified.2.clone()));
     }
     node("release-install-v1", fields)
 }
@@ -463,8 +463,8 @@ mod tests {
         assert_eq!(releases[0].name, "sim-lib-world");
         assert_eq!(releases[0].version, "0.1.37");
         assert!(
-            releases[0].registry_published,
-            "the installer file left the crate unpublished"
+            !releases[0].registry_published,
+            "a checksum file published a crate the index did not name"
         );
         assert_eq!(releases[0].source_release, digest);
         let _ = fs::remove_dir_all(
@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn a_local_index_row_does_not_publish() {
+    fn a_matching_index_publishes_and_a_different_digest_does_not() {
         let other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let (extract, digest) = plant(
             "index-flag",
@@ -502,8 +502,8 @@ mod tests {
         let different = crate::completion::verified_release(&extract);
         assert_eq!(different[0].source_release, digest);
         assert!(
-            different[0].registry_published,
-            "the installer file stayed unpublished while the index named another digest"
+            !different[0].registry_published,
+            "a checksum file published while the index named another digest"
         );
         fs::write(&index_file, nul_cache("0.1.37", &digest)).unwrap();
         assert_eq!(
@@ -511,12 +511,17 @@ mod tests {
             Some(digest.as_str()),
             "the production cache path did not yield the planted row"
         );
+        let bound = crate::completion::verified_release(&extract);
+        assert!(
+            bound[0].registry_published,
+            "a matching index left the checksum-backed crate unpublished"
+        );
         fs::remove_file(extract.join(".cargo-checksum.json")).unwrap();
         let matched = crate::completion::verified_release(&extract);
         assert_eq!(matched[0].source_release, digest);
         assert!(
-            !matched[0].registry_published,
-            "a local index row published the crate"
+            matched[0].registry_published,
+            "a matching index row left the crate unpublished"
         );
         fs::write(
             &index_file,

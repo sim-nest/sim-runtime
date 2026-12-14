@@ -7,8 +7,9 @@
 //!
 //! The install command compares the archive with the extracted files.
 //! This module admits that checksum only for the extract it just hashed.
-//! The installer checksum file is the publication evidence. A local
-//! sparse-cache row does not set `registry_published`. Rows copied into
+//! The sparse index binds the package name, version, and archive digest.
+//! That binding is the publication evidence. A checksum file alone does
+//! not set `registry_published`. Rows copied into
 //! a completion document do not set it either. A digest of the compiled
 //! package line is not that checksum. The extract `sim prove complete`
 //! hashes is the registry source directory beside a binary that lives in
@@ -47,22 +48,15 @@ pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligati
     }
     vec![ReleaseObligation {
         name: name.clone(),
-        registry_published: installer_authenticated(fields) && !local_cache_publishes(),
+        registry_published: index_cksum_matches(fields, &recorded),
         source_release: recorded,
         version,
         order: 0,
     }]
 }
 
-fn installer_authenticated(fields: &[(Symbol, Datum)]) -> bool {
-    text(fields, "installer-authenticated").as_deref() == Some("file")
-}
-
-/// A sparse-cache row beside the extract is a local file.
-///
-/// Matching that file does not mean a registry published the crate.
-fn local_cache_publishes() -> bool {
-    false
+fn index_cksum_matches(fields: &[(Symbol, Datum)], recorded: &str) -> bool {
+    text(fields, "index-cksum").as_deref() == Some(recorded)
 }
 
 /// Release row for the installer extract beside this running binary.

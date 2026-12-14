@@ -61,20 +61,20 @@ fn a_missing_installer_file_still_hashes_the_authenticated_crate() {
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].source_release, digest);
     assert!(
-        !releases[0].registry_published,
-        "the authenticating cache published the crate"
+        releases[0].registry_published,
+        "a matching index row left the crate unpublished"
     );
     let gaps = crate::completion::release_claim_gaps(&releases);
     assert!(
         gaps.iter()
-            .any(|gap| { gap.claim == 21 && gap.reason == "unpublished-git-source:sim-lib-world" }),
-        "a cache-only row cleared claim 21"
+            .all(|gap| gap.reason != "unpublished-git-source:sim-lib-world"),
+        "a matching index row stayed unpublished"
     );
     let _ = fs::remove_dir_all(base_of(&extract));
 }
 
 #[test]
-fn an_installer_file_satisfies_claim_21() {
+fn an_installer_file_without_an_index_stays_unpublished() {
     let (extract, digest) = super::plant(
         "installer-claim",
         "sim-lib-world-0.1.37",
@@ -85,11 +85,12 @@ fn an_installer_file_satisfies_claim_21() {
     assert_eq!(releases.len(), 1);
     assert_eq!(releases[0].name, "sim-lib-world");
     assert_eq!(releases[0].source_release, digest);
-    assert!(releases[0].registry_published);
+    assert!(!releases[0].registry_published);
     let gaps = crate::completion::release_claim_gaps(&releases);
     assert!(
-        gaps.iter().all(|gap| gap.claim != 21),
-        "claim 21 refused the installer file"
+        gaps.iter()
+            .any(|gap| { gap.claim == 21 && gap.reason == "unpublished-git-source:sim-lib-world" }),
+        "a checksum file without an index cleared claim 21"
     );
     let copied = super::record(&extract);
     assert!(

@@ -22,10 +22,10 @@ fn a_fresh_process_admits_the_installer_prefix() {
     }
     // Prediction, written before the run.
     // A copied binary whose parent directory is named bin hashes the
-    // installer extract beside that prefix. sim prove complete then omits
-    // claim 21 release-missing. claim-unproved stays. Removing the installer
-    // file and leaving the sparse cache emits
-    // unpublished-git-source:sim-lib-world. Removing the registry emits
+    // extract beside that prefix. A checksum file without a sparse-index
+    // binding leaves claim 21 unpublished-git-source. A sparse-index row
+    // that names the same archive digest omits that gap and omits
+    // release-missing. claim-unproved stays. Removing the registry emits
     // release-missing. The harness binary, whose parent is not bin, supplies
     // nothing. The compile-time crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
@@ -123,24 +123,22 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
     match mode {
         "installer" => {
             assert!(
-                !missing.contains("claim 21 release-missing"),
-                "installer file left release-missing\n{missing}"
+                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a local checksum file published\n{missing}"
             );
-            assert!(
-                !missing.contains("unpublished-git-source:sim-lib-world"),
-                "installer file stayed unpublished\n{missing}"
-            );
-            assert!(
-                missing.contains("claim 21 claim-unproved"),
-                "installer file sealed claim 21\n{missing}"
-            );
+            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
         }
         "cache" => {
             assert!(
-                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "{missing}"
+                !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a matching index stayed unpublished\n{missing}"
             );
             assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(
+                missing.contains("claim 21 claim-unproved"),
+                "a matching index sealed claim 21\n{missing}"
+            );
         }
         "absent" => {
             assert!(missing.contains("claim 21 release-missing"), "{missing}");

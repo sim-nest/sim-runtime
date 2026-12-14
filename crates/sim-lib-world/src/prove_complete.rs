@@ -24,8 +24,9 @@
 //! stays empty unless this process hashes the installer extract beside
 //! the running binary. That extract is the registry source directory for
 //! this crate's name and version when the binary's parent directory is
-//! named `bin`, the installer checksum matches the `.crate` bytes, and
-//! that hash is not the digest of the compiled package line. The
+//! named `bin`. The archive matches the extract. Publication requires
+//! the sparse index to bind that archive digest. The hash is not the
+//! digest of the compiled package line. The
 //! compile-time crate directory is not that extract. A binary outside
 //! `bin` supplies nothing. Rows in the document do not set that
 //! obligation. Authority transfers stay

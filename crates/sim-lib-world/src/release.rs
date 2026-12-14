@@ -11,8 +11,8 @@
 //! An installed registry extract is a separate observation. It records the
 //! crate checksum when the extracted files match the `.crate` archive and
 //! that archive's digest is the installer digest or the sparse-cache
-//! digest for the same extract. A local cache row does not mark the crate
-//! published.
+//! digest for the same extract. The sparse-cache binding of that digest
+//! marks the crate published. A checksum file alone does not.
 
 use std::collections::BTreeSet;
 
