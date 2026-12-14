@@ -44,12 +44,15 @@ pub(crate) fn run_args(args: &[String]) -> Result<Datum, WorldError> {
         [case, _] => Ok(gap(case, "unknown-case", "")),
         _ => Ok(gap("", "unknown-case", "")),
     };
-    let record = record.and_then(crate::stage_one::note_if_open)?;
-    retain_checkout_read(&record);
+    let (record, written) = match record {
+        Ok(record) => crate::stage_one::note_with_log(record)?,
+        Err(error) => return Err(error),
+    };
+    retain_checkout_read(&record, written.as_deref());
     Ok(record)
 }
 
-fn retain_checkout_read(record: &Datum) {
+fn retain_checkout_read(record: &Datum, written: Option<&str>) {
     let Datum::Node { tag, fields } = record else {
         return;
     };
@@ -62,7 +65,7 @@ fn retain_checkout_read(record: &Datum) {
     let Some(observed) = field_text(fields, "observed-sha256") else {
         return;
     };
-    crate::completion::retain_land_read(head, observed);
+    crate::completion::retain_land_read(head, observed, written);
 }
 
 fn field_text<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a str> {

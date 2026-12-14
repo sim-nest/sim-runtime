@@ -57,8 +57,8 @@ mod stage_bond;
 
 pub use stage_bond::ExecutionBond;
 pub(crate) use stage_bond::{
-    PublicationHold, begin_succession, note_if_open, observation_root, publication_is_nested,
-    publish_succession, read_succession, recorded_pairs,
+    PublicationHold, begin_succession, note_if_open, note_with_log, observation_root,
+    publication_is_nested, publish_succession, read_succession, recorded_pairs,
 };
 
 /// Points stage recording at one private native directory for this thread.

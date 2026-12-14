@@ -5,11 +5,11 @@
 
 //! Release obligation taken from hashing one installed extract.
 //!
-//! The install command compares the installer file with a later hash of
-//! the `.crate` bytes. This module admits that checksum only for the
-//! extract it just hashed. Rows copied into a completion document do not
-//! set `registry_published`. A digest of the compiled package line is not
-//! that checksum.
+//! The install command compares the archive with the extracted files.
+//! This module admits that checksum only for the extract it just hashed.
+//! Rows copied into a completion document do not set `registry_published`.
+//! A local sparse-cache row does not set it either. A digest of the
+//! compiled package line is not that checksum.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -43,111 +43,26 @@ pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligati
     }
     vec![ReleaseObligation {
         name: name.clone(),
-        registry_published: registry_cksum(&name, &version).as_deref() == Some(recorded.as_str()),
+        registry_published: accepts_local_cache(
+            crate::release::local_index_cksum(extract, &name, &version).as_deref(),
+            &recorded,
+        ),
         source_release: recorded,
         version,
         order: 0,
     }]
 }
 
-/// Registry checksum for `name` at `version` in the cargo sparse cache.
+fn accepts_local_cache(found: Option<&str>, recorded: &str) -> bool {
+    let matched = found.is_some_and(|found| found == recorded);
+    matched && local_cache_publishes()
+}
+
+/// A sparse-cache row beside the extract is a local file.
 ///
-/// The installer digest is a local observation. Publication comes from
-/// the cargo index cache already on this machine. A file written beside
-/// the extract is not that cache. Two disagreeing caches leave no
-/// checksum. A missing cache leaves no checksum.
-fn registry_cksum(name: &str, version: &str) -> Option<String> {
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cargo"))
-        })?;
-    let index_root = cargo_home.join("registry").join("index");
-    let prefix = index_prefix(name);
-    let mut found = None;
-    for entry in std::fs::read_dir(&index_root).ok()? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Some(label) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if !label.starts_with("index.crates.io-") {
-            continue;
-        }
-        let Some(cksum) = cksum_in_file(&entry.path().join(".cache").join(&prefix), name, version)
-        else {
-            continue;
-        };
-        match &found {
-            None => found = Some(cksum),
-            Some(prior) if prior != &cksum => return None,
-            Some(_) => {}
-        }
-    }
-    found
-}
-
-fn index_prefix(name: &str) -> String {
-    match name.len() {
-        0 => String::new(),
-        1 => format!("1/{name}"),
-        2 => format!("2/{name}"),
-        3 => format!("3/{}/{name}", &name[..1]),
-        _ => format!("{}/{}/{name}", &name[..2], &name[2..4]),
-    }
-}
-
-fn cksum_in_file(path: &std::path::Path, name: &str, version: &str) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > 1_048_576 {
-        return None;
-    }
-    let bytes = std::fs::read(path).ok()?;
-    if bytes.len() > 1_048_576 || !bytes.starts_with(b"\x03\x02\x00\x00\x00") {
-        return None;
-    }
-    let parts: Vec<&[u8]> = bytes[5..].split(|byte| *byte == 0).collect();
-    let mut found = None;
-    let mut index = 1;
-    while index + 1 < parts.len() {
-        let json = std::str::from_utf8(parts[index + 1]).ok()?;
-        index += 2;
-        if !json.starts_with('{') {
-            continue;
-        }
-        if json_string(json, "name") != Some(name) || json_string(json, "vers") != Some(version) {
-            continue;
-        }
-        let cksum = json_string(json, "cksum")?;
-        if !is_hex64(cksum) {
-            return None;
-        }
-        if found.replace(cksum.to_owned()).is_some() {
-            return None;
-        }
-    }
-    found
-}
-
-fn json_string<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let pattern = format!("\"{key}\"");
-    let at = line.find(&pattern)?;
-    let rest = line[at + pattern.len()..].trim_start();
-    let rest = rest.strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    if rest[..end].contains('\\') {
-        return None;
-    }
-    Some(&rest[..end])
-}
-
-fn is_hex64(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+/// Matching that file does not mean a registry published the crate.
+fn local_cache_publishes() -> bool {
+    false
 }
 
 /// Submitted release rows do not publish a crate.
@@ -286,18 +201,18 @@ mod tests {
         }
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(
-            super::cksum_in_file(&path, "sim-lib-world", "0.1.37").as_deref(),
+            crate::release::cksum_in_file(&path, "sim-lib-world", "0.1.37").as_deref(),
             Some(selected)
         );
         assert_eq!(
-            super::cksum_in_file(&path, "sim-lib-world", "0.1.36").as_deref(),
+            crate::release::cksum_in_file(&path, "sim-lib-world", "0.1.36").as_deref(),
             Some(older)
         );
         let lines = format!(
             "{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.36\",\"cksum\":\"{older}\"}}\n{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{selected}\"}}\n"
         );
         std::fs::write(&path, lines).unwrap();
-        assert!(super::cksum_in_file(&path, "sim-lib-world", "0.1.37").is_none());
+        assert!(crate::release::cksum_in_file(&path, "sim-lib-world", "0.1.37").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

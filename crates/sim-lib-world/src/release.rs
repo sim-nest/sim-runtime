@@ -9,8 +9,10 @@
 //! reading. A completed fact is omitted. Status and why read that plan.
 //! A private value is refused before it can appear in the plan.
 //! An installed registry extract is a separate observation. It records the
-//! crate checksum only when the installer file and a later hash of the
-//! `.crate` bytes are the same value.
+//! crate checksum when the extracted files match the `.crate` archive and
+//! that archive's digest is the installer digest or the sparse-cache
+//! digest for the same extract. A local cache row does not mark the crate
+//! published.
 
 use std::collections::BTreeSet;
 
@@ -24,7 +26,9 @@ use crate::service;
 #[path = "release_install.rs"]
 mod install;
 
-pub(crate) use install::{observe_compiled, record};
+#[cfg(test)]
+pub(crate) use install::cksum_in_file;
+pub(crate) use install::{local_index_cksum, observe_compiled, record};
 
 const REASON_COMPLETED: &str = "completed";
 const REASON_DIFFERS: &str = "desired-differs";

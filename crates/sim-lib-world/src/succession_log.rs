@@ -30,15 +30,24 @@ pub(crate) fn begin_succession() -> bool {
 }
 
 pub(crate) fn note_if_open(record: Datum) -> Result<Datum, crate::WorldError> {
+    note_with_log(record).map(|(record, _written)| record)
+}
+
+/// Appends `record` when the log is open and returns the text just written.
+///
+/// The written text is the succession this record belongs to. A later read
+/// of the file is a different observation: another append can land between
+/// them. Callers that bind a row to this append use the returned text.
+pub(crate) fn note_with_log(record: Datum) -> Result<(Datum, Option<String>), crate::WorldError> {
     if !log_open() || super::publication_is_nested() {
-        return Ok(record);
+        return Ok((record, None));
     }
-    if append(&record).is_none() {
+    let Some(text) = append(&record) else {
         return Err(crate::WorldError::Qualification(
             "succession-record".to_owned(),
         ));
-    }
-    Ok(record)
+    };
+    Ok((record, Some(text)))
 }
 
 pub(crate) fn publish_succession(record: &Datum) -> Option<String> {

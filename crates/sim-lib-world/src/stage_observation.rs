@@ -260,7 +260,9 @@ pub(super) const SUCCESSION_LIMIT: u64 = 65_536;
 
 #[path = "succession_log.rs"]
 mod succession_log;
-pub(super) use succession_log::{begin_succession, note_if_open, publish_succession};
+pub(super) use succession_log::{
+    begin_succession, note_if_open, note_with_log, publish_succession,
+};
 
 thread_local! {
     static SUCCESSION: RefCell<Option<String>> = const { RefCell::new(None) };

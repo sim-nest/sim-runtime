@@ -6,11 +6,16 @@
 //! Artifact postimage taken from the land command's second file read.
 //!
 //! The land command opens the checkout file again and stores that hash
-//! in the native directory. Completion reads the store when the succession
-//! log hashes to the selected occurrence. A completion document that
-//! repeats the hash strings did not perform the open, so that list stays
-//! empty.
+//! in the native directory. The stored occurrence is the succession text
+//! the land append wrote. Completion returns that row when the live log
+//! hashes to the selected occurrence and the stored occurrence is still a
+//! newline-terminated prefix of that log. A later append on the same log
+//! keeps the row. A different log does not. Two agreeing reads of one
+//! owner are one artifact. Disagreeing reads of one owner are omitted.
+//! A completion document that repeats the hash strings did not perform
+//! the open, so that list stays empty.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -33,8 +38,14 @@ pub(crate) fn land_artifacts(bundle: &Datum) -> Vec<ArtifactPostimage> {
     Vec::new()
 }
 
-/// Remembers one second read the land command just performed.
-pub(crate) fn retain_land_read(owner: &str, postimage: &str) {
+/// Remembers one second read against the succession text `written`.
+///
+/// `written` is the log the land append just published. Reading the file
+/// again would bind the row to whatever the log says at that later moment.
+pub(crate) fn retain_land_read(owner: &str, postimage: &str, written: Option<&str>) {
+    let Some(log) = written else {
+        return;
+    };
     if !is_head(owner) || !is_hex(postimage, 64) {
         return;
     }
@@ -48,10 +59,7 @@ pub(crate) fn retain_land_read(owner: &str, postimage: &str) {
     if path_is_unsafe(&path) {
         return;
     }
-    let Some(log) = crate::stage_one::read_succession() else {
-        return;
-    };
-    let occurrence = crate::succeed::occurrence_of(&log);
+    let occurrence = crate::succeed::occurrence_of(log);
     if !is_hex(&occurrence, 64) {
         return;
     }
@@ -81,11 +89,40 @@ pub(crate) fn artifacts_for_occurrence(occurrence: &str) -> Vec<ArtifactPostimag
     let Some(root) = crate::stage_one::observation_root() else {
         return Vec::new();
     };
-    read_rows(&root.join(STORE))
+    let mut chosen: BTreeMap<String, String> = BTreeMap::new();
+    let mut blocked = BTreeSet::new();
+    for (seen, owner, postimage) in read_rows(&root.join(STORE)) {
+        if !prefix_occurrence(&log, &seen) || blocked.contains(&owner) {
+            continue;
+        }
+        if let Some(prior) = chosen.get(&owner) {
+            if prior != &postimage {
+                chosen.remove(&owner);
+                blocked.insert(owner);
+            }
+            continue;
+        }
+        chosen.insert(owner, postimage);
+    }
+    chosen
         .into_iter()
-        .filter(|(seen, _, _)| seen == occurrence)
-        .map(|(_, owner, postimage)| ArtifactPostimage { owner, postimage })
+        .map(|(owner, postimage)| ArtifactPostimage { owner, postimage })
         .collect()
+}
+
+fn prefix_occurrence(log: &str, stored: &str) -> bool {
+    let bytes = log.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() {
+        let Some(rel) = bytes[end..].iter().position(|byte| *byte == b'\n') else {
+            return false;
+        };
+        end += rel + 1;
+        if crate::succeed::occurrence_of(&log[..end]) == stored {
+            return true;
+        }
+    }
+    false
 }
 
 fn read_rows(path: &Path) -> Vec<(String, String, String)> {

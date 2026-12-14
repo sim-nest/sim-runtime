@@ -14,7 +14,8 @@
 //! effect counts leave the gap open. A missing
 //! native directory leaves it open. Five seconds of silence while the flock
 //! stays held leaves it open. An absent, short, or mismatched record leaves
-//! it open. A changed interval under the same bond mac leaves it open.
+//! it open. A changed interval leaves it open, whether the file keeps the
+//! old mac or carries a new mac for the replacement intervals.
 
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
@@ -223,7 +224,7 @@ fn live_measured(occurrence: &str) -> Option<NativeCleanup> {
 #[must_use]
 pub(crate) fn cleanup_for(occurrence: &str) -> Option<NativeCleanup> {
     if let Some(live) = live_measured(occurrence) {
-        if reopen_recorded(occurrence).is_some() {
+        if reopen_recorded(occurrence).is_some_and(|reopened| same_measurement(&live, &reopened)) {
             return Some(live);
         }
         forget_measured(occurrence);
@@ -233,6 +234,15 @@ pub(crate) fn cleanup_for(occurrence: &str) -> Option<NativeCleanup> {
     observe_hold(occurrence, Duration::ZERO)
         .ok()
         .filter(NativeCleanup::holds)
+}
+
+fn same_measurement(live: &NativeCleanup, reopened: &NativeCleanup) -> bool {
+    live.intervals_ns == reopened.intervals_ns
+        && live.bond.n == reopened.bond.n
+        && live.bond.mac == reopened.bond.mac
+        && reopened
+            .bond
+            .covers(&reopened.body(), &reopened.intervals_ns)
 }
 
 /// Reopens the retained flock for `occurrence`.
@@ -537,6 +547,57 @@ mod tests {
             assert!(live.holds(), "the measuring process dropped the hold");
             let reopened = super::reopen_recorded(&occurrence).expect("retained file");
             assert!(!reopened.holds(), "a reopened file measured the hold");
+        });
+    }
+
+    #[test]
+    fn a_rewritten_valid_bond_does_not_reuse_the_live_hold() {
+        let occurrence = format!("rewrite-bond-{}", std::process::id());
+        super::with_native_dir(|| {
+            let live = super::observe_for(&occurrence).expect("hold");
+            assert!(
+                super::cleanup_for(&occurrence).is_some_and(|trace| trace.holds()),
+                "the measuring process dropped the hold"
+            );
+            let root = super::native_root().expect("native dir");
+            let path = root.join("cleanup-hold").join(&occurrence);
+            let text = std::fs::read_to_string(&path).expect("hold file");
+            let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            let count: usize = lines[2].parse().expect("count");
+            let original: u128 = lines[3].parse().expect("gap");
+            let replacement = if original == 1 { 2 } else { 1 };
+            assert_ne!(replacement, original);
+            assert!(replacement < super::NativeCleanup::silence_ceiling_ns());
+            lines[3] = replacement.to_string();
+            let intervals: Vec<u128> = lines[3..3 + count]
+                .iter()
+                .map(|line| line.parse().expect("interval"))
+                .collect();
+            let bond_line = lines[3 + count].clone();
+            let mut parts = bond_line.split(' ');
+            assert_eq!(parts.next(), Some("bond"));
+            let n: u64 = parts.next().expect("bond n").parse().expect("bond n");
+            let mac = super::Bond::mac_for(n, &live.body(), &intervals);
+            let mac_hex: String = mac.iter().map(|byte| format!("{byte:02x}")).collect();
+            lines[3 + count] = format!("bond {n} {mac_hex}");
+            let mut rewritten = lines.join("\n");
+            rewritten.push('\n');
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&path)
+                .expect("rewrite");
+            file.write_all(rewritten.as_bytes()).expect("write");
+            file.sync_all().expect("sync");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
+            assert!(
+                super::cleanup_for(&occurrence).is_none(),
+                "a rewritten bond reused the live hold"
+            );
         });
     }
 

@@ -13,7 +13,7 @@ use sim_kernel::{Datum, Symbol};
 fn the_land_command_keeps_the_second_read_for_this_succession() {
     let root = crate::converge::native_store::private_hold_dir();
     let _clear = Clear(root.clone());
-    crate::stage_one::set_stage_observation_root(Some(root));
+    crate::stage_one::set_stage_observation_root(Some(root.clone()));
     assert!(crate::stage_one::begin_succession());
     crate::stage_one::publish_succession(&succession_row()).expect("succession");
     let repo = super::repo("retain-read");
@@ -42,10 +42,27 @@ fn the_land_command_keeps_the_second_read_for_this_succession() {
     let later_log = crate::stage_one::read_succession().expect("later log");
     let later = crate::succeed::occurrence_of(&later_log);
     assert_ne!(later, first);
-    assert!(
-        crate::completion::artifacts_for_occurrence(&later).is_empty(),
-        "a later succession inherited the earlier land read"
+    let kept = crate::completion::artifacts_for_occurrence(&later);
+    assert_eq!(
+        kept.len(),
+        1,
+        "a later append on this log dropped the land read"
     );
+    assert_eq!(kept[0].owner, super::text(&landed, "head"));
+    assert_eq!(kept[0].postimage, super::text(&landed, "observed-sha256"));
+    assert!(crate::completion::artifacts_for_occurrence(&first).is_empty());
+    let elsewhere = crate::converge::native_store::private_hold_dir();
+    crate::stage_one::set_stage_observation_root(Some(elsewhere.clone()));
+    assert!(crate::stage_one::begin_succession());
+    crate::stage_one::publish_succession(&later_row()).expect("other log");
+    let other_log = crate::stage_one::read_succession().expect("other log");
+    let other_occurrence = crate::succeed::occurrence_of(&other_log);
+    assert!(
+        crate::completion::artifacts_for_occurrence(&other_occurrence).is_empty(),
+        "a different log saw the land read"
+    );
+    crate::stage_one::set_stage_observation_root(Some(root.clone()));
+    let _ = std::fs::remove_dir_all(&elsewhere);
     let again = super::land(&repo);
     assert_eq!(
         super::tag(&again),

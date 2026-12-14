@@ -5,17 +5,27 @@
 
 //! Installed registry checksum for the crate this process was built from.
 //!
-//! The installer file stores the checksum it verified. This observation
-//! hashes the `.crate` bytes again and hashes each listed file. A success
-//! row stores both hashes only when every one of them is that same
-//! lowercase digest. A missing file, a different byte, or a path that
-//! leaves the extract is a gap. The begin line is not an input.
+//! The observation hashes the sibling `.crate` and compares every extracted
+//! file with that archive. The installer file, when it is present, has to
+//! name the same archive digest and the same file bytes. A missing installer
+//! file still hashes a `.crate` whose digest the extract's sparse cache
+//! names. A missing file, a different byte, or a path that leaves the
+//! extract is a gap. The begin line is not an input.
 
 use std::fs;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
+
+#[path = "release_archive.rs"]
+mod archive;
+#[path = "release_index.rs"]
+mod index;
+
+#[cfg(test)]
+pub(crate) use index::cksum_in_file;
+pub(crate) use index::local_index_cksum;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 1024;
@@ -46,43 +56,68 @@ fn verify(extract: &Path) -> Result<(String, String, String), &'static str> {
     if !meta.file_type().is_dir() {
         return Err("escape");
     }
-    let parsed = parse_checksum(&read_file(&extract.join(".cargo-checksum.json"))?)?;
-    for (rel, expected) in &parsed.files {
-        let bytes = read_listed(&extract.join(rel))?;
-        if sha256(&bytes) != *expected {
-            return Err("checksum-mismatch");
-        }
-    }
+    let checksum = match read_file(&extract.join(".cargo-checksum.json")) {
+        Ok(bytes) => Some(bytes),
+        Err("absent") => None,
+        Err(other) => return Err(other),
+    };
     let dir_name = extract
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("bound")?;
+    let crate_bytes = match sibling_crate(extract, dir_name) {
+        Ok(path) => match read_file(&path) {
+            Ok(bytes) => Some(bytes),
+            Err("absent") => None,
+            Err(other) => return Err(other),
+        },
+        Err(reason) => return Err(reason),
+    };
+    if checksum.is_none() && crate_bytes.is_none() {
+        return Err("absent");
+    }
+    let crate_bytes = crate_bytes.ok_or("absent")?;
     let (name, version) = split_name_version(dir_name).ok_or("bound")?;
     let manifest = fs::read_to_string(extract.join("Cargo.toml")).map_err(|_| "absent")?;
     let (manifest_name, manifest_version) = cargo_identity(&manifest).ok_or("bound")?;
     if manifest_name != name || manifest_version != version {
         return Err("checksum-mismatch");
     }
-    let index = extract.parent().ok_or("bound")?;
-    let src = index.parent().ok_or("bound")?;
-    if src.file_name().and_then(|name| name.to_str()) != Some("src") {
-        return Err("bound");
+    let observed = sha256(&crate_bytes);
+    if let Some(bytes) = checksum {
+        let parsed = parse_checksum(&bytes)?;
+        if parsed.package != observed {
+            return Err("checksum-mismatch");
+        }
+        for (rel, expected) in &parsed.files {
+            let file_bytes = read_listed(&extract.join(rel))?;
+            if sha256(&file_bytes) != *expected {
+                return Err("checksum-mismatch");
+            }
+        }
+    } else if !cache_authenticates(extract, name, version, &observed) {
+        return Err("absent");
     }
-    let registry = src.parent().ok_or("bound")?;
+    archive::matches_extract(extract, name, version, &crate_bytes)?;
+    Ok((name.to_owned(), version.to_owned(), observed))
+}
+
+fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &'static str> {
+    let index = extract.parent().ok_or("absent")?;
+    let src = index.parent().ok_or("absent")?;
+    if src.file_name().and_then(|name| name.to_str()) != Some("src") {
+        return Err("absent");
+    }
+    let registry = src.parent().ok_or("absent")?;
     let index_name = index.file_name().ok_or("bound")?;
-    let crate_path = registry
+    Ok(registry
         .join("cache")
         .join(index_name)
-        .join(format!("{dir_name}.crate"));
-    let crate_bytes = match read_file(&crate_path) {
-        Err("absent") => return Err("absent"),
-        other => other?,
-    };
-    let observed = sha256(&crate_bytes);
-    if observed != parsed.package {
-        return Err("checksum-mismatch");
-    }
-    Ok((name.to_owned(), version.to_owned(), observed))
+        .join(format!("{dir_name}.crate")))
+}
+
+fn cache_authenticates(extract: &Path, name: &str, version: &str, observed: &str) -> bool {
+    index::local_index_cksum(extract, name, version).as_deref() == Some(observed)
 }
 
 fn read_listed(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -322,6 +357,10 @@ fn node(tag: &str, fields: Vec<(&str, String)>) -> Datum {
 }
 
 #[cfg(test)]
+#[path = "release_crate_pack.rs"]
+mod crate_pack;
+
+#[cfg(test)]
 mod tests {
     use std::fs;
     use std::path::PathBuf;
@@ -335,9 +374,8 @@ mod tests {
         label: &str,
         dir_name: &str,
         file_body: &[u8],
-        crate_body: &[u8],
-        package: &str,
-    ) -> PathBuf {
+        package: Option<&str>,
+    ) -> (PathBuf, String) {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/lc11-release-install")
             .join(label);
@@ -352,8 +390,18 @@ mod tests {
         );
         fs::write(extract.join("Cargo.toml"), &manifest).unwrap();
         fs::write(extract.join("src/lib.rs"), file_body).unwrap();
+        let archive = super::crate_pack::gzip_tar(
+            name,
+            version,
+            &[
+                ("Cargo.toml", manifest.as_bytes()),
+                ("src/lib.rs", file_body),
+            ],
+        );
+        let digest = sha256(&archive);
+        let package_hash = package.unwrap_or(digest.as_str());
         let files = format!(
-            "{{\"files\":{{\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"}},\"package\":\"{package}\"}}",
+            "{{\"files\":{{\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"}},\"package\":\"{package_hash}\"}}",
             sha256(manifest.as_bytes()),
             sha256(file_body)
         );
@@ -362,10 +410,10 @@ mod tests {
             base.join("registry/cache")
                 .join(index)
                 .join(format!("{dir_name}.crate")),
-            crate_body,
+            &archive,
         )
         .unwrap();
-        extract
+        (extract, digest)
     }
 
     fn text(record: &sim_kernel::Datum, name: &str) -> String {
@@ -388,14 +436,11 @@ mod tests {
 
     #[test]
     fn agreeing_crate_bytes_keep_the_installer_checksum() {
-        let crate_body = b"crate-bytes-v1";
-        let digest = sha256(crate_body);
-        let extract = plant(
+        let (extract, digest) = plant(
             "agree",
             "sim-lib-world-0.1.37",
             b"pub fn marker() {}\n",
-            crate_body,
-            &digest,
+            None,
         );
         let row = record(&extract);
         assert_eq!(text(&row, "name"), "sim-lib-world");
@@ -430,17 +475,14 @@ mod tests {
 
     #[test]
     fn a_local_index_row_does_not_publish() {
-        let crate_body = b"crate-bytes-v1";
-        let digest = sha256(crate_body);
         let other = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        assert_ne!(digest, other);
-        let extract = plant(
+        let (extract, digest) = plant(
             "index-flag",
             "sim-lib-world-0.1.37",
             b"pub fn marker() {}\n",
-            crate_body,
-            &digest,
+            None,
         );
+        assert_ne!(digest, other);
         let index = extract
             .parent()
             .unwrap()
@@ -448,29 +490,33 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join("index/index.crates.io-test/si/m-");
+            .join("index/index.crates.io-test/.cache/si/m-");
         fs::create_dir_all(&index).unwrap();
         let index_file = index.join("sim-lib-world");
-        fs::write(
-            &index_file,
-            format!("{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{other}\"}}\n"),
-        )
-        .unwrap();
+        fs::write(&index_file, nul_cache("0.1.37", other)).unwrap();
         let different = crate::completion::verified_release(&extract);
         assert_eq!(different[0].source_release, digest);
         assert!(!different[0].registry_published);
-        fs::write(
-            &index_file,
-            format!(
-                "{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.36\",\"cksum\":\"{digest}\"}}\n{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{digest}\"}}\n"
-            ),
-        )
-        .unwrap();
+        fs::write(&index_file, nul_cache("0.1.37", &digest)).unwrap();
+        assert_eq!(
+            crate::release::local_index_cksum(&extract, "sim-lib-world", "0.1.37").as_deref(),
+            Some(digest.as_str()),
+            "the production cache path did not yield the planted row"
+        );
         let matched = crate::completion::verified_release(&extract);
         assert_eq!(matched[0].source_release, digest);
         assert!(
             !matched[0].registry_published,
             "a local index row published the crate"
+        );
+        fs::write(
+            &index_file,
+            format!("{{\"name\":\"sim-lib-world\",\"vers\":\"0.1.37\",\"cksum\":\"{digest}\"}}\n"),
+        )
+        .unwrap();
+        assert!(
+            crate::release::local_index_cksum(&extract, "sim-lib-world", "0.1.37").is_none(),
+            "a newline file was accepted as the sparse cache"
         );
         let _ = fs::remove_dir_all(
             extract
@@ -487,12 +533,11 @@ mod tests {
 
     #[test]
     fn a_changed_crate_file_is_not_the_recorded_checksum() {
-        let extract = plant(
+        let (extract, _digest) = plant(
             "changed",
             "sim-lib-world-0.1.37",
             b"pub fn marker() {}\n",
-            b"crate-bytes-v1",
-            &sha256(b"crate-bytes-other"),
+            Some(&sha256(b"crate-bytes-other")),
         );
         let row = record(&extract);
         assert_eq!(row_tag(&row), "world/release-install-gap-v1");
@@ -511,13 +556,11 @@ mod tests {
 
     #[test]
     fn a_changed_source_file_is_not_the_recorded_checksum() {
-        let crate_body = b"crate-bytes-v1";
-        let extract = plant(
+        let (extract, _digest) = plant(
             "source",
             "sim-lib-world-0.1.37",
             b"pub fn marker() {}\n",
-            crate_body,
-            &sha256(crate_body),
+            None,
         );
         fs::write(extract.join("src/lib.rs"), b"changed\n").unwrap();
         let row = record(&extract);
@@ -542,15 +585,7 @@ mod tests {
 
     #[test]
     fn another_package_does_not_become_this_crate() {
-        let crate_body = b"widget-bytes";
-        let digest = sha256(crate_body);
-        let extract = plant(
-            "widget",
-            "widget-1.0.0",
-            b"pub fn widget() {}\n",
-            crate_body,
-            &digest,
-        );
+        let (extract, _digest) = plant("widget", "widget-1.0.0", b"pub fn widget() {}\n", None);
         let row = record(&extract);
         assert_eq!(text(&row, "name"), "widget");
         let log = format!("{}\n{}\n", render(&row), render(&row));
@@ -595,4 +630,18 @@ version = \"0.1.38\"
         };
         tag.as_qualified_str().to_owned()
     }
+
+    fn nul_cache(version: &str, cksum: &str) -> Vec<u8> {
+        let mut bytes = b"\x03\x02\x00\x00\x00etag: \"unit\"\0".to_vec();
+        bytes.extend(version.as_bytes());
+        bytes.push(0);
+        let json =
+            format!("{{\"name\":\"sim-lib-world\",\"vers\":\"{version}\",\"cksum\":\"{cksum}\"}}");
+        bytes.extend(json.as_bytes());
+        bytes.push(0);
+        bytes
+    }
+
+    #[path = "release_install_bind_tests.rs"]
+    mod bind;
 }
