@@ -39,16 +39,16 @@ fn the_checkout_keeps_a_foreign_edit_and_the_second_call_writes_nothing() {
     assert_eq!(text(&first, "head"), head);
     assert_eq!(number(&first, "writes"), 1);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
-    assert_eq!(
-        text(&first, "postimage-sha256"),
-        sha(&fs::read(repo.join("src/a.txt")).unwrap())
-    );
+    let file_hash = sha(&fs::read(repo.join("src/a.txt")).unwrap());
+    assert_eq!(text(&first, "postimage-sha256"), file_hash);
+    assert_eq!(text(&first, "observed-sha256"), file_hash);
     assert_eq!(fs::read(repo.join("dirt.txt")).unwrap(), b"keep\n");
     assert_eq!(fs::read(repo.join("generated/out.txt")).unwrap(), b"gen\n");
     assert_eq!(rev_parse(&repo), head);
     assert_eq!(commit_count(&repo), commits);
     let second = land(&repo);
     assert_eq!(text(&second, "reason"), "already-landed");
+    assert_eq!(text(&second, "observed-sha256"), file_hash);
     assert_eq!(number(&second, "writes"), 0);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nC\n");
     assert_eq!(rev_parse(&repo), head);
@@ -527,6 +527,23 @@ fn a_non_utf8_private_marker_is_not_truncated() {
     assert_eq!(fs::read(repo.join("src/.land-partial")).unwrap(), partial);
     assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     retire(&repo);
+}
+
+#[test]
+fn a_changed_file_after_publish_is_not_the_observed_read() {
+    let repo = repo("observe");
+    write(&repo, "src/a.txt", b"A\nb\nc\n");
+    super::fd::arm_interval(super::fd::Interval::BeforeObserve, rewrite_source);
+    let record = land(&repo);
+    super::fd::clear_interval();
+    assert_eq!(tag(&record), "world/land-checkout-gap-v1");
+    assert_eq!(text(&record, "reason"), "observed-mismatch");
+    assert_eq!(fs::read(repo.join("src/a.txt")).unwrap(), b"x\n");
+    retire(&repo);
+}
+
+fn rewrite_source(root: &Path) {
+    fs::write(root.join("src/a.txt"), b"x\n").unwrap();
 }
 
 fn repo(name: &str) -> PathBuf {

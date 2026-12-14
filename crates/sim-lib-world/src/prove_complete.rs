@@ -18,8 +18,10 @@
 //! An absent, short, or mismatched record stays an open support. The two
 //! replay inputs are the fresh command's recovered token and the change
 //! sentence that token was checked against. They stay empty when those
-//! fields are missing, disagree, or are the same string. The release list
-//! and the authority transfers stay empty. Claim 25
+//! fields are missing, disagree, or are the same string. The artifact
+//! list stays empty unless both land rows store an observed file hash
+//! equal to the custody postimage. The release list and the authority
+//! transfers stay empty. Claim 25
 //! reads the stage proof recorded for this occurrence and the succession
 //! begin. It does not write that proof. A missing stage proof leaves
 //! claim 25 unproved.
@@ -101,7 +103,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         second_pass_work: 0,
         leases: Vec::new(),
         uncertain_effects: Vec::new(),
-        artifacts: Vec::new(),
+        artifacts: crate::completion::land_artifacts(&fresh),
     };
     let evidence = EvidenceCatalog {
         id: EvidenceSetId {

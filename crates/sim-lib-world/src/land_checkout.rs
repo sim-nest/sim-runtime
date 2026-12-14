@@ -19,7 +19,9 @@
 //! the first mutation and leaves names, bytes, and permissions untouched.
 //! The lock file is created with the checkout. An admitted call holds it
 //! through the final read-back. The result hashes the bytes read back under that
-//! hold, including a second call that writes nothing. The caller path is not
+//! hold, including a second call that writes nothing. It then opens `src/a.txt`
+//! again and stores that hash as `observed-sha256`. A different byte is a gap.
+//! The caller path is not
 //! replaced by a canonical path. The call does not create a git commit. An
 //! interrupt classifies a partial name and leaves the worktree bytes in
 //! place. A symlink is not followed, including a symlink root written with a
@@ -409,6 +411,10 @@ fn success(
     reason: &str,
     writes: u64,
 ) -> Result<Datum, WorldError> {
+    let observed = match observe_file(seen, postimage) {
+        Ok(bytes) => bytes,
+        Err(reason) => return gap(&seen.head, reason, &seen.head, writes),
+    };
     node(
         "land-checkout-v1",
         vec![
@@ -418,11 +424,31 @@ fn success(
             ("generated-sha256", text(&digest(seen.generated.as_deref()))),
             ("git-commit", text("absent")),
             ("head", text(&seen.head)),
+            ("observed-sha256", text(&digest(Some(&observed)))),
             ("postimage-sha256", text(&digest(Some(postimage)))),
             ("reason", text(reason)),
             ("writes", query::count_datum(writes)),
         ],
     )
+}
+
+fn observe_file(seen: &Observed, postimage: &[u8]) -> Result<Vec<u8>, &'static str> {
+    fd::fire(&seen.root, fd::Interval::BeforeObserve);
+    let bytes = match fd::read_rel(&seen.tree, "src/a.txt", &[]) {
+        Ok(fd::Rel::Bytes(bytes)) => bytes,
+        Ok(_) => return Err("bound"),
+        Err(Stop::Escape) => return Err("symlink-escape"),
+        Err(Stop::Alias) => return Err("hardlink-escape"),
+        Err(Stop::Leak) => return Err("private-leakage"),
+        Err(_) => return Err("bound"),
+    };
+    if private_bytes(&bytes) {
+        return Err("private-leakage");
+    }
+    if bytes != postimage {
+        return Err("observed-mismatch");
+    }
+    Ok(bytes)
 }
 
 fn gap(head: &str, reason: &str, evidence: &str, writes: u64) -> Result<Datum, WorldError> {
