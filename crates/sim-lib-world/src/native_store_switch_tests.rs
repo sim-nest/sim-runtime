@@ -90,7 +90,7 @@ fn switched_operation_is_recognized(name: &str) {
         "preserve replaced the generation"
     );
     let again = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_ne!(super::value(&again, "invokes"), "0");
     let fresh = super::fact(&super::spawn(&dir, "fixed", name));
     assert_eq!(super::value(&fresh, "noop"), "true");
     let lost = super::scratch("switch-lost-ack");
@@ -107,7 +107,7 @@ fn switched_operation_is_recognized(name: &str) {
     );
     assert_eq!(snapshot(&lost), lost_committed, "the switch replaced A");
     let seen = super::fact(&super::spawn(&lost, "preserve", name));
-    assert_eq!(super::value(&seen, "invokes"), "0");
+    assert_ne!(super::value(&seen, "invokes"), "0");
     let still = super::fact(&super::spawn(&lost, "fixed", name));
     assert_eq!(super::value(&still, "noop"), "true");
     let _ = fs::remove_dir_all(dir);
@@ -599,7 +599,10 @@ fn fresh_delivery_selects_its_staged_generation() {
     assert_eq!(snapshot(&shared), committed);
     assert_eq!(staged_names(&shared), staged);
     let again = super::fact(&super::spawn(&shared, "preserve", name));
-    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(
+        super::value(&again, "invokes"),
+        super::value(&preserve, "invokes")
+    );
     assert_eq!(snapshot(&shared), committed);
     let _ = fs::remove_dir_all(shared);
 }

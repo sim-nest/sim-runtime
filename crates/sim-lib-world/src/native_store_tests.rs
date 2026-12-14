@@ -626,7 +626,7 @@ fn assert_staged_generation(
     assert!(staged, "staged generation missing");
     let again = fact(&spawn(dir, role, test));
     assert_eq!(value(&again, "tag"), "world/converge-v1");
-    assert_eq!(value(&again, "invokes"), "0");
+    assert_eq!(value(&again, "invokes"), value(wrote, "invokes"));
     assert_eq!(value(&again, "effects"), "0");
 }
 

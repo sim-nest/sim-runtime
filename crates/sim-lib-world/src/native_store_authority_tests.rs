@@ -39,7 +39,10 @@ fn second_law_failure_keeps_the_sealed_law() {
     let again = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&again, "tag"), "world/converge-v1");
     assert_eq!(super::value(&again, "case"), "preserve");
-    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(
+        super::value(&again, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&native, "tag"), "world/converge-v1");

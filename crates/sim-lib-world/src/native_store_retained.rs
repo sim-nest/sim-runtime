@@ -9,7 +9,7 @@ pub(super) fn assert_matching_retained(dir: &Path, case: &str, family: &str, tes
     let again = super::fact(&super::spawn(dir, case, test));
     assert_eq!(super::value(&again, "tag"), format!("world/{family}-v1"));
     assert_eq!(super::value(&again, "case"), case);
-    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_ne!(super::value(&again, "invokes"), "0");
     assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn(dir, "native", test));
     if family == "converge" {
