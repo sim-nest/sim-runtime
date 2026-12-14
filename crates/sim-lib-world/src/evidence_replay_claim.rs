@@ -5,16 +5,16 @@
 
 //! Claim 18 admission for the replay record.
 //!
-//! The two byte sequences are the replay case, reason, head, corrupt flag,
-//! and record count retained from the replay record and the compiled replay
-//! law. A mismatch is not stamped passing. The subject is the occurrence.
-//! The result is `completion/claim-18`. This module does not admit claims
-//! 19 through 25 and does not read the journal export, the warm marks, the
-//! seal count, the host counters, the profile tokens, the image counts, the
-//! quiet counters, the fresh line, the recovery record, the second-pass
-//! line, the stage observation, a stage log line, the protected-use line,
-//! the delivery line, the land pair, the closure, or the package line. It
-//! does not clear `claim 20 support-9`.
+//! The two byte sequences are the replay line this function reads from the
+//! replay records and the compiled replay law it holds. The caller does not
+//! supply either sequence. A mismatch is not stamped passing. The subject
+//! is the occurrence. The result is `completion/claim-18`. This module does
+//! not admit claims 19 through 25 and does not read the journal export, the
+//! warm marks, the seal count, the host counters, the profile tokens, the
+//! image counts, the quiet counters, the fresh line, the recovery record,
+//! the second-pass line, the stage observation, a stage log line, the
+//! protected-use line, the delivery line, the land pair, the closure, or
+//! the package line. It does not clear `claim 20 support-9`.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +22,7 @@ use sim_conformance_evidence::{
     CheckScopeId, CheckedSubjectId, CheckerReceipt, CheckerReceiptId, EvidenceGrade, PolicyId,
     RevocationStatus,
 };
+use sim_kernel::{Datum, Symbol};
 use sim_lib_roadmap_runner::{
     DiscoveredDefinition, EvidenceClaim, ProofCatalog, ProofError, ProofLeaf,
     RetainedCheckerReceipt,
@@ -41,20 +42,25 @@ pub(crate) struct AdmittedReplay {
     pub checks: CheckerCatalog,
 }
 
-/// Admits claim 18 when `retained` and `expected` are the same replay line.
+/// Admits claim 18 when the replay records match this function's law.
+///
+/// The retained line and the compiled law are read here. A caller cannot
+/// supply either byte sequence. A missing replay row, a gap, a disagreement,
+/// or a different line is refused. Passing `seal 2` twice is not this
+/// admission.
 ///
 /// # Errors
-/// Returns an error when the bytes differ, the source deck is refused, or
-/// the catalog will not reuse the receipt.
-pub(crate) fn admit(
-    occurrence: &str,
-    retained: &[u8],
-    expected: &[u8],
-) -> Result<AdmittedReplay, ProofError> {
-    if retained.is_empty() || retained != expected {
+/// Returns an error when the replay records do not match the law, the
+/// source deck is refused, or the catalog will not reuse the receipt.
+pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedReplay, ProofError> {
+    let Some(retained) = retained_line(bundle) else {
+        return Err(ProofError::Refused("replay"));
+    };
+    let expected = law_line();
+    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("replay"));
     }
-    let storage = sha256_hex(expected);
+    let storage = sha256_hex(expected.as_bytes());
     let source = source_deck(&storage);
     let row = replay_row(&source, &storage)?;
     let subject: CheckedSubjectId = super::super::sid(occurrence)?;
@@ -62,8 +68,8 @@ pub(crate) fn admit(
     let policy: PolicyId = super::super::sid("policy/catalog")?;
     let leaf = ProofLeaf::ArtifactEquality {
         name: PROOF.into(),
-        left: retained.to_vec(),
-        right: expected.to_vec(),
+        left: retained.as_bytes().to_vec(),
+        right: expected.as_bytes().to_vec(),
     };
     let selected = [&row];
     let template = claim(
@@ -128,6 +134,99 @@ pub(crate) fn admit(
             owners: BTreeMap::new(),
         },
     })
+}
+
+/// Replay line read from the replay records, before the law comparison.
+///
+/// Every row must be `world/journal-replay-v1`. Rows that disagree, a gap,
+/// or a line this law will not hold return nothing. This function does not
+/// call the journal command and does not read a seal count.
+pub(crate) fn retained_line(bundle: &Datum) -> Option<String> {
+    let fields = node_fields(bundle, "world/linux-native-v1")?;
+    let Datum::Vector(rows) = field(fields, "replay")? else {
+        return None;
+    };
+    if rows.is_empty() {
+        return None;
+    }
+    let mut retained = None;
+    for record in rows {
+        let row = node_fields(record, "world/journal-replay-v1")?;
+        let line = observed_line(row)?;
+        if retained.as_ref().is_some_and(|kept| kept != &line) {
+            return None;
+        }
+        retained = Some(line);
+    }
+    retained
+}
+
+/// Compiled replay law. This is not read from a replay record.
+pub(crate) fn law_line() -> String {
+    "replay reopened matched refused records 2".to_owned()
+}
+
+fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {
+    let case = string_field(row, "case")?;
+    let reason = string_field(row, "reason")?;
+    let head = string_field(row, "head")?;
+    let corrupt = string_field(row, "corrupt")?;
+    let records = count_text(row, "records")?;
+    if !plain_token(&case) || !plain_token(&reason) || !plain_token(&head) || !plain_token(&corrupt)
+    {
+        return None;
+    }
+    Some(format!(
+        "{case} {reason} {head} {corrupt} records {records}"
+    ))
+}
+
+fn plain_token(token: &str) -> bool {
+    !token.is_empty()
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b';')
+}
+
+fn count_text(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::Number(value) => {
+            let token = value.canonical.as_str();
+            if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            Some(token.to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
+    match record {
+        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
+        _ => None,
+    }
+}
+
+fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+    match field(fields, name)? {
+        Datum::String(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
 }
 
 fn claim(
