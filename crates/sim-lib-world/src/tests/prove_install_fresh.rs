@@ -61,7 +61,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
         .permissions();
     doc_perms.set_mode(0o600);
     fs::set_permissions(&doc_path, doc_perms).expect("document mode");
-    let copied = copy_into_bin(&prefix);
+    let copied = copy_exe(&std::env::current_exe().expect("exe"), &prefix.join("bin"));
     let installer = spawn(&copied, &prefix, &doc_path, "installer");
     expect_mode(&installer, "installer");
     fs::remove_file(extract(&prefix).join(".cargo-checksum.json")).expect("checksum");
@@ -70,7 +70,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
     expect_mode(&cache, "cache");
     let split_digest = plant_under(&prefix.join("cargo-home/registry"));
     assert_eq!(split_digest, digest);
-    let split_bin = copy_exe(&prefix.join("root/bin"));
+    let split_bin = copy_exe(&copied, &prefix.join("root/bin"));
     let split = spawn(&split_bin, &prefix, &doc_path, "split");
     expect_mode(&split, "split");
     assert!(
@@ -135,8 +135,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
     fs::remove_file(prefix.join("registry-binding")).expect("held binding");
     write_version_binding(&prefix, "0.0.1", other);
     plant_published(&prefix.join("cargo-home/registry"), version, &archive);
-    let moved_bin = copy_exe(&prefix.join("root/bin"));
-    let moved = spawn(&moved_bin, &prefix, &doc_path, "moved");
+    let moved = spawn(&split_bin, &prefix, &doc_path, "moved");
     expect_mode(&moved, "moved");
     let moved_out = String::from_utf8_lossy(&moved.stdout);
     let published_sha = sha256(&archive);
@@ -161,7 +160,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
         fs::read_to_string(prefix.join("root/registry-binding")).expect("active binding");
     assert!(active_body.contains(&format!("version {}", env!("CARGO_PKG_VERSION"))));
     assert!(!active_body.contains("version 0.0.1"), "{active_body}");
-    let settled = spawn(&moved_bin, &prefix, &doc_path, "settled");
+    let settled = spawn(&split_bin, &prefix, &doc_path, "settled");
     expect_mode(&settled, "settled");
     let _ = fs::remove_dir_all(&prefix);
 }
@@ -284,15 +283,10 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
     }
 }
 
-fn copy_into_bin(prefix: &Path) -> PathBuf {
-    copy_exe(&prefix.join("bin"))
-}
-
-fn copy_exe(bin: &Path) -> PathBuf {
+fn copy_exe(source: &Path, bin: &Path) -> PathBuf {
     fs::create_dir_all(bin).expect("bin");
-    let source = std::env::current_exe().expect("exe");
     let copied = bin.join("fresh-prove");
-    fs::copy(&source, &copied).expect("copy");
+    fs::copy(source, &copied).expect("copy");
     let mut perms = fs::metadata(&copied).expect("meta").permissions();
     perms.set_mode(perms.mode() | 0o755);
     fs::set_permissions(&copied, perms).expect("mode");
