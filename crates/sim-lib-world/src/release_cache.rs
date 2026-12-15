@@ -13,9 +13,8 @@ pub(super) fn crate_file(extract: &Path, dir_name: &str) -> Result<PathBuf, &'st
     let mut paths = candidate_paths(extract, dir_name)?;
     if let Ok(real) = std::fs::canonicalize(extract)
         && real.as_path() != extract
-        && let Ok(more) = candidate_paths(&real, dir_name)
     {
-        for path in more {
+        for path in candidate_paths(&real, dir_name)? {
             if !paths.iter().any(|have| have == &path) {
                 paths.push(path);
             }
@@ -58,10 +57,15 @@ fn push_bin_caches(
     let Some(parent) = registry.parent() else {
         return Ok(());
     };
-    if parent.file_name().and_then(|name| name.to_str()) != Some("cargo-home") {
-        return Ok(());
-    }
-    let Some(install) = parent.parent() else {
+    let install = if parent.file_name().and_then(|name| name.to_str()) == Some("cargo-home") {
+        parent.parent()
+    } else {
+        parent.parent().filter(|install| {
+            std::fs::symlink_metadata(install.join("cargo-home"))
+                .is_ok_and(|meta| meta.file_type().is_dir())
+        })
+    };
+    let Some(install) = install else {
         return Ok(());
     };
     let entries = std::fs::read_dir(install).map_err(|_| "bound")?;
@@ -116,8 +120,8 @@ fn choose(paths: &[PathBuf]) -> Result<PathBuf, &'static str> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
 
     use sha2::{Digest, Sha256};
 
@@ -267,5 +271,126 @@ mod tests {
         assert_eq!(reason, Some("checksum-mismatch"));
         assert!(crate::completion::verified_release(&extract).is_empty());
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_third_bin_sibling_conflicts_with_the_canonical_root() {
+        let (base, _alias, _) = stage("third-root");
+        let index = "index.crates.io-test";
+        let dir_name = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        fs::remove_file(base.join("root/registry/src")).expect("unlink alias");
+        fs::rename(
+            base.join("cargo-home/registry/src"),
+            base.join("root/registry/src"),
+        )
+        .expect("move src");
+        fs::rename(
+            base.join("cargo-home/registry/cache"),
+            base.join("root/registry/cache"),
+        )
+        .expect("move cache");
+        fs::create_dir_all(base.join("cargo-home/registry")).expect("cargo-home");
+        symlink(
+            base.join("root/registry/src"),
+            base.join("cargo-home/registry/src"),
+        )
+        .expect("reverse alias");
+        fs::create_dir_all(base.join("side/bin")).expect("side bin");
+        let side = base.join("side/registry/cache").join(index);
+        fs::create_dir_all(&side).expect("side cache");
+        fs::write(side.join(format!("{dir_name}.crate")), b"not-the-archive").expect("side");
+        let extract = base.join("root/registry/src").join(index).join(&dir_name);
+        let found = crate::completion::installer_extract(base.join("root").as_path()).expect("one");
+        assert_eq!(found, extract);
+        let row = super::super::record(&found);
+        assert_eq!(gap_reason(&row), "checksum-mismatch");
+        assert!(crate::completion::verified_release(&found).is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_failed_canonical_scan_does_not_keep_the_first_archive() {
+        let name = env!("CARGO_PKG_NAME");
+        let version = env!("CARGO_PKG_VERSION");
+        let dir_name = format!("{name}-{version}");
+        let index = "index.crates.io-test";
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/lc11-release-cache/denied-canonical");
+        let _ = fs::remove_dir_all(&base);
+        let real = base
+            .join("other/cargo-home/registry/src")
+            .join(index)
+            .join(&dir_name);
+        fs::create_dir_all(real.join("src")).expect("real");
+        let body = b"pub fn installed() {}\n";
+        let manifest = format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\nfoo = {{ version = \"9.9.9\" }}\n"
+        );
+        fs::write(real.join("Cargo.toml"), &manifest).expect("manifest");
+        fs::write(real.join("src/lib.rs"), body).expect("lib");
+        let archive = super::super::crate_pack::gzip_tar(
+            name,
+            version,
+            &[("Cargo.toml", manifest.as_bytes()), ("src/lib.rs", body)],
+        );
+        let digest = sha256(&archive);
+        let files = format!(
+            "{{\"files\":{{\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"}},\"package\":\"{digest}\"}}",
+            sha256(manifest.as_bytes()),
+            sha256(body)
+        );
+        fs::write(real.join(".cargo-checksum.json"), files).expect("checksum");
+        let link_src = base.join("wrap/registry/src");
+        fs::create_dir_all(link_src.parent().expect("registry")).expect("wrap");
+        symlink(base.join("other/cargo-home/registry/src"), &link_src).expect("link");
+        let cache = base.join("wrap/registry/cache").join(index);
+        fs::create_dir_all(&cache).expect("cache");
+        fs::write(cache.join(format!("{dir_name}.crate")), &archive).expect("crate");
+        let other = base.join("other");
+        let _guard = ModeGuard::unlistable(&other);
+        let extract = link_src.join(index).join(&dir_name);
+        let row = super::super::record(&extract);
+        drop(_guard);
+        assert_eq!(gap_reason(&row), "bound");
+        assert!(!crate::command_steps::render(&row).contains(&digest));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    fn gap_reason(row: &sim_kernel::Datum) -> String {
+        let sim_kernel::Datum::Node { tag, fields } = row else {
+            panic!("node");
+        };
+        assert_eq!(tag.as_qualified_str(), "world/release-install-gap-v1");
+        let reason = fields.iter().find_map(|(symbol, value)| {
+            if symbol.as_qualified_str() != "reason" {
+                return None;
+            }
+            let sim_kernel::Datum::String(text) = value else {
+                return None;
+            };
+            Some(text.clone())
+        });
+        reason.expect("reason")
+    }
+
+    struct ModeGuard<'a> {
+        path: &'a Path,
+    }
+
+    impl<'a> ModeGuard<'a> {
+        fn unlistable(path: &'a Path) -> Self {
+            let mut perms = fs::metadata(path).expect("mode").permissions();
+            perms.set_mode(0o111);
+            fs::set_permissions(path, perms).expect("unlistable");
+            Self { path }
+        }
+    }
+
+    impl Drop for ModeGuard<'_> {
+        fn drop(&mut self) {
+            let mut perms = fs::metadata(self.path).expect("mode").permissions();
+            perms.set_mode(0o700);
+            let _ = fs::set_permissions(self.path, perms);
+        }
     }
 }

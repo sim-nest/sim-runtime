@@ -46,7 +46,8 @@ struct Parsed {
 ///
 /// A harness whose parent directory is not `bin` observes the compile-time
 /// crate directory. A `bin` binary with no single installed extract records
-/// an absent gap and does not read that directory.
+/// an absent gap and does not read that directory. A failed `current_exe`
+/// lookup records that same gap.
 ///
 /// # Errors
 /// Returns an error when the succession log cannot retain the row.
@@ -54,6 +55,7 @@ pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
     crate::completion::retain_installed_binding();
     let installed = crate::completion::installed_extract();
     let datum = command_datum(
+        std::env::current_exe().is_ok(),
         crate::completion::command_in_bin(),
         installed.as_deref(),
         Path::new(env!("CARGO_MANIFEST_DIR")),
@@ -61,7 +63,10 @@ pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
     crate::stage_one::note_if_open(datum)
 }
 
-fn command_datum(in_bin: bool, installed: Option<&Path>, manifest: &Path) -> Datum {
+fn command_datum(known: bool, in_bin: bool, installed: Option<&Path>, manifest: &Path) -> Datum {
+    if !known {
+        return gap("absent");
+    }
     if !in_bin {
         return record(manifest);
     }

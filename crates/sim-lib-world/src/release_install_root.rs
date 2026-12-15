@@ -65,14 +65,22 @@ fn an_unresolved_install_does_not_read_a_readable_extract() {
     let rendered = crate::command_steps::render(&read);
     assert!(rendered.contains("world/release-install-v1"), "{rendered}");
     assert!(rendered.contains(&digest), "{rendered}");
-    let blocked = super::command_datum(true, None, &extract);
+    let blocked = super::command_datum(true, true, None, &extract);
     let gap = crate::command_steps::render(&blocked);
     assert!(gap.contains("world/release-install-gap-v1"), "{gap}");
     assert!(gap.contains("absent"), "{gap}");
     assert!(!gap.contains(&digest), "{gap}");
-    let harness = super::command_datum(false, None, &extract);
+    let harness = super::command_datum(true, false, None, &extract);
     let harness_text = crate::command_steps::render(&harness);
     assert!(harness_text.contains(&digest), "{harness_text}");
+    let unknown = super::command_datum(false, false, None, &extract);
+    let unknown_text = crate::command_steps::render(&unknown);
+    assert!(
+        unknown_text.contains("world/release-install-gap-v1"),
+        "{unknown_text}"
+    );
+    assert!(unknown_text.contains("absent"), "{unknown_text}");
+    assert!(!unknown_text.contains(&digest), "{unknown_text}");
     let _ = fs::remove_dir_all(
         extract
             .parent()
