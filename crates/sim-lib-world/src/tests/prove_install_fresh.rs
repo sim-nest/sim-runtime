@@ -15,6 +15,14 @@ use sha2::{Digest, Sha256};
 
 const TEST: &str = "prove_command::prove_complete::tests::prove_install_fresh::a_fresh_process_admits_the_installer_prefix";
 
+struct InstallFixture(PathBuf);
+
+impl Drop for InstallFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn a_fresh_process_admits_the_installer_prefix() {
     if std::env::var_os("LC11_INSTALL_CHILD").is_some() {
@@ -43,6 +51,15 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // The harness binary, whose parent is not bin, supplies nothing. The
     // compile-time crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
+    let _fixture = InstallFixture(prefix.clone());
+    // Cargo may relink this harness while the stage owner is running.
+    // Open the process image itself on Linux, then use that fixed copy
+    // for both installer layouts.
+    #[cfg(target_os = "linux")]
+    let executable = PathBuf::from("/proc/self/exe");
+    #[cfg(not(target_os = "linux"))]
+    let executable = std::env::current_exe().expect("exe");
+    let copied = copy_exe(&executable, &prefix.join("bin"));
     let _clear = super::ClearRoot;
     crate::stage_one::set_stage_observation_root(Some(prefix.clone()));
     assert!(
@@ -61,7 +78,6 @@ fn a_fresh_process_admits_the_installer_prefix() {
         .permissions();
     doc_perms.set_mode(0o600);
     fs::set_permissions(&doc_path, doc_perms).expect("document mode");
-    let copied = copy_exe(&std::env::current_exe().expect("exe"), &prefix.join("bin"));
     let installer = spawn(&copied, &prefix, &doc_path, "installer");
     expect_mode(&installer, "installer");
     fs::remove_file(extract(&prefix).join(".cargo-checksum.json")).expect("checksum");
@@ -162,7 +178,6 @@ fn a_fresh_process_admits_the_installer_prefix() {
     assert!(!active_body.contains("version 0.0.1"), "{active_body}");
     let settled = spawn(&split_bin, &prefix, &doc_path, "settled");
     expect_mode(&settled, "settled");
-    let _ = fs::remove_dir_all(&prefix);
 }
 
 fn fresh_child() {
