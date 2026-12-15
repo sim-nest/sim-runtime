@@ -408,7 +408,7 @@ mod tests {
         super::write_private(&dir.join(occurrence), body.as_bytes()).expect("plant");
     }
 
-    fn open_log(marker: &str) -> String {
+    pub(super) fn open_log(marker: &str) -> String {
         assert!(crate::stage_one::begin_succession());
         let export = "\
 export world/succession-export-v1
@@ -430,14 +430,14 @@ input remote/hostile unavailable -
         crate::stage_one::read_succession().expect("retained")
     }
 
-    fn document(log: &str) -> String {
+    pub(super) fn document(log: &str) -> String {
         let mut text = String::from("sim-world-completion-evidence-v1\nsuccession\n");
         text.push_str(log);
         text.push_str(".\nedge 4 5\nedge 1 2\n");
         text
     }
 
-    fn run(document: &str) -> Datum {
+    pub(super) fn run(document: &str) -> Datum {
         crate::ProveCommandLib::new()
             .run(&[
                 "prove".to_owned(),
@@ -447,13 +447,13 @@ input remote/hostile unavailable -
             .expect("complete")
     }
 
-    fn support_9(value: &Datum) -> bool {
+    pub(super) fn support_9(value: &Datum) -> bool {
         field(value, "missing")
             .lines()
             .any(|line| line == "claim 20 support-9")
     }
 
-    fn field(value: &Datum, name: &str) -> String {
+    pub(super) fn field(value: &Datum, name: &str) -> String {
         let Datum::Node { tag, fields } = value else {
             panic!("not a node");
         };
@@ -469,3 +469,7 @@ input remote/hostile unavailable -
         panic!("missing {name}");
     }
 }
+
+#[cfg(test)]
+#[path = "cleanup_retain_pair.rs"]
+mod pair;
