@@ -131,9 +131,10 @@ fn a_fresh_process_admits_the_installer_prefix() {
     let matching = version == env!("CARGO_PKG_VERSION");
     let archive = fetch_published_crate(version);
     let fixture_source = plant_published(&prefix.join("registry"), version, &archive);
+    let compiled_source = option_env!("SIM_WORLD_PACKAGED_SOURCE").filter(|id| !id.is_empty());
     let archive_credit = if !matching {
         Credit::Missing
-    } else if fixture_source == env!("SIM_WORLD_PACKAGED_SOURCE") {
+    } else if compiled_source == Some(fixture_source.as_str()) {
         Credit::Published
     } else {
         Credit::Unpublished
