@@ -53,10 +53,9 @@ pub(crate) struct AdmittedCold {
 /// Returns an error when the cold-stage records do not match the law, the
 /// source deck is refused, or the catalog will not reuse the receipt.
 pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedCold, ProofError> {
-    let Some(retained) = retained_line(bundle) else {
+    let Some((retained, expected)) = observed_cold(occurrence, bundle) else {
         return Err(ProofError::Refused("cold"));
     };
-    let expected = law_line();
     if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("cold"));
     }
@@ -165,6 +164,34 @@ pub(crate) fn retained_line(bundle: &Datum) -> Option<String> {
 /// Compiled cold-stage law. This is not read from a cold-stage record.
 pub(crate) fn law_line() -> String {
     "basis refused\nscripted refused\nreuse-disabled true".to_owned()
+}
+
+/// Older succession blocks contain only the refusal fields, since they
+/// cannot include their own digest. Every submitted field must agree with
+/// the cold owner's verified execution for the final occurrence.
+fn observed_cold(occurrence: &str, bundle: &Datum) -> Option<(String, String)> {
+    let retained = retained_line(bundle)?;
+    let (_, observed) = crate::completion::NativeStageProof::observations_for(occurrence);
+    let stage = observed?.stage;
+    let record = crate::prove_command::cold_stage_record(occurrence, &stage);
+    let actual = node_fields(&record, "world/cold-stage-v1")?;
+    let Datum::Vector(rows) = field(node_fields(bundle, "world/linux-native-v1")?, "cold-stage")?
+    else {
+        return None;
+    };
+    for row in rows {
+        if !node_fields(row, "world/cold-stage-v1")?
+            .iter()
+            .all(|pair| actual.contains(pair))
+        {
+            return None;
+        }
+    }
+    let owner = stage.bond_hex();
+    Some((
+        format!("{retained}\nexecution {owner}"),
+        format!("{}\nexecution {owner}", law_line()),
+    ))
 }
 
 fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {

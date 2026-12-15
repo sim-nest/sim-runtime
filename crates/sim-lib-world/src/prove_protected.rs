@@ -57,7 +57,7 @@ mod tests {
     const HASH: &str = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
 
     #[test]
-    fn a_matching_protected_use_admits_claim_5() {
+    fn matching_role_labels_without_installed_use_leave_claim_5_open() {
         let bundle = bundle(PROJECT, CHANGE, "world/product-use-v1", 1);
         let (retained, expected) = scope_lines(&bundle).expect("use");
         assert_eq!(retained, expected);
@@ -69,8 +69,7 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 5);
+        assert!(admissions.is_empty());
     }
 
     #[test]
@@ -199,10 +198,31 @@ input provider/widget observed widget-body
         panic!("missing {name}");
     }
 
-    fn with_bond(log: &str) -> Datum {
+    fn with_bond(log: &str, run_producer: bool) -> Datum {
         let root = crate::converge::native_store::private_hold_dir();
         let _clear = ClearRoot;
         stage_one::set_stage_observation_root(Some(root.clone()));
+        let produced;
+        let log = if run_producer {
+            assert!(stage_one::begin_succession());
+            for line in log.lines().filter(|line| {
+                line.starts_with("#(") && !line.starts_with("#(world/protected-use-v1 ")
+            }) {
+                let row = crate::deliver::parse_datum(line).expect("fixture row");
+                stage_one::note_if_open(row).expect("retain fixture");
+            }
+            let lib = crate::WorldCommandLib::new().expect("world");
+            let receipt =
+                crate::command::dispatch_argv(&lib, &argv(&["sim", "produce", change_line()]))
+                    .expect("installed producer");
+            assert!(
+                matches!(receipt, Datum::Node { tag, .. } if tag.as_qualified_str() == "world/protected-production-v1")
+            );
+            produced = stage_one::read_succession().expect("producer log");
+            produced.as_str()
+        } else {
+            log
+        };
         let document = document(log);
         let before = complete(&document);
         assert_eq!(field(&before, "missing"), "claim 8 support-missing");
@@ -253,7 +273,7 @@ WORLD_VERSION {version}
 
     #[test]
     fn a_protected_use_clears_claim_5_and_leaves_claim_6() {
-        let carried = with_bond(&protected_log("world/product-use-v1"));
+        let carried = with_bond(&protected_log("world/product-use-v1"), true);
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
         assert!(!missing.contains("claim 3 claim-unproved"), "{missing}");
@@ -265,7 +285,7 @@ WORLD_VERSION {version}
 
     #[test]
     fn a_replaced_purpose_leaves_claim_5_unproved() {
-        let carried = with_bond(&protected_log("world/model-canary"));
+        let carried = with_bond(&protected_log("world/model-canary"), false);
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 4 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");

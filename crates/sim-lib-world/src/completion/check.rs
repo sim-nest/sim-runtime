@@ -88,6 +88,7 @@ fn subject(
         gaps.push(gap(11, "final-subject-mismatch"));
     }
     if !super::replay_accepted(
+        evidence.linux,
         &state.replay_digest,
         &evidence.replay_digest,
         &evidence.fresh,

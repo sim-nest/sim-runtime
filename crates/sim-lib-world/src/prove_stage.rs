@@ -106,7 +106,7 @@ pub(super) fn cold_stage_for(occurrence: &str) -> Result<Datum, WorldError> {
 /// The basis token, the scripted token, and the reuse-disabled flag are the
 /// compiled cold law. Occurrence and the basis counts stay on the node and
 /// are not that law. This function does not execute the comparison again.
-pub(super) fn cold_stage_record(occurrence: &str, stage: &crate::cold_stage::ColdStage) -> Datum {
+pub(crate) fn cold_stage_record(occurrence: &str, stage: &crate::cold_stage::ColdStage) -> Datum {
     node(
         "cold-stage-v1",
         vec![

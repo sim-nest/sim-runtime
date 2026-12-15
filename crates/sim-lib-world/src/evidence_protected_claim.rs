@@ -45,7 +45,7 @@ pub(crate) struct AdmittedProtected {
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
 pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedProtected, ProofError> {
-    let Some((retained, expected)) = scope_lines(bundle) else {
+    let Some((retained, expected)) = installed_use(occurrence, bundle) else {
         return Err(ProofError::Refused("protected-use"));
     };
     if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
@@ -227,6 +227,37 @@ pub(crate) fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
     let observed = observed_line(record)?;
     let expected = law_line(&project, &change);
     Some((observed, expected))
+}
+
+/// Bind the submitted row to the producer's append on this exact succession.
+/// The checker input includes the four identities established by installed
+/// production, so a change of artifact or grant also changes the proof leaf.
+fn installed_use(occurrence: &str, bundle: &Datum) -> Option<(String, String)> {
+    let original = crate::stage_one::read_succession()?;
+    if crate::succeed::occurrence_of(&original) != occurrence {
+        return None;
+    }
+    let saved = crate::completion::native_bundle_from_log(&original).ok()?;
+    let owner = one_protected(node_fields(&saved, "world/linux-native-v1")?)?;
+    let submitted = one_protected(node_fields(bundle, "world/linux-native-v1")?)?;
+    if owner != submitted {
+        return None;
+    }
+    let (mut retained, mut expected) = scope_lines(bundle)?;
+    for role in ["credential", "qualification", "artifact", "grant-id"] {
+        let id = string_field(owner, role)?;
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let line = format!("\n{role} {id}");
+        retained.push_str(&line);
+        expected.push_str(&line);
+    }
+    Some((retained, expected))
 }
 
 fn observed_line(record: &[(Symbol, Datum)]) -> Option<String> {

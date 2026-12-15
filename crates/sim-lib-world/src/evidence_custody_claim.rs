@@ -231,18 +231,25 @@ pub(crate) fn custody_lines(bundle: &Datum) -> Option<(String, String)> {
     }
     let first = node_fields(&records[0], "world/land-checkout-v1")?;
     let second = node_fields(&records[1], "world/land-checkout-v1")?;
+    let first_head = string_field(first, "head")?;
+    let second_head = string_field(second, "head")?;
     let first_postimage = string_field(first, "postimage-sha256")?;
     let second_postimage = string_field(second, "postimage-sha256")?;
     let first_writes = number_field(first, "writes")?;
     let second_writes = number_field(second, "writes")?;
     let reason = string_field(second, "reason")?;
-    if first_postimage.is_empty() || second_postimage.is_empty() {
+    if !crate::completion::is_checkout_head(&first_head)
+        || !crate::completion::is_checkout_head(&second_head)
+        || first_postimage.is_empty()
+        || second_postimage.is_empty()
+    {
         return None;
     }
-    let expected =
-        format!("postimage {first_postimage}\nfirst-writes 1\nwrites 0\nreason already-landed");
+    let expected = format!(
+        "head {first_head}\npostimage {first_postimage}\nfirst-writes 1\nwrites 0\nreason already-landed"
+    );
     let retained = format!(
-        "postimage {second_postimage}\nfirst-writes {first_writes}\nwrites {second_writes}\nreason {reason}"
+        "head {second_head}\npostimage {second_postimage}\nfirst-writes {first_writes}\nwrites {second_writes}\nreason {reason}"
     );
     Some((retained, expected))
 }

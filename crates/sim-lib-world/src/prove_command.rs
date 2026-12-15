@@ -63,6 +63,7 @@ mod prove_second;
 mod prove_selection;
 #[path = "prove_stage.rs"]
 mod prove_stage;
+pub(crate) use prove_stage::cold_stage_record;
 #[path = "prove_stop.rs"]
 mod prove_stop;
 #[path = "prove_subject.rs"]
@@ -74,6 +75,21 @@ pub mod stage_evidence;
 
 /// CLI verb contributed by this loaded library.
 pub const PROVE_VERB: &str = "prove";
+
+/// Check every claim in a partial specimen, including the ones whose owners
+/// were never run. The protected-use labels in these fixtures carry no grant.
+#[cfg(test)]
+#[track_caller]
+fn assert_claim_gaps(missing: &str, claims: std::ops::RangeInclusive<u8>, expected: &[u8]) {
+    for claim in claims {
+        let label = format!("claim {claim} claim-unproved");
+        assert_eq!(
+            missing.lines().any(|line| line == label),
+            expected.contains(&claim),
+            "{missing}"
+        );
+    }
+}
 
 /// Render a partial succession observation for claim-isolation tests.
 #[cfg(test)]

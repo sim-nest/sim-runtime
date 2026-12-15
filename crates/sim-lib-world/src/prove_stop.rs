@@ -218,10 +218,7 @@ WORLD_VERSION 0.1.37
     fn a_stop_detail_clears_claim_20_and_leaves_support_9() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        for claim in 2..=20 {
-            let label = format!("claim {claim} claim-unproved");
-            assert!(!missing.contains(&label), "{missing}");
-        }
+        crate::prove_command::assert_claim_gaps(&missing, 2..=20, &[5]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"

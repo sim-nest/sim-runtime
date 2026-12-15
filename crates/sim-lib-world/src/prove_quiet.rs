@@ -122,10 +122,7 @@ WORLD_VERSION 0.1.37
     fn a_quiet_succession_clears_claim_11_and_leaves_claim_17() {
         let carried = with_owner(&owner_log());
         let missing = field(&carried, "missing");
-        for claim in 2..=16 {
-            let label = format!("claim {claim} claim-unproved");
-            assert!(!missing.contains(&label), "{missing}");
-        }
+        crate::prove_command::assert_claim_gaps(&missing, 2..=16, &[5]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"

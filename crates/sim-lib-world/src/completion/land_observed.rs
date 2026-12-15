@@ -214,7 +214,7 @@ fn path_is_unsafe(path: &Path) -> bool {
     }
 }
 
-fn is_head(text: &str) -> bool {
+pub(crate) fn is_head(text: &str) -> bool {
     is_hex(text, 40) || is_hex(text, 64)
 }
 

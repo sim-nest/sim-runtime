@@ -14,6 +14,7 @@
 //! different change is not that pair. An empty human selection is not
 //! that pair.
 
+use super::LinuxBoundary;
 use sim_kernel::{Datum, Symbol};
 
 /// Recovered token and compared sentence, when both fresh rows agree.
@@ -30,9 +31,10 @@ pub(crate) fn replay_inputs(bundle: &Datum) -> Option<(String, String)> {
     Some(first)
 }
 
-/// Whether the two digest slots carry the fresh pair, or one shared digest
-/// when the fresh rows do not store the pair.
+/// A native replay requires both observed sides. Older portable evidence
+/// carries one shared digest when it has no stored comparison.
 pub(crate) fn replay_accepted(
+    boundary: LinuxBoundary,
     state: &str,
     evidence: &str,
     fresh: &Datum,
@@ -44,7 +46,7 @@ pub(crate) fn replay_accepted(
     if state.is_empty() || evidence.is_empty() || human_selection.is_empty() {
         return false;
     }
-    if rows_store_sides(fresh) {
+    if boundary == LinuxBoundary::Native || rows_store_sides(fresh) {
         let Some((change, selection)) = selected_pair(fresh) else {
             return false;
         };
@@ -215,10 +217,29 @@ mod tests {
         assert_eq!(pair.0, "drift9a");
         assert_eq!(pair.1, sentence);
         assert_ne!(pair.0, pair.1);
-        assert!(replay_accepted("drift9a", sentence, &fresh, sentence));
-        assert!(!replay_accepted("drift9a", sentence, &fresh, ""));
-        assert!(!replay_accepted("drift9a", "drift9a", &fresh, sentence));
+        assert!(replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            sentence,
+            &fresh,
+            sentence
+        ));
         assert!(!replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            sentence,
+            &fresh,
+            ""
+        ));
+        assert!(!replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            "drift9a",
+            &fresh,
+            sentence
+        ));
+        assert!(!replay_accepted(
+            LinuxBoundary::Native,
             "f78046f9ce9c28d03d30f59a84707496df31388d991aeeeae95f685fc671f3fb",
             "f78046f9ce9c28d03d30f59a84707496df31388d991aeeeae95f685fc671f3fb",
             &fresh,
@@ -229,9 +250,22 @@ mod tests {
             vec![row("drift9a", &stored), row("drift9a", &stored)],
             selected,
         );
-        assert!(replay_accepted("drift9a", &stored, &newline, sentence));
-        assert!(replay_accepted("drift9a", sentence, &newline, sentence));
+        assert!(replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            &stored,
+            &newline,
+            sentence
+        ));
+        assert!(replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            sentence,
+            &newline,
+            sentence
+        ));
         assert!(!replay_accepted(
+            LinuxBoundary::Native,
             "drift9a",
             sentence,
             &newline,
@@ -254,6 +288,7 @@ mod tests {
             ],
         );
         assert!(!replay_accepted(
+            LinuxBoundary::Native,
             "other",
             "other bramble provider/marker observed marker-next",
             &unrelated,
@@ -273,17 +308,29 @@ mod tests {
             selected.clone(),
         );
         assert!(replay_inputs(&copied).is_none());
-        assert!(!replay_accepted("drift9a", "drift9a", &copied, sentence));
+        assert!(!replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            "drift9a",
+            &copied,
+            sentence
+        ));
         let split = bundle(
             vec![row("drift9a", sentence), row("other", sentence)],
             selected,
         );
         assert!(replay_inputs(&split).is_none());
-        assert!(!replay_accepted("drift9a", sentence, &split, sentence));
+        assert!(!replay_accepted(
+            LinuxBoundary::Native,
+            "drift9a",
+            sentence,
+            &split,
+            sentence
+        ));
     }
 
     #[test]
-    fn a_log_without_the_pair_still_accepts_one_shared_digest() {
+    fn only_portable_evidence_accepts_a_shared_digest_without_a_comparison() {
         let fresh = bundle(
             vec![Datum::Node {
                 tag: Symbol::qualified("world", "fresh-v1"),
@@ -292,20 +339,36 @@ mod tests {
             Vec::new(),
         );
         assert!(replay_inputs(&fresh).is_none());
+        assert!(!replay_accepted(
+            LinuxBoundary::Native,
+            "replay-digest",
+            "replay-digest",
+            &fresh,
+            "replay-digest"
+        ));
         assert!(replay_accepted(
+            LinuxBoundary::Absent,
             "replay-digest",
             "replay-digest",
             &fresh,
             "replay-digest"
         ));
         assert!(!replay_accepted(
+            LinuxBoundary::Absent,
             "replay-digest",
             "replay-digest",
             &fresh,
             ""
         ));
-        assert!(!replay_accepted("", "", &fresh, "replay-digest"));
         assert!(!replay_accepted(
+            LinuxBoundary::Absent,
+            "",
+            "",
+            &fresh,
+            "replay-digest"
+        ));
+        assert!(!replay_accepted(
+            LinuxBoundary::Absent,
             "replay-digest",
             "other-digest",
             &fresh,

@@ -47,6 +47,7 @@ pub(crate) use installed_release::verified_release;
 pub(crate) use installed_release::{
     compile_extract, installed_from_exe, installed_releases, installer_publication,
 };
+pub(crate) use land_observed::is_head as is_checkout_head;
 pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,

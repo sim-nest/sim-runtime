@@ -8,6 +8,7 @@ use super::proved;
 
 const POSTIMAGE: &str = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
 const HEAD: &str = "e178aeacff702e626af81f3e92f9bd7facd17b2a";
+const NATIVE_SELECTION: &str = "drift9a bramble provider/marker observed marker-next";
 const CHANGE_ID: &str = "e6fd7b2628f1ec1fdc643e42ce0b43cfa29426a3debfdf67aa4222c46f8d02ce";
 
 pub(super) fn succession_log(native: bool) -> String {
@@ -34,10 +35,10 @@ WORLD_VERSION 0.1.32
 #(world/land-checkout-gap-v1 (case \"checkout\") (evidence \"\") (head \"\") (reason \"provisioned\") (writes 0))
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
-#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
-#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0) (selection \"{NATIVE_SELECTION}\"))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0) (selection \"{NATIVE_SELECTION}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\") (recovered \"drift9a\") (compared \"{NATIVE_SELECTION}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\") (recovered \"drift9a\") (compared \"{NATIVE_SELECTION}\"))
 {specimen}\
 #(world/converge-v1 (case \"preserve\") (effects 0) (invokes 5) (resident true) (subprocesses 0))
 #(world/converge-v1 (case \"{second_case}\") (effects 0) (invokes {second_invokes}) (resident true) (subprocesses 0))
@@ -60,6 +61,9 @@ pub(super) fn native_inputs(
 ) {
     let mut inputs = proved();
     inputs.2.fresh = native_bundle_from_log(log).expect("bundle");
+    inputs.0.human_selection = NATIVE_SELECTION.to_owned();
+    (inputs.1.replay_digest, inputs.2.replay_digest) =
+        super::super::replay_inputs(&inputs.2.fresh).unwrap_or_default();
     inputs.2.linux = LinuxBoundary::Native;
     inputs.1.artifacts[0].postimage = POSTIMAGE.to_owned();
     inputs.4[0].scope = "linux".to_owned();

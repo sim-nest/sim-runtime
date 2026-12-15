@@ -67,7 +67,7 @@ mod tests {
     use sim_kernel::{Datum, Symbol};
 
     #[test]
-    fn a_cold_row_admits_claim_22() {
+    fn cold_rows_without_the_occurrences_execution_leave_claim_22_open() {
         let row = crate::command::render(&super::super::prove_stage::cold_row());
         let text = format!("WORLD_VERSION 0.1.37\n{row}\n{row}\n");
         let bundle = native_bundle_from_log(&text).expect("bundle");
@@ -85,10 +85,7 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 22);
-        let bound = cold_claim::admit("occurrence-test", &bundle).expect("admit");
-        assert_eq!(bound.admission.claim, 22);
+        assert!(admissions.is_empty());
     }
 
     #[test]
@@ -189,10 +186,7 @@ WORLD_VERSION 0.1.37
     fn a_cold_stage_line_clears_claim_22_and_leaves_support_10() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        for claim in 2..=22 {
-            let label = format!("claim {claim} claim-unproved");
-            assert!(!missing.contains(&label), "{missing}");
-        }
+        crate::prove_command::assert_claim_gaps(&missing, 2..=22, &[5]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
@@ -272,6 +266,9 @@ WORLD_VERSION 0.1.37
         assert!(!retained.contains(occurrence), "{retained}");
         crate::cold_stage::scripted_receipt_is_refused("conclusion/01").expect("scripted");
         crate::cold_stage::contradictory_basis_is_false_reuse().expect("basis");
+        let bound = cold_claim::admit(occurrence, &bundle).expect("observed cold stage");
+        assert_eq!(bound.admission.claim, 22);
+        assert!(cold_claim::admit("another-occurrence", &bundle).is_err());
     }
 
     struct ClearRoot;

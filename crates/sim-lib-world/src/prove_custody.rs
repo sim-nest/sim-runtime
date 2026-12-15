@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn a_terminal_land_pair_admits_claim_3() {
-        let bundle = bundle(0, HASH);
+        let bundle = bundle(0, HASH, HEAD);
         let (retained, expected) = custody_lines(&bundle).expect("pair");
         assert_eq!(retained, expected);
         let (admissions, _) = extend(
@@ -69,7 +69,7 @@ mod tests {
 
     #[test]
     fn a_second_write_admits_nothing() {
-        let bundle = bundle(1, HASH);
+        let bundle = bundle(1, HASH, HEAD);
         let (retained, expected) = custody_lines(&bundle).expect("pair");
         assert_ne!(retained, expected);
         let (admissions, _) = extend(
@@ -86,17 +86,31 @@ mod tests {
         let (retained, expected) = custody_lines(&bundle(
             0,
             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            HEAD,
         ))
         .expect("pair");
         assert_ne!(retained, expected);
     }
 
-    fn bundle(second_writes: u64, second_hash: &str) -> sim_kernel::Datum {
+    #[test]
+    fn matching_bytes_on_different_heads_leave_custody_open() {
+        let other_head = "36e36bab155808d7109a61ce4711c5622617cca8";
+        let pair = bundle(0, HASH, other_head);
+        let (admissions, _) = extend(
+            Vec::new(),
+            CheckerCatalog::without_evidence(),
+            &pair,
+            "occurrence-test",
+        );
+        assert!(admissions.is_empty());
+    }
+
+    fn bundle(second_writes: u64, second_hash: &str, second_head: &str) -> sim_kernel::Datum {
         let log = format!(
             "\
 WORLD_VERSION 0.1.37
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{HASH}\") (reason \"landed\") (writes 1))
-#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{second_hash}\") (reason \"already-landed\") (writes {second_writes}))
+#(world/land-checkout-v1 (head \"{second_head}\") (postimage-sha256 \"{second_hash}\") (reason \"already-landed\") (writes {second_writes}))
 "
         );
         native_bundle_from_log(&log).expect("bundle")
