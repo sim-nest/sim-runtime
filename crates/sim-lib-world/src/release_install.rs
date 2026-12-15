@@ -8,11 +8,10 @@
 //! The observation hashes the sibling `.crate` and compares every extracted
 //! file with that archive. The installer file, when it is present, has to
 //! name the same archive digest and the same file bytes. A missing installer
-//! file still hashes a `.crate` whose digest the extract's sparse cache
-//! names. That cache row does not mark the crate published. The installer
-//! file alone does not mark the row published. A missing file,
-//! a different byte, or a path that leaves the extract is a gap. The begin
-//! line is not an input.
+//! file still admits the row when that archive matches the extract. A sparse
+//! cache row does not mark the crate published. The installer file alone
+//! does not mark the row published. A missing archive, a different byte, or
+//! a path that leaves the extract is a gap. The begin line is not an input.
 
 use std::fs;
 use std::path::Path;
@@ -22,6 +21,7 @@ use sim_kernel::{Datum, Symbol};
 
 #[path = "release_archive.rs"]
 mod archive;
+#[cfg(test)]
 #[path = "release_index.rs"]
 mod index;
 
@@ -101,8 +101,6 @@ fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str
                 return Err("checksum-mismatch");
             }
         }
-    } else if !cache_authenticates(extract, name, version, &observed) {
-        return Err("absent");
     }
     archive::matches_extract(extract, name, version, &crate_bytes)?;
     // A sparse-index file beside this extract is not independent registry
@@ -122,10 +120,6 @@ fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &
         .join("cache")
         .join(index_name)
         .join(format!("{dir_name}.crate")))
-}
-
-fn cache_authenticates(extract: &Path, name: &str, version: &str, observed: &str) -> bool {
-    index::local_index_cksum(extract, name, version).as_deref() == Some(observed)
 }
 
 fn read_listed(path: &Path) -> Result<Vec<u8>, &'static str> {
@@ -535,6 +529,17 @@ mod tests {
         assert!(
             crate::release::local_index_cksum(&extract, "sim-lib-world", "0.1.37").is_none(),
             "a newline file was accepted as the sparse cache"
+        );
+        let bare = crate::completion::verified_release(&extract);
+        assert_eq!(
+            bare.len(),
+            1,
+            "a matching archive without a cache row was absent"
+        );
+        assert_eq!(bare[0].source_release, digest);
+        assert!(
+            !bare[0].registry_published,
+            "a missing cache row published the crate"
         );
         let _ = fs::remove_dir_all(
             extract

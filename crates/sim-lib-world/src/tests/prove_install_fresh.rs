@@ -31,10 +31,13 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // file whose checksum is that archive still leaves
     // unpublished-git-source for both layouts. A different checksum leaves
     // unpublished-git-source and still omits release-missing.
-    // claim-unproved stays. Removing the
+    // claim-unproved stays. claim 21 support-10 stays. Removing the
     // binding and both registry trees emits release-missing. A genuine
     // published archive, written by release-install, omits
-    // unpublished-git-source and release-missing. claim-unproved stays.
+    // unpublished-git-source and release-missing. The same archive with
+    // the checksum file removed still omits both. A previous-version
+    // binding is replaced. A planted current-version digest stays.
+    // claim-unproved stays.
     // The harness binary, whose parent is not bin, supplies nothing. The
     // compile-time crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
@@ -45,7 +48,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
         "the harness binary published from the compile-time directory"
     );
     let digest = plant(&prefix);
-    let log = super::open_command_log();
+    let log = super::install_command_log();
     let occurrence = super::succession_id(&log);
     crate::stage_one::execute_for(&occurrence).expect("stage owner");
     let document = super::document(&log, None);
@@ -95,6 +98,23 @@ fn a_fresh_process_admits_the_installer_prefix() {
     plant_published(&prefix, &archive);
     let published = spawn(&copied, &prefix, &doc_path, "published");
     expect_mode(&published, "published");
+    fs::remove_file(prefix.join("registry-binding")).expect("published binding");
+    fs::remove_file(extract(&prefix).join(".cargo-checksum.json")).expect("checksum");
+    let bare = spawn(&copied, &prefix, &doc_path, "bare");
+    expect_mode(&bare, "bare");
+    fs::remove_file(prefix.join("registry-binding")).expect("bare binding");
+    write_version_binding(&prefix, "0.0.1", other);
+    let upgrade = spawn(&copied, &prefix, &doc_path, "upgrade");
+    expect_mode(&upgrade, "upgrade");
+    fs::remove_file(prefix.join("registry-binding")).expect("upgrade binding");
+    write_planted_binding(&prefix, other);
+    let held = spawn(&copied, &prefix, &doc_path, "held");
+    expect_mode(&held, "held");
+    let held_body = fs::read_to_string(prefix.join("registry-binding")).expect("held binding");
+    assert!(
+        held_body.contains(&format!("cksum {other}")),
+        "release-install replaced the current version"
+    );
     let _ = fs::remove_dir_all(&prefix);
 }
 
@@ -103,7 +123,7 @@ fn fresh_child() {
     crate::stage_one::set_stage_observation_root(Some(PathBuf::from(root)));
     let doc = fs::read_to_string(std::env::var("LC11_STAGE_DOC").expect("document")).expect("read");
     let mode = std::env::var("LC11_INSTALL_MODE").expect("mode");
-    if mode == "published" {
+    if matches!(mode.as_str(), "published" | "bare" | "upgrade" | "held") {
         let _ = crate::release::observe_compiled();
     }
     let returned = super::run(&doc);
@@ -158,7 +178,7 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
         "support 9 cleared\n{missing}"
     );
     assert!(
-        !missing.contains("claim 21 support-10"),
+        missing.contains("claim 21 support-10"),
         "support 10 cleared\n{missing}"
     );
     match mode {
@@ -193,10 +213,18 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
                 "{missing}"
             );
         }
-        "published" => {
+        "published" | "bare" | "upgrade" => {
             assert!(
                 !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
                 "a registry archive stayed unpublished\n{missing}"
+            );
+            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
+            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
+        }
+        "held" => {
+            assert!(
+                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+                "a planted binding published\n{missing}"
             );
             assert!(!missing.contains("claim 21 release-missing"), "{missing}");
             assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
@@ -269,6 +297,14 @@ fn extract(prefix: &Path) -> PathBuf {
             env!("CARGO_PKG_NAME"),
             env!("CARGO_PKG_VERSION")
         ))
+}
+
+fn write_version_binding(root: &Path, version: &str, cksum: &str) {
+    let body = format!(
+        "registry crates.io\nname {}\nversion {version}\ncksum {cksum}\n",
+        env!("CARGO_PKG_NAME")
+    );
+    fs::write(root.join("registry-binding"), body).expect("plant");
 }
 
 fn write_planted_binding(root: &Path, cksum: &str) {

@@ -66,3 +66,63 @@ fn a_symlink_binding_is_not_the_observed_checksum() {
     }));
     let _ = fs::remove_dir_all(hold);
 }
+
+#[test]
+fn a_previous_version_binding_is_replaced() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let observed = observe_registry(name, version).expect("observe");
+    let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    super::plant_binding(&prefix, name, "0.0.1", other).expect("old");
+    super::retain_registry_binding(&prefix, name, version).expect("replace");
+    let rows = super::carry_binding(vec![obligation(&observed)], &prefix);
+    assert!(rows[0].registry_published, "the previous version stayed");
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_current_version_plant_is_not_replaced() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let observed = observe_registry(name, version).expect("observe");
+    let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    super::plant_binding(&prefix, name, version, other).expect("plant");
+    let err = super::retain_registry_binding(&prefix, name, version).expect_err("kept");
+    assert_eq!(err, "binding exists");
+    let rows = super::carry_binding(vec![obligation(&observed)], &prefix);
+    assert!(!rows[0].registry_published, "a planted digest was replaced");
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_fifo_or_long_binding_is_not_a_checksum() {
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    let parent = fs::File::open(&hold).expect("hold");
+    rustix::fs::mkfifoat(
+        &parent,
+        "registry-binding",
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .expect("parent fifo");
+    assert!(super::retained_binding(&prefix).is_none());
+    let dir = fs::File::open(&prefix).expect("prefix fd");
+    rustix::fs::mkfifoat(
+        &dir,
+        "registry-binding",
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .expect("prefix fifo");
+    assert!(super::retained_binding(&prefix).is_none());
+    let _ = fs::remove_file(prefix.join("registry-binding"));
+    fs::write(prefix.join("registry-binding"), vec![b'a'; 513]).expect("long");
+    assert!(super::retained_binding(&prefix).is_none());
+    let _ = fs::remove_dir_all(hold);
+}

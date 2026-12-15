@@ -590,6 +590,25 @@ input remote/hostile unavailable -
         crate::stage_one::read_succession().expect("retained")
     }
 
+    fn install_command_log() -> String {
+        assert!(crate::stage_one::begin_succession());
+        let export = "\
+export world/succession-export-v1
+linux native
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project bramble
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+";
+        let change = "drift9a bramble provider/marker observed marker-next";
+        let record = crate::succeed::run(export, change).expect("succession");
+        crate::stage_one::publish_succession(&record).expect("publish");
+        crate::fresh::run(export, change).expect("fresh");
+        crate::stage_one::read_succession().expect("retained")
+    }
+
     #[path = "prove_install_fresh.rs"]
     mod prove_install_fresh;
 }

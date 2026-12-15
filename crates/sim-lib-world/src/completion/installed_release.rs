@@ -23,6 +23,7 @@
 //! install root. The compile-time crate directory is not that extract.
 
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
@@ -152,8 +153,9 @@ pub(crate) fn installed_releases(log: &str) -> Vec<ReleaseObligation> {
 /// Retains the crates.io checksum for `name` at `version`.
 ///
 /// The checksum is the registry observation, not a caller input. This
-/// function does not hash an archive. An existing `registry-binding` or
-/// `registry-binding.tmp` is refused. The file mode is `0600`.
+/// function does not hash an archive. An existing binding for this name
+/// and version is refused, as is `registry-binding.tmp`. A binding for
+/// another version is replaced. The file mode is `0600`.
 /// `sim prove complete` reads the file and does not write it. A failed
 /// observation writes nothing.
 pub(crate) fn retain_registry_binding(
@@ -199,8 +201,11 @@ fn store_binding(
     }
     let dest = root.join(BINDING_FILE);
     let temp = root.join(BINDING_TEMP);
-    if metadata_present(&dest) || metadata_present(&temp) {
+    if metadata_present(&temp) {
         return Err("binding exists");
+    }
+    if let Some(reason) = kept_binding(&dest, name, version) {
+        return Err(reason);
     }
     let body = format!("registry crates.io\nname {name}\nversion {version}\ncksum {cksum}\n");
     write_binding(&temp, body.as_bytes())?;
@@ -308,10 +313,20 @@ fn binding_candidates(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
+fn kept_binding(dest: &std::path::Path, name: &str, version: &str) -> Option<&'static str> {
+    if !metadata_present(dest) {
+        return None;
+    }
+    match read_binding(dest) {
+        BindingRead::One(binding) if binding.name != name || binding.version != version => None,
+        _ => Some("binding exists"),
+    }
+}
+
 fn read_binding(path: &std::path::Path) -> BindingRead {
     let fd = match open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
         Ok(fd) => fd,
@@ -330,9 +345,17 @@ fn read_binding(path: &std::path::Path) -> BindingRead {
         return BindingRead::Refuse;
     }
     let mut file = std::fs::File::from(fd);
-    let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err()
-        || u64::try_from(bytes.len()).unwrap_or(u64::MAX) != size
+    let mut bytes = vec![0u8; size as usize];
+    if file.read_exact(&mut bytes).is_err() {
+        return BindingRead::Refuse;
+    }
+    let again = match fstat(file.as_fd()) {
+        Ok(stat) => stat,
+        Err(_) => return BindingRead::Refuse,
+    };
+    if again.st_size < 0
+        || again.st_size as u64 != size
+        || !FileType::from_raw_mode(again.st_mode).is_file()
     {
         return BindingRead::Refuse;
     }
