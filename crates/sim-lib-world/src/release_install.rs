@@ -42,16 +42,33 @@ struct Parsed {
     files: Vec<(String, String)>,
 }
 
-/// Observes the crate directory this binary was compiled from.
+/// Observes the installed extract when this binary lives in `bin`.
+///
+/// A harness whose parent directory is not `bin` observes the compile-time
+/// crate directory. A `bin` binary with no single installed extract records
+/// an absent gap and does not read that directory.
 ///
 /// # Errors
 /// Returns an error when the succession log cannot retain the row.
 pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
     crate::completion::retain_installed_binding();
-    let extract = crate::completion::installed_extract()
-        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
-    let datum = record(&extract);
+    let installed = crate::completion::installed_extract();
+    let datum = command_datum(
+        crate::completion::command_in_bin(),
+        installed.as_deref(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    );
     crate::stage_one::note_if_open(datum)
+}
+
+fn command_datum(in_bin: bool, installed: Option<&Path>, manifest: &Path) -> Datum {
+    if !in_bin {
+        return record(manifest);
+    }
+    match installed {
+        Some(path) => record(path),
+        None => gap("absent"),
+    }
 }
 
 pub(crate) fn record(extract: &Path) -> Datum {
@@ -356,6 +373,10 @@ fn node(tag: &str, fields: Vec<(&str, String)>) -> Datum {
 #[cfg(test)]
 #[path = "release_crate_pack.rs"]
 pub(crate) mod crate_pack;
+
+#[cfg(test)]
+#[path = "release_install_root.rs"]
+mod command_root;
 
 #[cfg(test)]
 mod tests {

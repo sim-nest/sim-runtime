@@ -242,3 +242,126 @@ fn an_overlapping_older_writer_cannot_cover_a_newer_binding() {
     }
     let _ = fs::remove_dir_all(hold);
 }
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    out
+}
+
+#[test]
+fn the_installed_extract_names_the_release_under_proof() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = "0.0.1";
+    assert_ne!(version, env!("CARGO_PKG_VERSION"));
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("root");
+    let index = "index.crates.io-test";
+    let dir_name = format!("{name}-{version}");
+    let extract = prefix.join("registry/src").join(index).join(&dir_name);
+    fs::create_dir_all(extract.join("src")).expect("extract");
+    let body = b"pub fn installed() {}\n";
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\nfoo = {{ version = \"9.9.9\" }}\n"
+    );
+    fs::write(extract.join("Cargo.toml"), &manifest).expect("manifest");
+    fs::write(extract.join("src/lib.rs"), body).expect("lib");
+    let archive = crate::release::crate_pack::gzip_tar(
+        name,
+        version,
+        &[("Cargo.toml", manifest.as_bytes()), ("src/lib.rs", body)],
+    );
+    let digest = sha256(&archive);
+    let files = format!(
+        "{{\"files\":{{\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"}},\"package\":\"{digest}\"}}",
+        sha256(manifest.as_bytes()),
+        sha256(body)
+    );
+    fs::write(extract.join(".cargo-checksum.json"), files).expect("checksum");
+    let cache = prefix.join("registry/cache").join(index);
+    fs::create_dir_all(&cache).expect("cache");
+    fs::write(cache.join(format!("{dir_name}.crate")), &archive).expect("crate");
+    let found = super::installer_extract(&prefix).expect("one extract");
+    assert_eq!(found, extract);
+    let rows = super::verified_release(&found);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].version, version);
+    assert_eq!(rows[0].source_release, digest);
+    assert!(!rows[0].registry_published);
+    let other = prefix
+        .join("registry/src")
+        .join(index)
+        .join(format!("{name}-{}", env!("CARGO_PKG_VERSION")));
+    fs::create_dir_all(&other).expect("other version");
+    assert!(super::installer_extract(&prefix).is_none());
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_current_parent_plant_blocks_a_prefix_binding() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let genuine = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("root");
+    fs::create_dir(&prefix).expect("prefix");
+    super::plant_binding(&hold, name, version, planted).expect("parent");
+    let err = super::plant_binding(&prefix, name, version, genuine).expect_err("hidden");
+    assert_eq!(err, "binding exists");
+    assert!(fs::symlink_metadata(prefix.join("registry-binding")).is_err());
+    let binding = super::retained_binding(&prefix).expect("parent selected");
+    assert_eq!(binding.cksum, planted);
+    let rows = super::carry_binding(vec![obligation(genuine)], &prefix);
+    assert!(!rows[0].registry_published);
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_leftover_temp_does_not_stick_the_next_writer() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let cksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    fs::write(prefix.join("registry-binding.tmp"), b"leftover").expect("temp");
+    super::plant_binding(&prefix, name, version, cksum).expect("retry");
+    assert!(fs::symlink_metadata(prefix.join("registry-binding.tmp")).is_err());
+    let body = fs::read_to_string(prefix.join("registry-binding")).expect("binding");
+    assert!(body.contains(&format!("cksum {cksum}")));
+    fs::create_dir(prefix.join("registry-binding.tmp")).expect("dir temp");
+    let err = super::plant_binding(&prefix, name, "9.0.0", cksum).expect_err("dir");
+    assert_eq!(err, "binding exists");
+    assert!(prefix.join("registry-binding.tmp").is_dir());
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_replaced_directory_keeps_the_locked_binding() {
+    let older = "1111111111111111111111111111111111111111111111111111111111111111";
+    let newer = "3333333333333333333333333333333333333333333333333333333333333333";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    let held = super::order::lock_directory(&prefix).expect("lock");
+    let original = hold.join("original");
+    fs::rename(&prefix, &original).expect("rename");
+    fs::create_dir(&prefix).expect("replacement");
+    super::plant_binding(&prefix, env!("CARGO_PKG_NAME"), "9.0.0", newer).expect("newer");
+    super::commit_locked(&held, &prefix, env!("CARGO_PKG_NAME"), "1.0.0", older)
+        .expect("locked write");
+    let replaced = fs::read_to_string(prefix.join("registry-binding")).expect("new");
+    assert!(replaced.contains("version 9.0.0"), "{replaced}");
+    assert!(!replaced.contains("version 1.0.0"), "{replaced}");
+    let locked = fs::read_to_string(original.join("registry-binding")).expect("old");
+    assert!(locked.contains("version 1.0.0"), "{locked}");
+    assert!(locked.contains(&format!("cksum {older}")), "{locked}");
+    drop(held);
+    let _ = fs::remove_dir_all(hold);
+}

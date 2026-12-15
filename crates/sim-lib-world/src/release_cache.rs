@@ -45,7 +45,49 @@ fn candidate_paths(extract: &Path, dir_name: &str) -> Result<Vec<PathBuf>, &'sta
             paths.push(alt);
         }
     }
+    push_bin_caches(&mut paths, registry, index_name, &file_name)?;
     Ok(paths)
+}
+
+fn push_bin_caches(
+    paths: &mut Vec<PathBuf>,
+    registry: &Path,
+    index_name: &std::ffi::OsStr,
+    file_name: &str,
+) -> Result<(), &'static str> {
+    let Some(parent) = registry.parent() else {
+        return Ok(());
+    };
+    if parent.file_name().and_then(|name| name.to_str()) != Some("cargo-home") {
+        return Ok(());
+    }
+    let Some(install) = parent.parent() else {
+        return Ok(());
+    };
+    let entries = std::fs::read_dir(install).map_err(|_| "bound")?;
+    for entry in entries {
+        let entry = entry.map_err(|_| "bound")?;
+        if entry.file_name() == "cargo-home" {
+            continue;
+        }
+        let bin = entry.path().join("bin");
+        let Ok(meta) = std::fs::symlink_metadata(&bin) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        let cache = entry
+            .path()
+            .join("registry")
+            .join("cache")
+            .join(index_name)
+            .join(file_name);
+        if !paths.iter().any(|have| have == &cache) {
+            paths.push(cache);
+        }
+    }
+    Ok(())
 }
 
 fn choose(paths: &[PathBuf]) -> Result<PathBuf, &'static str> {
@@ -168,6 +210,62 @@ mod tests {
         });
         assert_eq!(reason, Some("checksum-mismatch"));
         assert!(crate::completion::verified_release(&alias).is_empty());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_cargo_home_extract_uses_the_cache_beside_bin() {
+        let (base, _alias, digest) = stage("reverse-cache");
+        let index = "index.crates.io-test";
+        let dir_name = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        let from = base
+            .join("cargo-home/registry/cache")
+            .join(index)
+            .join(format!("{dir_name}.crate"));
+        let cache = base.join("root/registry/cache").join(index);
+        fs::create_dir_all(&cache).expect("root cache");
+        fs::create_dir_all(base.join("root/bin")).expect("bin");
+        fs::rename(&from, cache.join(format!("{dir_name}.crate"))).expect("move");
+        let extract = base
+            .join("cargo-home/registry/src")
+            .join(index)
+            .join(&dir_name);
+        let rows = crate::completion::verified_release(&extract);
+        assert_eq!(rows.len(), 1, "the root cache was missed");
+        assert_eq!(rows[0].source_release, digest);
+        assert!(!rows[0].registry_published);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_distinct_root_cache_file_conflicts_with_the_cargo_home_archive() {
+        let (base, _alias, _) = stage("reverse-conflict");
+        let index = "index.crates.io-test";
+        let dir_name = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        fs::create_dir_all(base.join("root/bin")).expect("bin");
+        let other = base.join("root/registry/cache").join(index);
+        fs::create_dir_all(&other).expect("other cache");
+        fs::write(other.join(format!("{dir_name}.crate")), b"not-the-archive").expect("other");
+        let extract = base
+            .join("cargo-home/registry/src")
+            .join(index)
+            .join(&dir_name);
+        let row = super::super::record(&extract);
+        let sim_kernel::Datum::Node { tag, fields } = &row else {
+            panic!("node");
+        };
+        assert_eq!(tag.as_qualified_str(), "world/release-install-gap-v1");
+        let reason = fields.iter().find_map(|(symbol, value)| {
+            if symbol.as_qualified_str() != "reason" {
+                return None;
+            }
+            let sim_kernel::Datum::String(text) = value else {
+                return None;
+            };
+            Some(text.as_str())
+        });
+        assert_eq!(reason, Some("checksum-mismatch"));
+        assert!(crate::completion::verified_release(&extract).is_empty());
         let _ = fs::remove_dir_all(base);
     }
 }
