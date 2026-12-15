@@ -195,6 +195,15 @@ fn observation_lock(dir: &File) -> Option<File> {
 }
 
 fn write_atomic(dir: &File, name: &str, bytes: &[u8]) -> bool {
+    replace_synced(dir, name, bytes, |dir| fsync(dir).is_ok())
+}
+
+fn replace_synced(
+    dir: &File,
+    name: &str,
+    bytes: &[u8],
+    confirm_directory: impl FnOnce(&File) -> bool,
+) -> bool {
     let temp = format!(
         ".n.{}.{}",
         std::process::id(),
@@ -227,32 +236,13 @@ fn write_atomic(dir: &File, name: &str, bytes: &[u8]) -> bool {
         let _ = unlinkat(dir, temp.as_str(), AtFlags::empty());
         return false;
     }
-    if fsync(dir).is_err() {
-        let _ = unlinkat(dir, name, AtFlags::empty());
-        let _ = fsync(dir);
-        return false;
-    }
-    true
+    // Rename already replaced the prior name. Losing the acknowledgement
+    // leaves that effect uncertain. A later reader syncs its own observation.
+    confirm_directory(dir)
 }
 
 fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
-    let fd = openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let mut file = File::from(fd);
-    let stat = fstat(&file).ok()?;
-    if !private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > LIMIT {
-        return None;
-    }
-    let mut bytes = vec![0_u8; stat.st_size as usize];
-    if file.read(&mut bytes).ok()? != bytes.len() {
-        return None;
-    }
-    Some(bytes)
+    read_named(dir, name, LIMIT)
 }
 
 const SUCCESSION_FILE: &str = "succession-record";
@@ -293,6 +283,7 @@ fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
     file.read_exact(&mut bytes).ok()?;
+    fsync(dir).ok()?;
     Some(bytes)
 }
 
@@ -388,6 +379,27 @@ mod tests {
     use super::super::ExecutionBond;
 
     const BODY: &str = "stage-one|world-final|subject|40|aa|bb|10000|9500|7000|true";
+
+    #[test]
+    fn a_lost_directory_acknowledgement_preserves_the_installed_log_for_recovery() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let dir = super::open_private_dir(&root).expect("private root");
+        let name = super::SUCCESSION_FILE;
+        assert!(super::write_atomic(&dir, name, b"prior"));
+        assert!(!super::replace_synced(
+            &dir,
+            name,
+            b"prior and append",
+            |_| false
+        ));
+        drop(dir);
+        let reopened = super::open_private_dir(&root).expect("reopen");
+        assert_eq!(
+            super::read_named(&reopened, name, 32).as_deref(),
+            Some(b"prior and append".as_slice())
+        );
+        std::fs::remove_dir_all(root).expect("retire");
+    }
 
     #[test]
     fn a_fresh_process_matches_a_recorded_body() {
