@@ -10,6 +10,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::process::Command;
+use std::time::Duration;
 
 #[test]
 fn a_second_hold_keeps_the_original_trace() {
@@ -91,6 +92,51 @@ fn spawn_hold(root: &std::path::Path, occurrence: &str) -> std::process::Output 
     child.arg("--exact");
     child.arg("--quiet");
     child.output().expect("spawn hold")
+}
+
+#[test]
+fn a_second_completion_credits_the_retained_hold() {
+    let occurrence = format!("credit-kept-{}", std::process::id());
+    super::super::with_native_dir(|| {
+        let root = super::super::native_root().expect("native dir");
+        let first = crate::completion::native_join::attached_cleanup(&occurrence, Duration::ZERO)
+            .expect("first hold");
+        assert!(first.holds(), "first hold did not credit");
+        let trace_path = root.join(super::DIR_NAME).join(&occurrence);
+        let commitment_path = root
+            .join("stage-observations")
+            .join(format!("cleanup-{occurrence}"));
+        let trace = std::fs::read(&trace_path).expect("first trace");
+        let commitment = std::fs::read(&commitment_path).expect("first commitment");
+        let second_measure = super::super::observe_for(&occurrence);
+        let error = second_measure.expect_err("second measure replaced the hold");
+        assert!(
+            error.to_string().contains("cleanup-kept"),
+            "second measure was not the kept hold: {error}"
+        );
+        assert_eq!(
+            std::fs::read(&trace_path).expect("trace after measure"),
+            trace
+        );
+        assert_eq!(
+            std::fs::read(&commitment_path).expect("commitment after measure"),
+            commitment
+        );
+        let credited =
+            crate::completion::native_join::attached_cleanup(&occurrence, Duration::ZERO)
+                .expect("retained credit");
+        assert!(credited.holds(), "retained hold was not credited");
+        assert_eq!(credited.intervals_ns(), first.intervals_ns());
+        assert_eq!(credited.occurrence(), first.occurrence());
+        assert_eq!(
+            std::fs::read(&trace_path).expect("trace after credit"),
+            trace
+        );
+        assert_eq!(
+            std::fs::read(&commitment_path).expect("commitment after credit"),
+            commitment
+        );
+    });
 }
 
 fn pad_count(path: &std::path::Path) {

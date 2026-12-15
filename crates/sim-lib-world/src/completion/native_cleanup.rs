@@ -260,6 +260,18 @@ pub(crate) fn reopen_recorded(occurrence: &str) -> Option<NativeCleanup> {
     NativeCleanup::restore(occurrence, recorded)
 }
 
+/// Restores the stored trace and marks the healthy hold this process just took.
+pub(super) fn credit_retained(occurrence: &str) -> Option<NativeCleanup> {
+    reopen_recorded(occurrence).map(|original| NativeCleanup {
+        live_hold: true,
+        ..original
+    })
+}
+
+pub(super) fn hold_was_kept(error: &WorldError) -> bool {
+    matches!(error, WorldError::Qualification(text) if text == "cleanup-kept")
+}
+
 fn native_root() -> Result<std::path::PathBuf, WorldError> {
     #[cfg(test)]
     {

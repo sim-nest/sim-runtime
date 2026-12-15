@@ -42,12 +42,12 @@ pub(super) fn retain(
         return Err(fault());
     }
     let body = encode(occurrence, intervals, bond_n, bond_mac);
-    if crate::stage_one::record_cleanup(root, occurrence, bond_mac, || {
+    match crate::stage_one::record_cleanup(root, occurrence, bond_mac, || {
         hold_dir(root).is_some_and(|dir| publish_trace(&dir, occurrence, body.as_bytes()).is_ok())
     }) {
-        Ok(())
-    } else {
-        Err(fault())
+        crate::stage_one::CleanupCommit::Stored => Ok(()),
+        crate::stage_one::CleanupCommit::Kept => Err(kept()),
+        crate::stage_one::CleanupCommit::Refused => Err(fault()),
     }
 }
 
@@ -232,6 +232,10 @@ fn read_private(path: &Path) -> Option<String> {
 
 fn fault() -> WorldError {
     WorldError::Qualification("cleanup-retain".to_owned())
+}
+
+fn kept() -> WorldError {
+    WorldError::Qualification("cleanup-kept".to_owned())
 }
 
 #[cfg(test)]

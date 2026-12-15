@@ -23,7 +23,9 @@ use crate::WorldError;
 /// A missing `stages` asks the stage owners to issue evidence for that
 /// subject. `pause` is silence after the in-hold sync and before release.
 /// The returned gaps or seal are the completion owner result. This path
-/// measures the flock now. `complete_retained` does not.
+/// measures the flock now. A commitment that is already kept stays in
+/// place, and that retained trace is credited after this healthy hold.
+/// `complete_retained` does not measure.
 pub fn complete_native(
     selected: &SelectedRoadmap,
     state: &RebuiltExecution,
@@ -35,7 +37,7 @@ pub fn complete_native(
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
     let issued = issued_stages(evidence, stages)?;
     let occurrence = evidence.final_world.value.clone();
-    let cleanup = super::native_cleanup::observe_hold(&occurrence, pause).ok();
+    let cleanup = attached_cleanup(&occurrence, pause);
     derive_owned(
         selected, state, evidence, checks, transfers, issued, cleanup,
     )
@@ -91,6 +93,16 @@ fn issued_stages(
         None => issue_for(occurrence).ok(),
     };
     Ok(issued)
+}
+
+pub(super) fn attached_cleanup(occurrence: &str, pause: Duration) -> Option<NativeCleanup> {
+    match super::native_cleanup::observe_hold(occurrence, pause) {
+        Ok(measured) => Some(measured),
+        Err(error) if super::native_cleanup::hold_was_kept(&error) => {
+            super::native_cleanup::credit_retained(occurrence)
+        }
+        Err(_) => None,
+    }
 }
 
 fn derive_owned(

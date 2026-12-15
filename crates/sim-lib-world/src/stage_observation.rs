@@ -122,6 +122,17 @@ fn read_match(root: &Path, mac: &[u8; 32], body: &str) -> bool {
     stored == body && super::mac_for(counter, &stored) == *mac
 }
 
+/// Outcome of one attempt to store a cleanup commitment.
+pub(crate) enum CleanupCommit {
+    /// This call wrote the commitment after the measurement closure.
+    Stored,
+    /// A commitment for this occurrence was already present. The measurement
+    /// closure was not called.
+    Kept,
+    /// The commitment was not written.
+    Refused,
+}
+
 /// Publish the producer's measurement and its independent owner commitment
 /// under the same writer lock. A lost acknowledgement leaves readers able
 /// to compare the two durable values, or refuse a partial update. An
@@ -132,21 +143,25 @@ pub(crate) fn record_cleanup(
     occurrence: &str,
     digest: &[u8; 32],
     publish: impl FnOnce() -> bool,
-) -> bool {
+) -> CleanupCommit {
     let Some(parent) = open_private_dir(root) else {
-        return false;
+        return CleanupCommit::Refused;
     };
     let Some(dir) = ensure_observations(&parent) else {
-        return false;
+        return CleanupCommit::Refused;
     };
     let Some(_lock) = observation_lock(&dir) else {
-        return false;
+        return CleanupCommit::Refused;
     };
     let name = format!("cleanup-{occurrence}");
     if read_private(&dir, &name).is_some() {
-        return false;
+        return CleanupCommit::Kept;
     }
-    publish() && write_atomic(&dir, &name, digest) && fsync(&parent).is_ok()
+    if publish() && write_atomic(&dir, &name, digest) && fsync(&parent).is_ok() {
+        CleanupCommit::Stored
+    } else {
+        CleanupCommit::Refused
+    }
 }
 
 pub(crate) fn cleanup_matches(root: &Path, occurrence: &str, digest: &[u8; 32]) -> bool {
