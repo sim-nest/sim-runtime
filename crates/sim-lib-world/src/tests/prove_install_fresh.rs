@@ -37,7 +37,9 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // unpublished-git-source and release-missing. The same archive with
     // the checksum file removed still omits both. A previous-version
     // binding is replaced. A planted current-version digest stays.
-    // claim-unproved stays.
+    // An older binding beside the install root does not hide the binding
+    // release-install writes for root/bin. An older writer does not replace
+    // that newer binding. claim-unproved stays.
     // The harness binary, whose parent is not bin, supplies nothing. The
     // compile-time crate directory is not consulted.
     let prefix = crate::converge::native_store::private_hold_dir();
@@ -95,7 +97,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
     let absent = spawn(&copied, &prefix, &doc_path, "absent");
     expect_mode(&absent, "absent");
     let archive = fetch_published_crate();
-    plant_published(&prefix, &archive);
+    plant_published(&prefix.join("registry"), &archive);
     let published = spawn(&copied, &prefix, &doc_path, "published");
     expect_mode(&published, "published");
     fs::remove_file(prefix.join("registry-binding")).expect("published binding");
@@ -115,6 +117,28 @@ fn a_fresh_process_admits_the_installer_prefix() {
         held_body.contains(&format!("cksum {other}")),
         "release-install replaced the current version"
     );
+    fs::remove_file(prefix.join("registry-binding")).expect("held binding");
+    write_version_binding(&prefix, "0.0.1", other);
+    plant_published(&prefix.join("cargo-home/registry"), &archive);
+    let moved_bin = copy_exe(&prefix.join("root/bin"));
+    let moved = spawn(&moved_bin, &prefix, &doc_path, "moved");
+    expect_mode(&moved, "moved");
+    let parent_body = fs::read_to_string(prefix.join("registry-binding")).expect("parent");
+    assert!(parent_body.contains("version 0.0.1"), "{parent_body}");
+    let err = crate::completion::plant_binding(
+        &prefix.join("root"),
+        env!("CARGO_PKG_NAME"),
+        "0.0.1",
+        other,
+    )
+    .expect_err("older writer");
+    assert_eq!(err, "binding exists");
+    let active_body =
+        fs::read_to_string(prefix.join("root/registry-binding")).expect("active binding");
+    assert!(active_body.contains(&format!("version {}", env!("CARGO_PKG_VERSION"))));
+    assert!(!active_body.contains("version 0.0.1"), "{active_body}");
+    let settled = spawn(&moved_bin, &prefix, &doc_path, "settled");
+    expect_mode(&settled, "settled");
     let _ = fs::remove_dir_all(&prefix);
 }
 
@@ -123,7 +147,10 @@ fn fresh_child() {
     crate::stage_one::set_stage_observation_root(Some(PathBuf::from(root)));
     let doc = fs::read_to_string(std::env::var("LC11_STAGE_DOC").expect("document")).expect("read");
     let mode = std::env::var("LC11_INSTALL_MODE").expect("mode");
-    if matches!(mode.as_str(), "published" | "bare" | "upgrade" | "held") {
+    if matches!(
+        mode.as_str(),
+        "published" | "bare" | "upgrade" | "held" | "moved"
+    ) {
         let _ = crate::release::observe_compiled();
     }
     let returned = super::run(&doc);
@@ -213,7 +240,7 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
                 "{missing}"
             );
         }
-        "published" | "bare" | "upgrade" => {
+        "published" | "bare" | "upgrade" | "moved" | "settled" => {
             assert!(
                 !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
                 "a registry archive stayed unpublished\n{missing}"
@@ -362,14 +389,14 @@ fn fetch_published_crate() -> Vec<u8> {
     body
 }
 
-fn plant_published(prefix: &Path, archive: &[u8]) {
+fn plant_published(registry: &Path, archive: &[u8]) {
     let name = env!("CARGO_PKG_NAME");
     let version = env!("CARGO_PKG_VERSION");
     let members = crate::release::archive_members(archive, name, version).expect("members");
     assert!(!members.is_empty());
     let index = "index.crates.io-test";
     let dir_name = format!("{name}-{version}");
-    let extract = prefix.join("registry/src").join(index).join(&dir_name);
+    let extract = registry.join("src").join(index).join(&dir_name);
     for (rel, bytes) in &members {
         assert!(
             !rel.contains('"') && !rel.contains('\\'),
@@ -394,7 +421,7 @@ fn plant_published(prefix: &Path, archive: &[u8]) {
     files.push_str(&sha256(archive));
     files.push_str("\"}");
     fs::write(extract.join(".cargo-checksum.json"), files).expect("checksum");
-    let cache = prefix.join("registry/cache").join(index);
+    let cache = registry.join("cache").join(index);
     fs::create_dir_all(&cache).expect("cache");
     fs::write(cache.join(format!("{dir_name}.crate")), archive).expect("crate");
 }

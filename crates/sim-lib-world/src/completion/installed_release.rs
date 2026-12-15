@@ -5,22 +5,13 @@
 
 //! Release obligation taken from hashing one installed extract.
 //!
-//! The install command compares the archive with the extracted files.
-//! This module admits that checksum only for the extract it just hashed.
-//! A sparse-index file beside the extract is not publication evidence.
-//! A checksum file alone does not set `registry_published`. A matching
-//! local index row does not set it either. The installer retains one
-//! `registry-binding` file whose checksum it observed from crates.io.
-//! The release-install command writes that file beside the running
-//! binary. That file sets `registry_published` only when a fresh
-//! observation of the same name and version returns that checksum and
-//! the checksum is the archive this process just verified. A file
-//! written with a locally computed digest stays unpublished. Rows copied into a completion
-//! document do not set it either.
-//! A digest of the compiled package line is not that checksum. The extract
-//! `sim prove complete` hashes is `registry/src` beside a binary that lives
-//! in a directory named `bin`, or `cargo-home/registry/src` beside the
-//! install root. The compile-time crate directory is not that extract.
+//! A sparse-index file or a checksum file does not set `registry_published`.
+//! The installer retains one `registry-binding` file observed from crates.io
+//! beside the running binary. That file publishes only when a fresh
+//! observation matches the archive just verified. A locally computed digest
+//! stays unpublished. The extract is `registry/src` beside `bin`, or
+//! `cargo-home/registry/src` beside the install root. The compile-time crate
+//! directory is not that extract.
 
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -33,6 +24,9 @@ use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
 
 use super::ReleaseObligation;
+
+#[path = "installed_release_order.rs"]
+mod order;
 
 /// Checksum of an extract this process just hashed, or nothing.
 pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligation> {
@@ -77,8 +71,9 @@ fn index_cksum_matches(fields: &[(Symbol, Datum)], recorded: &str) -> bool {
 /// Cargo keeps the executable in a directory named `bin`. The extract is
 /// `registry/src` beside that prefix, or `cargo-home/registry/src` beside
 /// the install root that contains `root/bin`. A binary whose parent
-/// directory is not `bin` supplies nothing. Two matching extracts supply
-/// nothing. `registry_published` is set only when the retained binding
+/// directory is not `bin` supplies nothing. Two different extracts supply
+/// nothing, and one directory reached twice counts once.
+/// `registry_published` is set only when the retained binding
 /// and a fresh crates.io observation both match the archive just
 /// verified. This does not read the compile-time crate directory.
 pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
@@ -112,6 +107,9 @@ fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut found = None;
     for src in roots {
         for candidate in extracts_named(&src, &wanted)? {
+            if order::same_extract(found.as_deref(), &candidate) {
+                continue;
+            }
             if found.is_some() {
                 return None;
             }
@@ -154,8 +152,8 @@ pub(crate) fn installed_releases(log: &str) -> Vec<ReleaseObligation> {
 ///
 /// The checksum is the registry observation, not a caller input. This
 /// function does not hash an archive. An existing binding for this name
-/// and version is refused, as is `registry-binding.tmp`. A binding for
-/// another version is replaced. The file mode is `0600`.
+/// and version is refused, as is `registry-binding.tmp`. A newer version
+/// replaces an older one. An older version stays. The file mode is `0600`.
 /// `sim prove complete` reads the file and does not write it. A failed
 /// observation writes nothing.
 pub(crate) fn retain_registry_binding(
@@ -217,7 +215,7 @@ fn store_binding(
 }
 
 #[cfg(test)]
-fn plant_binding(
+pub(crate) fn plant_binding(
     root: &std::path::Path,
     name: &str,
     version: &str,
@@ -286,20 +284,15 @@ fn authenticates(
 }
 
 fn retained_binding(prefix: &std::path::Path) -> Option<RegistryBinding> {
-    let mut found = None;
-    for path in binding_candidates(prefix) {
-        match read_binding(&path) {
-            BindingRead::Missing => {}
-            BindingRead::One(binding) => {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(binding);
-            }
-            BindingRead::Refuse => return None,
-        }
+    let paths = binding_candidates(prefix);
+    match read_binding(&paths[0]) {
+        BindingRead::One(binding) => Some(binding),
+        BindingRead::Refuse => None,
+        BindingRead::Missing => match paths.get(1).map(|path| read_binding(path)) {
+            Some(BindingRead::One(binding)) => Some(binding),
+            _ => None,
+        },
     }
-    found
 }
 
 fn binding_candidates(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -318,7 +311,11 @@ fn kept_binding(dest: &std::path::Path, name: &str, version: &str) -> Option<&'s
         return None;
     }
     match read_binding(dest) {
-        BindingRead::One(binding) if binding.name != name || binding.version != version => None,
+        BindingRead::One(binding)
+            if binding.name != name || order::supersedes(version, &binding.version) =>
+        {
+            None
+        }
         _ => Some("binding exists"),
     }
 }

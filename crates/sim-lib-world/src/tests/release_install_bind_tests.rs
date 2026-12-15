@@ -38,8 +38,9 @@ fn a_missing_installer_file_still_hashes_the_authenticated_crate() {
         None,
     );
     fs::remove_file(extract.join(".cargo-checksum.json")).unwrap();
-    let absent = super::record(&extract);
-    assert_eq!(super::text(&absent, "reason"), "absent");
+    let admitted = super::record(&extract);
+    assert_eq!(super::text(&admitted, "recorded-sha256"), digest);
+    assert_eq!(super::text(&admitted, "observed-sha256"), digest);
     let index = extract
         .parent()
         .unwrap()

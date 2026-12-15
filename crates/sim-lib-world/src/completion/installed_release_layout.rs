@@ -126,3 +126,62 @@ fn a_fifo_or_long_binding_is_not_a_checksum() {
     assert!(super::retained_binding(&prefix).is_none());
     let _ = fs::remove_dir_all(hold);
 }
+
+#[test]
+fn an_older_version_does_not_replace_a_newer_binding() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let observed = observe_registry(name, version).expect("observe");
+    let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    super::retain_registry_binding(&prefix, name, version).expect("current");
+    let err = super::plant_binding(&prefix, name, "0.0.1", other).expect_err("older");
+    assert_eq!(err, "binding exists");
+    let rows = super::carry_binding(vec![obligation(&observed)], &prefix);
+    assert!(
+        rows[0].registry_published,
+        "the older writer unpublished the upgrade"
+    );
+    let body = fs::read_to_string(prefix.join("registry-binding")).expect("binding");
+    assert!(body.contains(&format!("version {version}")));
+    assert!(body.contains(&format!("cksum {observed}")));
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn an_active_prefix_binding_hides_a_parent_binding() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let observed = observe_registry(name, version).expect("observe");
+    let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("root");
+    fs::create_dir(&prefix).expect("prefix");
+    super::plant_binding(&hold, name, "0.0.1", other).expect("parent");
+    super::retain_registry_binding(&prefix, name, version).expect("active");
+    let rows = super::carry_binding(vec![obligation(&observed)], &prefix);
+    assert!(
+        rows[0].registry_published,
+        "the parent binding hid the active file"
+    );
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn one_directory_reached_by_two_paths_is_one_extract() {
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("root");
+    let wanted = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    let extract = prefix
+        .join("registry/src/index.crates.io-test")
+        .join(&wanted);
+    fs::create_dir_all(&extract).expect("extract");
+    let split = hold.join("cargo-home/registry");
+    fs::create_dir_all(&split).expect("split");
+    symlink(prefix.join("registry/src"), split.join("src")).expect("same directory");
+    let found = super::installer_extract(&prefix).expect("one extract");
+    assert_eq!(found, extract);
+    let _ = fs::remove_dir_all(hold);
+}
