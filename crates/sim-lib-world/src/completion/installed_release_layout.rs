@@ -10,14 +10,14 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
 use crate::completion::ReleaseObligation;
-use crate::completion::observe_registry;
+use crate::completion::{PUBLISHED_WORLD_FIXTURE as PUBLISHED, observe_registry};
 
 fn obligation(cksum: &str) -> ReleaseObligation {
     ReleaseObligation {
         name: env!("CARGO_PKG_NAME").to_owned(),
         registry_published: false,
         source_release: cksum.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: PUBLISHED.to_owned(),
         order: 0,
     }
 }
@@ -41,8 +41,7 @@ fn one_extract_under_a_cargo_home_prefix_is_one_root() {
 
 #[test]
 fn a_symlink_binding_is_not_the_observed_checksum() {
-    let observed =
-        observe_registry(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")).expect("observe");
+    let observed = observe_registry(env!("CARGO_PKG_NAME"), PUBLISHED).expect("observe");
     let (hold, prefix) = {
         let hold = crate::converge::native_store::private_hold_dir();
         let prefix = hold.join("prefix");
@@ -52,7 +51,7 @@ fn a_symlink_binding_is_not_the_observed_checksum() {
     let body = format!(
         "registry crates.io\nname {}\nversion {}\ncksum {observed}\n",
         env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION")
+        PUBLISHED
     );
     let real = hold.join("binding-body");
     fs::write(&real, body).expect("body");
@@ -71,7 +70,7 @@ fn a_symlink_binding_is_not_the_observed_checksum() {
 #[test]
 fn a_previous_version_binding_is_replaced() {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PUBLISHED;
     let observed = observe_registry(name, version).expect("observe");
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let hold = crate::converge::native_store::private_hold_dir();
@@ -87,7 +86,7 @@ fn a_previous_version_binding_is_replaced() {
 #[test]
 fn a_current_version_plant_is_not_replaced() {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PUBLISHED;
     let observed = observe_registry(name, version).expect("observe");
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let hold = crate::converge::native_store::private_hold_dir();
@@ -131,7 +130,7 @@ fn a_fifo_or_long_binding_is_not_a_checksum() {
 #[test]
 fn an_older_version_does_not_replace_a_newer_binding() {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PUBLISHED;
     let observed = observe_registry(name, version).expect("observe");
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let hold = crate::converge::native_store::private_hold_dir();
@@ -154,7 +153,7 @@ fn an_older_version_does_not_replace_a_newer_binding() {
 #[test]
 fn an_active_prefix_binding_hides_a_parent_binding() {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PUBLISHED;
     let observed = observe_registry(name, version).expect("observe");
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let hold = crate::converge::native_store::private_hold_dir();
@@ -305,7 +304,7 @@ fn the_installed_extract_names_the_release_under_proof() {
 #[test]
 fn a_current_parent_plant_blocks_a_prefix_binding() {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PUBLISHED;
     let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let genuine = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let hold = crate::converge::native_store::private_hold_dir();
@@ -474,7 +473,7 @@ impl Drop for Unreadable<'_> {
 #[test]
 fn one_selection_returns_the_extract_it_binds() {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = PUBLISHED;
     let hold = crate::converge::native_store::private_hold_dir();
     let prefix = hold.join("root");
     let dir_name = format!("{name}-{version}");
@@ -489,16 +488,14 @@ fn one_selection_returns_the_extract_it_binds() {
     assert_eq!(super::take_extract_calls(), 1);
     assert_eq!(found, extract);
     let binding = prefix.join("registry-binding");
-    if fs::symlink_metadata(&binding).is_ok() {
-        let body = fs::read_to_string(&binding).expect("binding");
-        assert!(body.contains(&format!("name {name}")), "{body}");
-        assert!(body.contains(&format!("version {version}")), "{body}");
-        let rows = super::carry_binding(vec![obligation(&observe_line(&body))], &prefix);
-        assert!(
-            rows[0].registry_published,
-            "the selected archive was not credited"
-        );
-    }
+    let body = fs::read_to_string(&binding).expect("binding");
+    assert!(body.contains(&format!("name {name}")), "{body}");
+    assert!(body.contains(&format!("version {version}")), "{body}");
+    let rows = super::carry_binding(vec![obligation(&observe_line(&body))], &prefix);
+    assert!(
+        rows[0].registry_published,
+        "the selected archive was not credited"
+    );
     let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let _ = fs::remove_file(&binding);
     super::plant_binding(&prefix, name, version, planted).expect("plant");

@@ -54,7 +54,9 @@ pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
 pub use native_join::complete_native;
 pub(crate) use native_join::complete_retained;
 #[cfg(test)]
-pub(crate) use registry_observe::observe as observe_registry;
+pub(crate) use registry_observe::{
+    PUBLISHED_WORLD_FIXTURE, observe as observe_registry, published_fixture,
+};
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;

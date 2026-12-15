@@ -79,16 +79,17 @@ fn a_fresh_process_admits_the_installer_prefix() {
     doc_perms.set_mode(0o600);
     fs::set_permissions(&doc_path, doc_perms).expect("document mode");
     let installer = spawn(&copied, &prefix, &doc_path, "installer");
-    expect_mode(&installer, "installer");
-    fs::remove_file(extract(&prefix).join(".cargo-checksum.json")).expect("checksum");
+    expect_mode(&installer, "installer", Credit::Unpublished);
+    fs::remove_file(extract(&prefix, env!("CARGO_PKG_VERSION")).join(".cargo-checksum.json"))
+        .expect("checksum");
     write_cache(&prefix, &digest);
     let cache = spawn(&copied, &prefix, &doc_path, "cache");
-    expect_mode(&cache, "cache");
+    expect_mode(&cache, "cache", Credit::Unpublished);
     let split_digest = plant_under(&prefix.join("cargo-home/registry"));
     assert_eq!(split_digest, digest);
     let split_bin = copy_exe(&copied, &prefix.join("root/bin"));
     let split = spawn(&split_bin, &prefix, &doc_path, "split");
-    expect_mode(&split, "split");
+    expect_mode(&split, "split", Credit::Unpublished);
     assert!(
         prefix
             .parent()
@@ -98,20 +99,20 @@ fn a_fresh_process_admits_the_installer_prefix() {
     );
     write_planted_binding(&prefix, &digest);
     let bound = spawn(&copied, &prefix, &doc_path, "bound");
-    expect_mode(&bound, "bound");
+    expect_mode(&bound, "bound", Credit::Unpublished);
     let splitbound = spawn(&split_bin, &prefix, &doc_path, "splitbound");
-    expect_mode(&splitbound, "splitbound");
+    expect_mode(&splitbound, "splitbound", Credit::Unpublished);
     fs::remove_file(prefix.join("registry-binding")).expect("binding");
     let other = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     assert_ne!(other, digest);
     write_planted_binding(&prefix, other);
     let mismatch = spawn(&copied, &prefix, &doc_path, "mismatch");
-    expect_mode(&mismatch, "mismatch");
+    expect_mode(&mismatch, "mismatch", Credit::Unpublished);
     fs::remove_file(prefix.join("registry-binding")).expect("binding");
     fs::remove_dir_all(prefix.join("registry")).expect("registry");
     fs::remove_dir_all(prefix.join("cargo-home")).expect("cargo-home");
     let absent = spawn(&copied, &prefix, &doc_path, "absent");
-    expect_mode(&absent, "absent");
+    expect_mode(&absent, "absent", Credit::Missing);
     // The installer can verify another real release. Completion still
     // needs the release of the World binary running this proof.
     let older = "0.1.36";
@@ -119,30 +120,44 @@ fn a_fresh_process_admits_the_installer_prefix() {
     let prior = fetch_published_crate(older);
     plant_published(&prefix.join("registry"), older, &prior);
     let wrong = spawn(&copied, &prefix, &doc_path, "older");
-    expect_mode(&wrong, "older");
+    expect_mode(&wrong, "older", Credit::Missing);
     assert!(String::from_utf8_lossy(&wrong.stdout).contains(&format!(
         "FRESH_INSTALL_RELEASE world/release-install-v1 {}",
         sha256(&prior)
     )));
     fs::remove_dir_all(prefix.join("registry")).expect("old extract");
     fs::remove_file(prefix.join("registry-binding")).expect("older binding");
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::completion::published_fixture(env!("CARGO_PKG_VERSION"));
+    let matching = version == env!("CARGO_PKG_VERSION");
+    let archive_credit = if matching {
+        Credit::Published
+    } else {
+        Credit::Missing
+    };
     let archive = fetch_published_crate(version);
     plant_published(&prefix.join("registry"), version, &archive);
     let published = spawn(&copied, &prefix, &doc_path, "published");
-    expect_mode(&published, "published");
+    expect_mode(&published, "published", archive_credit);
     fs::remove_file(prefix.join("registry-binding")).expect("published binding");
-    fs::remove_file(extract(&prefix).join(".cargo-checksum.json")).expect("checksum");
+    fs::remove_file(extract(&prefix, version).join(".cargo-checksum.json")).expect("checksum");
     let bare = spawn(&copied, &prefix, &doc_path, "bare");
-    expect_mode(&bare, "bare");
+    expect_mode(&bare, "bare", archive_credit);
     fs::remove_file(prefix.join("registry-binding")).expect("bare binding");
     write_version_binding(&prefix, "0.0.1", other);
     let upgrade = spawn(&copied, &prefix, &doc_path, "upgrade");
-    expect_mode(&upgrade, "upgrade");
+    expect_mode(&upgrade, "upgrade", archive_credit);
     fs::remove_file(prefix.join("registry-binding")).expect("upgrade binding");
-    write_planted_binding(&prefix, other);
+    write_version_binding(&prefix, version, other);
     let held = spawn(&copied, &prefix, &doc_path, "held");
-    expect_mode(&held, "held");
+    expect_mode(
+        &held,
+        "held",
+        if matching {
+            Credit::Unpublished
+        } else {
+            Credit::Missing
+        },
+    );
     let held_body = fs::read_to_string(prefix.join("registry-binding")).expect("held binding");
     assert!(
         held_body.contains(&format!("cksum {other}")),
@@ -152,7 +167,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
     write_version_binding(&prefix, "0.0.1", other);
     plant_published(&prefix.join("cargo-home/registry"), version, &archive);
     let moved = spawn(&split_bin, &prefix, &doc_path, "moved");
-    expect_mode(&moved, "moved");
+    expect_mode(&moved, "moved", archive_credit);
     let moved_out = String::from_utf8_lossy(&moved.stdout);
     let published_sha = sha256(&archive);
     assert!(
@@ -174,10 +189,10 @@ fn a_fresh_process_admits_the_installer_prefix() {
     assert_eq!(err, "binding exists");
     let active_body =
         fs::read_to_string(prefix.join("root/registry-binding")).expect("active binding");
-    assert!(active_body.contains(&format!("version {}", env!("CARGO_PKG_VERSION"))));
+    assert!(active_body.contains(&format!("version {version}")));
     assert!(!active_body.contains("version 0.0.1"), "{active_body}");
     let settled = spawn(&split_bin, &prefix, &doc_path, "settled");
-    expect_mode(&settled, "settled");
+    expect_mode(&settled, "settled", archive_credit);
 }
 
 fn fresh_child() {
@@ -220,7 +235,14 @@ fn spawn(exe: &Path, stage: &Path, document: &Path, mode: &str) -> std::process:
         .expect("fresh process")
 }
 
-fn expect_mode(output: &std::process::Output, mode: &str) {
+#[derive(Clone, Copy, PartialEq)]
+enum Credit {
+    Missing,
+    Unpublished,
+    Published,
+}
+
+fn expect_mode(output: &std::process::Output, mode: &str, expected: Credit) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -246,56 +268,20 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
         missing.contains("claim 21 support-10"),
         "support 10 cleared\n{missing}"
     );
-    match mode {
-        "installer" | "cache" | "split" => {
-            assert!(
-                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a local archive published\n{missing}"
-            );
-            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
-        }
-        "bound" | "splitbound" => {
-            assert!(
-                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a planted binding published\n{missing}"
-            );
-            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
-        }
-        "mismatch" => {
-            assert!(
-                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a different checksum published\n{missing}"
-            );
-            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
-        }
-        "absent" | "older" => {
-            assert!(missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(
-                !missing.contains("unpublished-git-source:sim-lib-world"),
-                "{missing}"
-            );
-        }
-        "published" | "bare" | "upgrade" | "moved" | "settled" => {
-            assert!(
-                !missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a registry archive stayed unpublished\n{missing}"
-            );
-            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
-        }
-        "held" => {
-            assert!(
-                missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
-                "a planted binding published\n{missing}"
-            );
-            assert!(!missing.contains("claim 21 release-missing"), "{missing}");
-            assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
-        }
-        _ => panic!("mode"),
-    }
+    assert_eq!(
+        missing.contains("claim 21 release-missing"),
+        expected == Credit::Missing,
+        "{mode}: {missing}"
+    );
+    assert_eq!(
+        missing.contains("claim 21 unpublished-git-source:sim-lib-world"),
+        expected == Credit::Unpublished,
+        "{mode}: {missing}"
+    );
+    assert!(
+        missing.contains("claim 21 claim-unproved"),
+        "{mode}: {missing}"
+    );
 }
 
 fn copy_exe(source: &Path, bin: &Path) -> PathBuf {
@@ -349,14 +335,10 @@ fn plant_under(registry: &Path) -> String {
     digest
 }
 
-fn extract(prefix: &Path) -> PathBuf {
+fn extract(prefix: &Path, version: &str) -> PathBuf {
     prefix
         .join("registry/src/index.crates.io-test")
-        .join(format!(
-            "{}-{}",
-            env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION")
-        ))
+        .join(format!("{}-{}", env!("CARGO_PKG_NAME"), version))
 }
 
 fn write_version_binding(root: &Path, version: &str, cksum: &str) {

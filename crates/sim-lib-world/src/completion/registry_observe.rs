@@ -19,10 +19,14 @@ const BODY_LIMIT: u64 = 1_048_576;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) fn observe(name: &str, version: &str) -> Option<String> {
-    let url = registry_url(name)?;
     if !crate_token(version) {
         return None;
     }
+    cksum_in_body(&index_body(name)?, name, version)
+}
+
+fn index_body(name: &str) -> Option<String> {
+    let url = registry_url(name)?;
     let response = agent().get(&url).call().ok()?;
     if response.status() != 200 {
         return None;
@@ -36,8 +40,36 @@ pub(crate) fn observe(name: &str, version: &str) -> Option<String> {
     if u64::try_from(body.len()).unwrap_or(u64::MAX) > BODY_LIMIT {
         return None;
     }
-    let text = std::str::from_utf8(&body).ok()?;
-    cksum_in_body(text, name, version)
+    String::from_utf8(body).ok()
+}
+
+#[cfg(test)]
+pub(crate) const PUBLISHED_WORLD_FIXTURE: &str = "0.1.37";
+
+/// Use the actual candidate once published. Before publication the same
+/// layout comparisons use a genuine archive and must refuse it for the
+/// running candidate. An unavailable or malformed index fails the test.
+#[cfg(test)]
+pub(crate) fn published_fixture(candidate: &str) -> &str {
+    let name = env!("CARGO_PKG_NAME");
+    let baseline = PUBLISHED_WORLD_FIXTURE;
+    let body = index_body(name).expect("fetch published fixture index");
+    assert!(
+        cksum_in_body(&body, name, baseline).is_some(),
+        "baseline missing from index"
+    );
+    if body
+        .lines()
+        .any(|row| json_string(row, "vers") == Some(candidate))
+    {
+        assert!(
+            cksum_in_body(&body, name, candidate).is_some(),
+            "candidate checksum"
+        );
+        candidate
+    } else {
+        baseline
+    }
 }
 
 fn agent() -> ureq::Agent {
