@@ -77,7 +77,7 @@ fn proved() -> (
     };
     let state = RebuiltExecution {
         final_world: world.clone(),
-        replay_digest: "replay-digest".to_owned(),
+        replay_digest: selected.human_selection.clone(),
         frontier: Vec::new(),
         continuation: None,
         second_pass_work: 0,
@@ -108,7 +108,7 @@ fn proved() -> (
         roadmap,
         final_world: world,
         source_digest: "source-digest".to_owned(),
-        replay_digest: "replay-digest".to_owned(),
+        replay_digest: selected.human_selection.clone(),
         admissions,
         fresh: independent(),
         releases: vec![ReleaseObligation {
