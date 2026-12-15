@@ -46,30 +46,50 @@ fn index_body(name: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) const PUBLISHED_WORLD_FIXTURE: &str = "0.1.37";
 
+#[cfg(test)]
+pub(crate) struct PublishedFixture<'a> {
+    pub(crate) version: &'a str,
+    pub(crate) checksum: String,
+}
+
 /// Use the actual candidate once published. Before publication the same
 /// layout comparisons use a genuine archive and must refuse it for the
-/// running candidate. An unavailable or malformed index fails the test.
+/// running candidate. Bind both downloads to one live index response.
 #[cfg(test)]
-pub(crate) fn published_fixture(candidate: &str) -> &str {
+pub(crate) fn published_fixtures<'a>(
+    previous: &'a str,
+    candidate: &'a str,
+) -> [PublishedFixture<'a>; 2] {
     let name = env!("CARGO_PKG_NAME");
-    let baseline = PUBLISHED_WORLD_FIXTURE;
     let body = index_body(name).expect("fetch published fixture index");
-    assert!(
-        cksum_in_body(&body, name, baseline).is_some(),
-        "baseline missing from index"
-    );
-    if body
-        .lines()
-        .any(|row| json_string(row, "vers") == Some(candidate))
+    fixture_rows(&body, name, previous, candidate).unwrap_or_else(|version| {
+        panic!("missing or invalid registry checksum for {name} {version}")
+    })
+}
+
+#[cfg(test)]
+fn fixture_rows<'a>(
+    body: &str,
+    name: &str,
+    previous: &'a str,
+    candidate: &'a str,
+) -> Result<[PublishedFixture<'a>; 2], &'a str> {
+    let row = |version: &'a str| {
+        cksum_in_body(body, name, version)
+            .map(|checksum| PublishedFixture { version, checksum })
+            .ok_or(version)
+    };
+    let baseline = row(PUBLISHED_WORLD_FIXTURE)?;
+    let selected = if candidate != baseline.version
+        && body
+            .lines()
+            .any(|line| json_string(line, "vers") == Some(candidate))
     {
-        assert!(
-            cksum_in_body(&body, name, candidate).is_some(),
-            "candidate checksum"
-        );
-        candidate
+        row(candidate)?
     } else {
         baseline
-    }
+    };
+    Ok([row(previous)?, selected])
 }
 
 fn agent() -> ureq::Agent {
@@ -155,10 +175,41 @@ fn is_hex64(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{cksum_in_body, index_path, registry_url};
+    use super::{PUBLISHED_WORLD_FIXTURE, cksum_in_body, fixture_rows, index_path, registry_url};
 
     const OLDER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const SELECTED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn both_fixture_archives_bind_to_the_selected_index_response() {
+        let name = "sim-lib-world";
+        let previous = "0.1.36";
+        let candidate = "0.1.38";
+        let entry = |version: &str, digest: &str| {
+            format!(r#"{{"name":"{name}","vers":"{version}","cksum":"{digest}"}}"#)
+        };
+        let body = format!(
+            "{}\n{}",
+            entry(previous, OLDER),
+            entry(PUBLISHED_WORLD_FIXTURE, SELECTED)
+        );
+        let [prior, selected] = fixture_rows(&body, name, previous, candidate).unwrap();
+        assert_eq!((prior.version, prior.checksum.as_str()), (previous, OLDER));
+        assert_eq!(
+            (selected.version, selected.checksum.as_str()),
+            (PUBLISHED_WORLD_FIXTURE, SELECTED)
+        );
+        let published = format!("{body}\n{}", entry(candidate, OLDER));
+        let [_, selected] = fixture_rows(&published, name, previous, candidate).unwrap();
+        assert_eq!(
+            (selected.version, selected.checksum.as_str()),
+            (candidate, OLDER)
+        );
+        let conflicting = format!("{published}\n{}", entry(candidate, SELECTED));
+        assert!(
+            matches!(fixture_rows(&conflicting, name, previous, candidate), Err(v) if v == candidate)
+        );
+    }
 
     #[test]
     fn the_sparse_path_stays_inside_the_registry_host() {

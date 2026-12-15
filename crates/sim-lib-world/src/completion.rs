@@ -57,7 +57,7 @@ pub use native_join::complete_native;
 pub(crate) use native_join::complete_retained;
 #[cfg(test)]
 pub(crate) use registry_observe::{
-    PUBLISHED_WORLD_FIXTURE, observe as observe_registry, published_fixture,
+    PUBLISHED_WORLD_FIXTURE, PublishedFixture, observe as observe_registry, published_fixtures,
 };
 
 pub(crate) use assemble::catalog_datum;

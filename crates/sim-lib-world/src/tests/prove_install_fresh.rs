@@ -115,9 +115,11 @@ fn a_fresh_process_admits_the_installer_prefix() {
     expect_mode(&absent, "absent", Credit::Missing);
     // The installer can verify another real release. Completion still
     // needs the release of the World binary running this proof.
-    let older = "0.1.36";
+    let [previous, selected] =
+        crate::completion::published_fixtures("0.1.36", env!("CARGO_PKG_VERSION"));
+    let older = previous.version;
     assert_ne!(older, env!("CARGO_PKG_VERSION"));
-    let prior = fetch_published_crate(older);
+    let prior = fetch_published_crate(&previous);
     plant_published(&prefix.join("registry"), older, &prior);
     let wrong = spawn(&copied, &prefix, &doc_path, "older");
     expect_mode(&wrong, "older", Credit::Missing);
@@ -127,9 +129,9 @@ fn a_fresh_process_admits_the_installer_prefix() {
     )));
     fs::remove_dir_all(prefix.join("registry")).expect("old extract");
     fs::remove_file(prefix.join("registry-binding")).expect("older binding");
-    let version = crate::completion::published_fixture(env!("CARGO_PKG_VERSION"));
+    let version = selected.version;
     let matching = version == env!("CARGO_PKG_VERSION");
-    let archive = fetch_published_crate(version);
+    let archive = fetch_published_crate(&selected);
     let fixture_source = plant_published(&prefix.join("registry"), version, &archive);
     let compiled_source = option_env!("SIM_WORLD_PACKAGED_SOURCE").filter(|id| !id.is_empty());
     let archive_credit = if !matching {
@@ -377,8 +379,9 @@ fn write_cache(prefix: &Path, digest: &str) {
     fs::write(path, bytes).expect("cache row");
 }
 
-fn fetch_published_crate(version: &str) -> Vec<u8> {
+fn fetch_published_crate(fixture: &crate::completion::PublishedFixture<'_>) -> Vec<u8> {
     let name = env!("CARGO_PKG_NAME");
+    let version = fixture.version;
     let url = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
     let agent = ureq::AgentBuilder::new()
         .https_only(true)
@@ -388,7 +391,10 @@ fn fetch_published_crate(version: &str) -> Vec<u8> {
         .try_proxy_from_env(false)
         .user_agent("sim-lib-world")
         .build();
-    let response = agent.get(&url).call().expect("crate download");
+    let response = agent
+        .get(&url)
+        .call()
+        .unwrap_or_else(|error| panic!("download {name} {version}: {error}"));
     assert_eq!(response.status(), 200);
     let mut body = Vec::new();
     response
@@ -397,11 +403,10 @@ fn fetch_published_crate(version: &str) -> Vec<u8> {
         .read_to_end(&mut body)
         .expect("crate body");
     assert!(body.len() <= 32 * 1024 * 1024, "crate bound");
-    let observed = crate::completion::observe_registry(name, version).expect("observe");
     assert_eq!(
         sha256(&body),
-        observed,
-        "download is not the registry archive"
+        fixture.checksum,
+        "registry archive checksum for {name} {version}"
     );
     body
 }
