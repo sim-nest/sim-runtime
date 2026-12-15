@@ -20,13 +20,13 @@
       }
     }
   },
-  "generation_timestamp": "2026-12-15T03:16:44+01:00",
+  "generation_timestamp": "2026-12-15T04:28:54+01:00",
   "generator": "xtask repo-contract v1",
-  "git_commit": "4661de68e25c81beb2d404d11e67032124fde499",
+  "git_commit": "22aa544da6771ac6caf4942d2c3c6e8bc68b1da2",
   "regeneration_command": "cargo run -p xtask -- simdoc",
   "repo": "sim-runtime",
   "schema": "sim.provenance.v1",
-  "source_commit": "4661de68e25c81beb2d404d11e67032124fde499",
+  "source_commit": "22aa544da6771ac6caf4942d2c3c6e8bc68b1da2",
   "source_remote": "https://github.com/sim-nest/sim-runtime",
   "validation_commands": [
     "cargo fmt --all --check",
@@ -42,9 +42,9 @@
     "cargo run -p xtask -- validation-matrix --check --repo .",
     "cargo run -p xtask -- crate-catalog --check --repo ."
   ],
-  "workspace_hash": "04e9c39c74c2c327",
+  "workspace_hash": "74a5632fb128a208",
   "workspace_hash_algorithm": "fnv1a64",
-  "workspace_hash_input_count": 1196,
+  "workspace_hash_input_count": 1198,
   "workspace_hash_inputs": [
     ".github/workflows/authorship.yml",
     ".github/workflows/ci.yml",
@@ -861,6 +861,7 @@
     "crates/sim-lib-world/src/completion/installed_release.rs",
     "crates/sim-lib-world/src/completion/installed_release_layout.rs",
     "crates/sim-lib-world/src/completion/installed_release_order.rs",
+    "crates/sim-lib-world/src/completion/installed_release_rows.rs",
     "crates/sim-lib-world/src/completion/land_observed.rs",
     "crates/sim-lib-world/src/completion/later_fresh_tests.rs",
     "crates/sim-lib-world/src/completion/linux_native.rs",
@@ -1188,6 +1189,7 @@
     "crates/sim-lib-world/src/release_crate_pack.rs",
     "crates/sim-lib-world/src/release_index.rs",
     "crates/sim-lib-world/src/release_install.rs",
+    "crates/sim-lib-world/src/release_install_root.rs",
     "crates/sim-lib-world/src/release_tests.rs",
     "crates/sim-lib-world/src/replay_scale.rs",
     "crates/sim-lib-world/src/schedule.rs",
