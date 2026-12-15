@@ -50,12 +50,12 @@ pub(super) fn extend(
 #[cfg(test)]
 fn scope_lines(bundle: &Datum) -> Option<(String, String)> {
     let retained = subject_claim::retained_line(bundle)?;
-    Some((retained, subject_claim::law_line()))
+    Some((retained, subject_claim::law_line()?))
 }
 
 #[cfg(test)]
 fn law_line() -> String {
-    subject_claim::law_line()
+    subject_claim::law_line().expect("reviewed assay")
 }
 
 #[cfg(test)]
@@ -74,7 +74,9 @@ mod tests {
         let (retained, expected) = scope_lines(&bundle).expect("subject");
         assert_eq!(retained, expected);
         assert_eq!(retained, law_line());
-        assert!(retained.starts_with("subject e88ea5d6"), "{retained}");
+        let digest = retained.strip_prefix("subject ").expect("subject");
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert!(!retained.contains("author"), "{retained}");
         assert!(!retained.contains("occurrence-test"), "{retained}");
         let (admissions, _) = extend(

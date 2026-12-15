@@ -25,7 +25,7 @@ use super::{compiled_package_line, retained_package_line};
 pub(crate) fn law_text(bundle: &Datum) -> Option<String> {
     let begin = agreed_begin(bundle)?;
     let (author, reviewer) = compiled_review()?;
-    let subject = subject_claim::law_line();
+    let subject = subject_claim::law_line()?;
     let subject = subject.strip_prefix("subject ")?;
     render_tokens(subject, &author, &reviewer, &begin)
 }

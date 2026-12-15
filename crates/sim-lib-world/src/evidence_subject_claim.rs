@@ -56,7 +56,7 @@ pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedSubject,
     let Some(retained) = retained_line(bundle) else {
         return Err(ProofError::Refused("subject"));
     };
-    let expected = law_line();
+    let expected = law_line().ok_or(ProofError::Refused("subject"))?;
     if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
         return Err(ProofError::Refused("subject"));
     }
@@ -165,10 +165,16 @@ pub(crate) fn retained_line(bundle: &Datum) -> Option<String> {
 
 /// Compiled subject law. This is not read from a stage-one record.
 ///
-/// The digest is what the stage command writes for the assay baseline.
-/// This function does not call that command.
-pub(crate) fn law_line() -> String {
-    "subject e88ea5d656f032a85b64e5484fddc5b3f8960e67b608ddfafffb4c240a7aa282".to_owned()
+/// Rebuilds the digest for this compiled provider against the frozen baseline.
+/// All inputs to the law are immutable for the lifetime of the image.
+pub(crate) fn law_line() -> Option<String> {
+    static LAW: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    LAW.get_or_init(|| {
+        crate::assay::reviewed_subject()
+            .ok()
+            .map(|id| format!("subject {id}"))
+    })
+    .clone()
 }
 
 fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {

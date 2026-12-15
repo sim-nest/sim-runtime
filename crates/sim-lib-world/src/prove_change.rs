@@ -65,8 +65,8 @@ mod tests {
         let begin = package_begin();
         let law = change_proof::law_text(&change_bundle(&begin)).expect("law");
         let mut subject = subject_hex();
-        subject.pop();
-        subject.push('3');
+        let last = subject.pop().expect("digest");
+        subject.push(if last == '0' { '1' } else { '0' });
         let rendered = change_proof::render_tokens(&subject, author_hex(), reviewer_hex(), &begin)
             .expect("rendered");
         assert_ne!(rendered, law);
@@ -112,6 +112,7 @@ mod tests {
 
     fn subject_hex() -> String {
         subject_claim::law_line()
+            .expect("reviewed assay")
             .strip_prefix("subject ")
             .expect("subject")
             .to_owned()
