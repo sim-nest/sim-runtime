@@ -20,13 +20,13 @@
       }
     }
   },
-  "generation_timestamp": "2026-12-15T10:16:26+01:00",
+  "generation_timestamp": "2026-12-15T11:34:49+01:00",
   "generator": "xtask repo-contract v1",
-  "git_commit": "56bc7961d3c64f094b9bda8e46f081e1486817fe",
+  "git_commit": "4ce346f5944602a4fb3dedde9a49ab8e6c541b9c",
   "regeneration_command": "cargo run -p xtask -- simdoc",
   "repo": "sim-runtime",
   "schema": "sim.provenance.v1",
-  "source_commit": "56bc7961d3c64f094b9bda8e46f081e1486817fe",
+  "source_commit": "4ce346f5944602a4fb3dedde9a49ab8e6c541b9c",
   "source_remote": "https://github.com/sim-nest/sim-runtime",
   "validation_commands": [
     "cargo fmt --all --check",
@@ -42,9 +42,9 @@
     "cargo run -p xtask -- validation-matrix --check --repo .",
     "cargo run -p xtask -- crate-catalog --check --repo ."
   ],
-  "workspace_hash": "476452d63676b1b8",
+  "workspace_hash": "d4a18dc763ab965a",
   "workspace_hash_algorithm": "fnv1a64",
-  "workspace_hash_input_count": 1204,
+  "workspace_hash_input_count": 1207,
   "workspace_hash_inputs": [
     ".github/workflows/authorship.yml",
     ".github/workflows/ci.yml",
@@ -1016,6 +1016,7 @@
     "crates/sim-lib-world/src/operate_cut.rs",
     "crates/sim-lib-world/src/operate_drive.rs",
     "crates/sim-lib-world/src/operate_memory.rs",
+    "crates/sim-lib-world/src/package_fingerprint.rs",
     "crates/sim-lib-world/src/plan.rs",
     "crates/sim-lib-world/src/plan_subject.rs",
     "crates/sim-lib-world/src/plan_tests.rs",
@@ -1124,6 +1125,7 @@
     "crates/sim-lib-world/src/promote.rs",
     "crates/sim-lib-world/src/promote_admit.rs",
     "crates/sim-lib-world/src/proof_main.rs",
+    "crates/sim-lib-world/src/proof_scratch.rs",
     "crates/sim-lib-world/src/protected.rs",
     "crates/sim-lib-world/src/protected_close.rs",
     "crates/sim-lib-world/src/protected_codegen.rs",
@@ -1192,6 +1194,7 @@
     "crates/sim-lib-world/src/release_crate_pack.rs",
     "crates/sim-lib-world/src/release_index.rs",
     "crates/sim-lib-world/src/release_install.rs",
+    "crates/sim-lib-world/src/release_install_package.rs",
     "crates/sim-lib-world/src/release_install_place.rs",
     "crates/sim-lib-world/src/release_install_root.rs",
     "crates/sim-lib-world/src/release_tests.rs",
