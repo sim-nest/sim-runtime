@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::process::Command;
 
 use crate::completion::ReleaseObligation;
 use crate::completion::observe_registry;
@@ -183,5 +184,61 @@ fn one_directory_reached_by_two_paths_is_one_extract() {
     symlink(prefix.join("registry/src"), split.join("src")).expect("same directory");
     let found = super::installer_extract(&prefix).expect("one extract");
     assert_eq!(found, extract);
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn an_overlapping_older_writer_cannot_cover_a_newer_binding() {
+    if let Ok(root) = std::env::var("LC11_BIND_RACE_ROOT") {
+        let version = std::env::var("LC11_BIND_RACE_VERSION").expect("version");
+        let cksum = std::env::var("LC11_BIND_RACE_CKSUM").expect("cksum");
+        match super::plant_binding(
+            std::path::Path::new(&root),
+            env!("CARGO_PKG_NAME"),
+            &version,
+            &cksum,
+        ) {
+            Ok(()) | Err("binding exists") => std::process::exit(0),
+            Err(reason) => {
+                eprintln!("{reason}");
+                std::process::exit(1);
+            }
+        }
+    }
+    let name = "completion::installed_release::installed_release_layout::an_overlapping_older_writer_cannot_cover_a_newer_binding";
+    let base = "1111111111111111111111111111111111111111111111111111111111111111";
+    let older = "2222222222222222222222222222222222222222222222222222222222222222";
+    let newer = "3333333333333333333333333333333333333333333333333333333333333333";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("prefix");
+    fs::create_dir(&prefix).expect("prefix");
+    let exe = std::env::current_exe().expect("exe");
+    for _ in 0..16 {
+        let _ = fs::remove_file(prefix.join("registry-binding"));
+        super::plant_binding(&prefix, env!("CARGO_PKG_NAME"), "0.0.1", base).expect("base");
+        let mut children = Vec::new();
+        for (version, cksum) in [("1.0.0", older), ("9.0.0", newer)] {
+            children.push(
+                Command::new(&exe)
+                    .env("LC11_BIND_RACE_ROOT", &prefix)
+                    .env("LC11_BIND_RACE_VERSION", version)
+                    .env("LC11_BIND_RACE_CKSUM", cksum)
+                    .arg("--exact")
+                    .arg(name)
+                    .arg("--nocapture")
+                    .spawn()
+                    .expect("writer"),
+            );
+        }
+        for mut child in children {
+            let status = child.wait().expect("wait");
+            assert!(status.success(), "{status}");
+        }
+        let body = fs::read_to_string(prefix.join("registry-binding")).expect("binding");
+        assert!(body.contains("version 9.0.0"), "{body}");
+        assert!(body.contains(&format!("cksum {newer}")), "{body}");
+        assert!(!body.contains("version 1.0.0"), "{body}");
+        assert!(!body.contains("version 0.0.1"), "{body}");
+    }
     let _ = fs::remove_dir_all(hold);
 }

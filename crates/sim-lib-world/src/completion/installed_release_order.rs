@@ -22,6 +22,21 @@ fn rank(version: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some((major, minor, patch))
 }
 
+pub(super) fn lock_directory(root: &Path) -> Result<std::os::fd::OwnedFd, &'static str> {
+    let file = rustix::fs::open(
+        root,
+        rustix::fs::OFlags::RDONLY
+            | rustix::fs::OFlags::DIRECTORY
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| "binding root")?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(|_| "binding write")?;
+    Ok(file)
+}
+
 pub(super) fn same_extract(found: Option<&Path>, candidate: &Path) -> bool {
     let Some(found) = found else {
         return false;

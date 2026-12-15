@@ -37,11 +37,13 @@ pub(crate) use check::release_claim_gaps;
 pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
 #[cfg(test)]
+pub(crate) use installed_release::installer_extract;
+#[cfg(test)]
 pub(crate) use installed_release::plant_binding;
 #[cfg(test)]
 pub(crate) use installed_release::verified_release;
 pub(crate) use installed_release::{
-    installed_releases, installer_publication, retain_installed_binding,
+    installed_extract, installed_releases, installer_publication, retain_installed_binding,
 };
 pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
 pub use linux_native::{

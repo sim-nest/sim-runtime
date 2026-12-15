@@ -123,6 +123,15 @@ fn a_fresh_process_admits_the_installer_prefix() {
     let moved_bin = copy_exe(&prefix.join("root/bin"));
     let moved = spawn(&moved_bin, &prefix, &doc_path, "moved");
     expect_mode(&moved, "moved");
+    let moved_out = String::from_utf8_lossy(&moved.stdout);
+    let published_sha = sha256(&archive);
+    assert!(
+        moved_out.contains(&format!(
+            "FRESH_INSTALL_RELEASE world/release-install-v1 {published_sha}"
+        )),
+        "{moved_out}"
+    );
+    assert!(!moved_out.contains("release-install-gap-v1"), "{moved_out}");
     let parent_body = fs::read_to_string(prefix.join("registry-binding")).expect("parent");
     assert!(parent_body.contains("version 0.0.1"), "{parent_body}");
     let err = crate::completion::plant_binding(
@@ -147,10 +156,10 @@ fn fresh_child() {
     crate::stage_one::set_stage_observation_root(Some(PathBuf::from(root)));
     let doc = fs::read_to_string(std::env::var("LC11_STAGE_DOC").expect("document")).expect("read");
     let mode = std::env::var("LC11_INSTALL_MODE").expect("mode");
-    if matches!(
-        mode.as_str(),
-        "published" | "bare" | "upgrade" | "held" | "moved"
-    ) {
+    if mode == "moved" {
+        let datum = crate::release::observe_compiled().expect("installed archive");
+        println!("FRESH_INSTALL_RELEASE {}", release_line(&datum));
+    } else if matches!(mode.as_str(), "published" | "bare" | "upgrade" | "held") {
         let _ = crate::release::observe_compiled();
     }
     let returned = super::run(&doc);
@@ -424,6 +433,25 @@ fn plant_published(registry: &Path, archive: &[u8]) {
     let cache = registry.join("cache").join(index);
     fs::create_dir_all(&cache).expect("cache");
     fs::write(cache.join(format!("{dir_name}.crate")), archive).expect("crate");
+}
+
+fn release_line(datum: &sim_kernel::Datum) -> String {
+    let sim_kernel::Datum::Node { tag, fields } = datum else {
+        return "not-a-node".to_owned();
+    };
+    let observed = fields
+        .iter()
+        .find_map(|(symbol, value)| {
+            if symbol.as_qualified_str() != "observed-sha256" {
+                return None;
+            }
+            let sim_kernel::Datum::String(text) = value else {
+                return None;
+            };
+            Some(text.clone())
+        })
+        .unwrap_or_default();
+    format!("{} {observed}", tag.as_qualified_str())
 }
 
 fn sha256(bytes: &[u8]) -> String {

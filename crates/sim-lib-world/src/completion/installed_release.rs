@@ -86,6 +86,10 @@ pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
     carry_binding(verified_release(&extract), &prefix)
 }
 
+pub(crate) fn installed_extract() -> Option<std::path::PathBuf> {
+    installer_extract(&install_prefix()?)
+}
+
 fn install_prefix() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let bin = exe.parent()?;
@@ -95,7 +99,7 @@ fn install_prefix() -> Option<std::path::PathBuf> {
     Some(bin.parent()?.to_path_buf())
 }
 
-fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
     let mut roots = vec![prefix.join("registry").join("src")];
     if let Some(install) = prefix.parent() {
         let split = install.join("cargo-home").join("registry").join("src");
@@ -197,6 +201,7 @@ fn store_binding(
     if !meta.file_type().is_dir() {
         return Err("binding root");
     }
+    let _held = order::lock_directory(root)?;
     let dest = root.join(BINDING_FILE);
     let temp = root.join(BINDING_TEMP);
     if metadata_present(&temp) {

@@ -21,6 +21,8 @@ use sim_kernel::{Datum, Symbol};
 
 #[path = "release_archive.rs"]
 mod archive;
+#[path = "release_cache.rs"]
+mod cache;
 #[cfg(test)]
 #[path = "release_index.rs"]
 mod index;
@@ -46,7 +48,9 @@ struct Parsed {
 /// Returns an error when the succession log cannot retain the row.
 pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
     crate::completion::retain_installed_binding();
-    let datum = record(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let extract = crate::completion::installed_extract()
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    let datum = record(&extract);
     crate::stage_one::note_if_open(datum)
 }
 
@@ -109,17 +113,7 @@ fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str
 }
 
 fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &'static str> {
-    let index = extract.parent().ok_or("absent")?;
-    let src = index.parent().ok_or("absent")?;
-    if src.file_name().and_then(|name| name.to_str()) != Some("src") {
-        return Err("absent");
-    }
-    let registry = src.parent().ok_or("absent")?;
-    let index_name = index.file_name().ok_or("bound")?;
-    Ok(registry
-        .join("cache")
-        .join(index_name)
-        .join(format!("{dir_name}.crate")))
+    cache::crate_file(extract, dir_name)
 }
 
 fn read_listed(path: &Path) -> Result<Vec<u8>, &'static str> {
