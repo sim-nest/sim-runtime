@@ -141,8 +141,9 @@ fn extracts_named(src: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry.ok()?;
-        if !entry.file_type().ok()?.is_dir() {
-            return None;
+        let kind = entry.file_type().ok()?;
+        if !kind.is_dir() {
+            continue;
         }
         let children = std::fs::read_dir(entry.path()).ok()?;
         for child in children {

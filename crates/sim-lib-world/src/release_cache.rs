@@ -487,6 +487,16 @@ mod tests {
     }
 
     #[test]
+    fn a_regular_file_beside_the_index_keeps_the_extract() {
+        let (base, alias, _digest) = stage("index-file");
+        fs::write(base.join("cargo-home/registry/src/notes.txt"), b"notes").expect("notes");
+        let prefix = base.join("root");
+        let found = crate::completion::installer_extract(&prefix).expect("extract");
+        assert_eq!(found, alias);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn a_regular_file_beside_the_install_root_keeps_the_archive() {
         let (base, _alias, digest) = stage("file-sibling");
         fs::write(base.join("document.txt"), b"document").expect("file");
