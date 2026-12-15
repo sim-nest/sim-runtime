@@ -23,6 +23,10 @@ use sim_kernel::{Datum, Symbol};
 mod archive;
 #[path = "release_cache.rs"]
 mod cache;
+#[path = "release_install_place.rs"]
+mod place;
+
+use place::command_from_exe;
 #[cfg(test)]
 #[path = "release_index.rs"]
 mod index;
@@ -53,27 +57,14 @@ struct Parsed {
 /// Returns an error when the succession log cannot retain the row.
 pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
     crate::completion::retain_installed_binding();
+    let exe = std::env::current_exe();
     let installed = crate::completion::installed_extract();
-    let datum = command_datum(
-        std::env::current_exe().is_ok(),
-        crate::completion::command_in_bin(),
+    let datum = command_from_exe(
+        &exe,
         installed.as_deref(),
         Path::new(env!("CARGO_MANIFEST_DIR")),
     );
     crate::stage_one::note_if_open(datum)
-}
-
-fn command_datum(known: bool, in_bin: bool, installed: Option<&Path>, manifest: &Path) -> Datum {
-    if !known {
-        return gap("absent");
-    }
-    if !in_bin {
-        return record(manifest);
-    }
-    match installed {
-        Some(path) => record(path),
-        None => gap("absent"),
-    }
 }
 
 pub(crate) fn record(extract: &Path) -> Datum {

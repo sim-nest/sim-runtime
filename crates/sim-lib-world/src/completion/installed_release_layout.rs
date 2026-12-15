@@ -354,14 +354,38 @@ fn a_replaced_directory_keeps_the_locked_binding() {
     fs::rename(&prefix, &original).expect("rename");
     fs::create_dir(&prefix).expect("replacement");
     super::plant_binding(&prefix, env!("CARGO_PKG_NAME"), "9.0.0", newer).expect("newer");
-    super::commit_locked(&held, &prefix, env!("CARGO_PKG_NAME"), "1.0.0", older)
-        .expect("locked write");
+    super::commit_locked(&held, env!("CARGO_PKG_NAME"), "1.0.0", older).expect("locked write");
     let replaced = fs::read_to_string(prefix.join("registry-binding")).expect("new");
     assert!(replaced.contains("version 9.0.0"), "{replaced}");
     assert!(!replaced.contains("version 1.0.0"), "{replaced}");
     let locked = fs::read_to_string(original.join("registry-binding")).expect("old");
     assert!(locked.contains("version 1.0.0"), "{locked}");
     assert!(locked.contains(&format!("cksum {older}")), "{locked}");
+    drop(held);
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_moved_lock_still_sees_the_destination_parent() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let genuine = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let source = hold.join("a/root");
+    let dest_parent = hold.join("b");
+    fs::create_dir_all(&source).expect("source");
+    fs::create_dir(&dest_parent).expect("dest");
+    super::plant_binding(&dest_parent, name, version, planted).expect("plant");
+    let held = super::order::lock_directory(&source).expect("lock");
+    let live = dest_parent.join("root");
+    fs::rename(&source, &live).expect("move");
+    let err = super::commit_locked(&held, name, version, genuine).expect_err("blocked");
+    assert_eq!(err, "binding exists");
+    assert!(fs::symlink_metadata(live.join("registry-binding")).is_err());
+    let body = fs::read_to_string(dest_parent.join("registry-binding")).expect("plant");
+    assert!(body.contains(&format!("cksum {planted}")), "{body}");
+    assert!(!body.contains(genuine), "{body}");
     drop(held);
     let _ = fs::remove_dir_all(hold);
 }

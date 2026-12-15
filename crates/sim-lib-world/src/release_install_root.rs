@@ -20,13 +20,13 @@ fn sha256(bytes: &[u8]) -> String {
     out
 }
 
-fn stage() -> (PathBuf, String) {
+fn stage(label: &str) -> (PathBuf, String) {
     let name = env!("CARGO_PKG_NAME");
     let version = env!("CARGO_PKG_VERSION");
     let dir_name = format!("{name}-{version}");
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/lc11-release-root")
-        .join("command");
+        .join(label);
     let _ = fs::remove_dir_all(&base);
     let extract = base.join(&dir_name);
     fs::create_dir_all(extract.join("src")).expect("extract");
@@ -60,20 +60,20 @@ fn stage() -> (PathBuf, String) {
 
 #[test]
 fn an_unresolved_install_does_not_read_a_readable_extract() {
-    let (extract, digest) = stage();
+    let (extract, digest) = stage("command");
     let read = super::record(&extract);
     let rendered = crate::command_steps::render(&read);
     assert!(rendered.contains("world/release-install-v1"), "{rendered}");
     assert!(rendered.contains(&digest), "{rendered}");
-    let blocked = super::command_datum(true, true, None, &extract);
+    let blocked = super::place::command_datum(true, true, None, &extract);
     let gap = crate::command_steps::render(&blocked);
     assert!(gap.contains("world/release-install-gap-v1"), "{gap}");
     assert!(gap.contains("absent"), "{gap}");
     assert!(!gap.contains(&digest), "{gap}");
-    let harness = super::command_datum(true, false, None, &extract);
+    let harness = super::place::command_datum(true, false, None, &extract);
     let harness_text = crate::command_steps::render(&harness);
     assert!(harness_text.contains(&digest), "{harness_text}");
-    let unknown = super::command_datum(false, false, None, &extract);
+    let unknown = super::place::command_datum(false, false, None, &extract);
     let unknown_text = crate::command_steps::render(&unknown);
     assert!(
         unknown_text.contains("world/release-install-gap-v1"),
@@ -81,6 +81,27 @@ fn an_unresolved_install_does_not_read_a_readable_extract() {
     );
     assert!(unknown_text.contains("absent"), "{unknown_text}");
     assert!(!unknown_text.contains(&digest), "{unknown_text}");
+    let failed = super::place::command_from_exe(
+        &Err(std::io::Error::other("lookup")),
+        Some(&extract),
+        &extract,
+    );
+    let failed_text = crate::command_steps::render(&failed);
+    assert!(
+        failed_text.contains("world/release-install-gap-v1"),
+        "{failed_text}"
+    );
+    assert!(failed_text.contains("absent"), "{failed_text}");
+    assert!(!failed_text.contains(&digest), "{failed_text}");
+    let outside = extract.join("harness").join("sim-lib-world");
+    let one_harness = super::place::command_from_exe(&Ok(outside), None, &extract);
+    let one_harness_text = crate::command_steps::render(&one_harness);
+    assert!(one_harness_text.contains(&digest), "{one_harness_text}");
+    let inside = extract.join("bin").join("sim");
+    let one_bin = super::place::command_from_exe(&Ok(inside), None, &extract);
+    let one_bin_text = crate::command_steps::render(&one_bin);
+    assert!(one_bin_text.contains("absent"), "{one_bin_text}");
+    assert!(!one_bin_text.contains(&digest), "{one_bin_text}");
     let _ = fs::remove_dir_all(
         extract
             .parent()

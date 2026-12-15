@@ -202,10 +202,6 @@ pub(crate) fn retain_installed_binding() {
     let _ = retain_registry_binding(prefix.as_path(), env!("CARGO_PKG_NAME"), version);
 }
 
-pub(crate) fn command_in_bin() -> bool {
-    install_prefix().is_some()
-}
-
 fn store_binding(
     root: &std::path::Path,
     name: &str,
@@ -220,12 +216,11 @@ fn store_binding(
         return Err("binding root");
     }
     let held = order::lock_directory(root)?;
-    commit_locked(&held, root, name, version, cksum)
+    commit_locked(&held, name, version, cksum)
 }
 
 fn commit_locked(
     held: &std::os::fd::OwnedFd,
-    root: &std::path::Path,
     name: &str,
     version: &str,
     cksum: &str,
@@ -235,7 +230,7 @@ fn commit_locked(
         order::NameKind::Directory => return Err("binding exists"),
         order::NameKind::Other => order::unlink_name(held, BINDING_TEMP)?,
     }
-    if let Some(reason) = kept_locked(held, root, name, version) {
+    if let Some(reason) = kept_locked(held, name, version) {
         return Err(reason);
     }
     let body = format!("registry crates.io\nname {name}\nversion {version}\ncksum {cksum}\n");
@@ -339,14 +334,12 @@ fn binding_candidates(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
-fn kept_locked(
-    held: &std::os::fd::OwnedFd,
-    root: &std::path::Path,
-    name: &str,
-    version: &str,
-) -> Option<&'static str> {
+fn kept_locked(held: &std::os::fd::OwnedFd, name: &str, version: &str) -> Option<&'static str> {
     match read_binding_at(held, BINDING_FILE) {
-        BindingRead::Missing => parent_blocks(root, name, version),
+        BindingRead::Missing => match live_directory(held) {
+            Ok(live) => parent_blocks(&live, name, version),
+            Err(()) => Some("binding root"),
+        },
         BindingRead::One(binding)
             if binding.name != name || order::supersedes(version, &binding.version) =>
         {
@@ -354,6 +347,11 @@ fn kept_locked(
         }
         _ => Some("binding exists"),
     }
+}
+
+fn live_directory(held: &std::os::fd::OwnedFd) -> Result<std::path::PathBuf, ()> {
+    let raw = std::os::fd::AsRawFd::as_raw_fd(held);
+    std::fs::read_link(format!("/proc/self/fd/{raw}")).map_err(|_| ())
 }
 
 fn parent_blocks(root: &std::path::Path, name: &str, version: &str) -> Option<&'static str> {

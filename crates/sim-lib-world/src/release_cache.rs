@@ -10,17 +10,128 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::MetadataExt;
 
 pub(super) fn crate_file(extract: &Path, dir_name: &str) -> Result<PathBuf, &'static str> {
-    let mut paths = candidate_paths(extract, dir_name)?;
-    if let Ok(real) = std::fs::canonicalize(extract)
-        && real.as_path() != extract
-    {
-        for path in candidate_paths(&real, dir_name)? {
+    let mut paths = Vec::new();
+    collect(&mut paths, extract, dir_name)?;
+    let real = std::fs::canonicalize(extract).map_err(|_| "bound")?;
+    if real.as_path() != extract {
+        collect(&mut paths, &real, dir_name)?;
+    }
+    choose(&paths)
+}
+
+fn collect(paths: &mut Vec<PathBuf>, extract: &Path, dir_name: &str) -> Result<(), &'static str> {
+    for root in alias_extracts(extract, dir_name)? {
+        for path in candidate_paths(&root, dir_name)? {
             if !paths.iter().any(|have| have == &path) {
                 paths.push(path);
             }
         }
     }
-    choose(&paths)
+    Ok(())
+}
+
+fn alias_extracts(extract: &Path, dir_name: &str) -> Result<Vec<PathBuf>, &'static str> {
+    let mut found = vec![extract.to_path_buf()];
+    if let Some(src) = registry_src(extract) {
+        push_same_inode(&mut found, &src, dir_name, extract)?;
+    }
+    for paired in paired_srcs(extract)? {
+        push_same_inode(&mut found, &paired, dir_name, extract)?;
+    }
+    Ok(found)
+}
+
+fn registry_src(extract: &Path) -> Option<PathBuf> {
+    let src = extract.parent()?.parent()?;
+    if src.file_name().and_then(|name| name.to_str()) != Some("src") {
+        return None;
+    }
+    let registry = src.parent()?;
+    if registry.file_name().and_then(|name| name.to_str()) != Some("registry") {
+        return None;
+    }
+    Some(src.to_path_buf())
+}
+
+fn paired_srcs(extract: &Path) -> Result<Vec<PathBuf>, &'static str> {
+    let Some(src) = registry_src(extract) else {
+        return Ok(Vec::new());
+    };
+    let registry = src.parent().ok_or("absent")?;
+    let prefix = registry.parent().ok_or("absent")?;
+    if prefix.file_name().and_then(|name| name.to_str()) == Some("cargo-home") {
+        return sibling_registry_srcs(prefix.parent());
+    }
+    let Some(install) = prefix.parent() else {
+        return Ok(Vec::new());
+    };
+    let paired = install.join("cargo-home").join("registry").join("src");
+    if paired == src {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![paired])
+    }
+}
+
+fn sibling_registry_srcs(install: Option<&Path>) -> Result<Vec<PathBuf>, &'static str> {
+    let Some(install) = install else {
+        return Ok(Vec::new());
+    };
+    let entries = match std::fs::read_dir(install) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("bound"),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|_| "bound")?;
+        if entry.file_name() == "cargo-home" {
+            continue;
+        }
+        let child = entry.path().join("registry").join("src");
+        match std::fs::symlink_metadata(&child) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("bound"),
+            Ok(meta) if !meta.file_type().is_dir() => continue,
+            Ok(_) => found.push(child),
+        }
+    }
+    Ok(found)
+}
+
+fn push_same_inode(
+    found: &mut Vec<PathBuf>,
+    src: &Path,
+    dir_name: &str,
+    identity: &Path,
+) -> Result<(), &'static str> {
+    let id = std::fs::symlink_metadata(identity).map_err(|_| "bound")?;
+    if !id.file_type().is_dir() {
+        return Err("bound");
+    }
+    let entries = match std::fs::read_dir(src) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("bound"),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|_| "bound")?;
+        if !entry.file_type().map_err(|_| "bound")?.is_dir() {
+            continue;
+        }
+        let package = entry.path().join(dir_name);
+        if found.iter().any(|have| have == &package) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&package) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("bound"),
+            Ok(meta) if !meta.file_type().is_dir() => continue,
+            Ok(meta) if meta.dev() == id.dev() && meta.ino() == id.ino() => found.push(package),
+            Ok(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn candidate_paths(extract: &Path, dir_name: &str) -> Result<Vec<PathBuf>, &'static str> {
@@ -75,11 +186,11 @@ fn push_bin_caches(
             continue;
         }
         let bin = entry.path().join("bin");
-        let Ok(meta) = std::fs::symlink_metadata(&bin) else {
-            continue;
-        };
-        if !meta.file_type().is_dir() {
-            continue;
+        match std::fs::symlink_metadata(&bin) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("bound"),
+            Ok(meta) if !meta.file_type().is_dir() => continue,
+            Ok(_) => {}
         }
         let cache = entry
             .path()
@@ -394,3 +505,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "release_cache_scan.rs"]
+mod scan;
