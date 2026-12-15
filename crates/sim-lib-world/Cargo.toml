@@ -10,7 +10,7 @@ homepage.workspace = true
 publish = true
 
 [dependencies]
-nix = { version = "0.29", default-features = false, features = ["signal"] }
+nix = { version = "0.29", default-features = false, features = ["sched", "signal"] }
 rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 sha2 = "0.10"

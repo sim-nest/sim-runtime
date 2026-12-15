@@ -98,11 +98,27 @@ impl Session {
         let root =
             crate::prove::scratch::directory("sim-world-proof-").map_err(|e| e.to_string())?;
         let proof = root.path().join("sim-world-proof");
-        install(
-            &proof,
-            include_bytes!(concat!(env!("OUT_DIR"), "/sim-world-proof")),
-        )?;
-        let worker = worker_program(root.path())?;
+        let external_worker = std::env::var("SIM_UBUNTU_CATALOG_WORKER")
+            .ok()
+            .map(PathBuf::from);
+        if external_worker.as_ref().is_some_and(|path| !path.is_file()) {
+            return Err("worker program is not a file".into());
+        }
+        let bundled_worker = root.path().join("sim-world-ubuntu-worker");
+        write_program_images(|| {
+            install(
+                &proof,
+                include_bytes!(concat!(env!("OUT_DIR"), "/sim-world-proof")),
+            )?;
+            if external_worker.is_none() {
+                install(
+                    &bundled_worker,
+                    include_bytes!(concat!(env!("OUT_DIR"), "/sim-world-ubuntu-worker")),
+                )?;
+            }
+            Ok(())
+        })?;
+        let worker = external_worker.unwrap_or(bundled_worker);
         let mut child = Command::new(&worker)
             .arg("--serve")
             .arg(&proof)
@@ -186,20 +202,23 @@ fn read_blob(input: &mut impl BufRead) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|error| format!("worker utf8: {error}"))
 }
 
-fn worker_program(root: &Path) -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("SIM_UBUNTU_CATALOG_WORKER") {
-        let path = PathBuf::from(path);
-        return path
-            .is_file()
-            .then_some(path)
-            .ok_or("worker program is not a file".into());
-    }
-    let path = root.join("sim-world-ubuntu-worker");
-    install(
-        &path,
-        include_bytes!(concat!(env!("OUT_DIR"), "/sim-world-ubuntu-worker")),
-    )?;
-    Ok(path)
+// A concurrent fork inherits even close-on-exec writers until its own exec.
+// Open both images in a separate file descriptor table so unrelated children
+// cannot keep them writable. Only paths and bytes enter the writer. It opens
+// and closes its own files and returns no descriptors.
+fn write_program_images(write: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("proof-image-writer".into())
+            .spawn_scoped(scope, || {
+                nix::sched::unshare(nix::sched::CloneFlags::CLONE_FILES)
+                    .map_err(|error| format!("isolate proof image writers: {error}"))?;
+                write()
+            })
+            .map_err(|error| format!("start proof image writer: {error}"))?
+            .join()
+            .map_err(|_| "proof image writer panicked".to_owned())?
+    })
 }
 
 fn install(path: &Path, image: &[u8]) -> Result<(), String> {
@@ -215,6 +234,29 @@ fn install(path: &Path, image: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::super::eval::PROOF_ALPHA;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn image_writers_are_invisible_to_the_process_file_table() {
+        let root = crate::prove::scratch::directory("sim-proof-writer-test-").unwrap();
+        let path = root.path().join("image");
+        super::write_program_images(|| {
+            let file = std::fs::File::create_new(&path).unwrap();
+            let fd = file.as_raw_fd();
+            assert_eq!(
+                std::fs::read_link(format!("/proc/thread-self/fd/{fd}")).unwrap(),
+                path
+            );
+            assert_ne!(
+                std::fs::read_link(format!("/proc/self/fd/{fd}"))
+                    .ok()
+                    .as_ref(),
+                Some(&path)
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn a_pure_leaf_launches_through_the_ubuntu_worker() {
