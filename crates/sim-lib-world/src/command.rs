@@ -407,7 +407,7 @@ impl WorldEntrypoint {
             Some("effects") if argv.len() == 3 => effects::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
-            Some("journal") if argv.len() == 3 => journal::run(&argv[2])
+            Some("journal") if argv.len() == 3 => journal::command(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("operate") if argv.len() == 3 => operate::run(&argv[2])

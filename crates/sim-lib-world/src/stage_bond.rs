@@ -132,6 +132,12 @@ pub(crate) fn note_if_open(
     observation::note_if_open(record)
 }
 
+pub(crate) fn note_records_if_open(
+    records: &[&sim_kernel::Datum],
+) -> Result<Option<String>, crate::WorldError> {
+    observation::note_records_if_open(records)
+}
+
 pub(crate) fn note_with_log(
     record: sim_kernel::Datum,
 ) -> Result<(sim_kernel::Datum, Option<String>), crate::WorldError> {

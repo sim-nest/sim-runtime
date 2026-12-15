@@ -12,9 +12,13 @@
 //! append. The specimen returns its datum, and the occurrence stays the
 //! digest of the bytes the stage owner already published.
 
+use std::fs::File;
+
+use rustix::fs::{AtFlags, FlockOperation, flock, statat};
+use rustix::io::Errno;
 use sim_kernel::Datum;
 
-use super::SUCCESSION_LIMIT;
+use super::{SUCCESSION_FILE, SUCCESSION_LIMIT};
 
 const OPEN: &str = "succession-open";
 
@@ -22,94 +26,115 @@ pub(crate) fn begin_succession() -> bool {
     let Some(root) = super::root_path() else {
         return false;
     };
-    let _ = crate::converge::native_store::ensure_private_root(&root);
+    if !crate::converge::native_store::ensure_private_root(&root) {
+        return false;
+    }
     let Some(dir) = super::open_private_dir(&root) else {
         return false;
     };
-    super::write_atomic(&dir, OPEN, b"open\n")
+    if flock(&dir, FlockOperation::LockExclusive).is_err() {
+        return false;
+    }
+    match opened(&dir) {
+        Some(true) => true,
+        Some(false) => super::write_atomic(&dir, OPEN, b"open\n"),
+        None => false,
+    }
 }
 
 pub(crate) fn note_if_open(record: Datum) -> Result<Datum, crate::WorldError> {
     note_with_log(record).map(|(record, _written)| record)
 }
 
-/// Appends `record` when the log is open and returns the text just written.
-///
-/// The written text is the succession this record belongs to. A later read
-/// of the file is a different observation: another append can land between
-/// them. Callers that bind a row to this append use the returned text.
+/// The returned bytes include the record appended by this call, even when
+/// another writer has already appended to the same log.
 pub(crate) fn note_with_log(record: Datum) -> Result<(Datum, Option<String>), crate::WorldError> {
-    if !log_open() || super::publication_is_nested() {
-        return Ok((record, None));
+    let written = note_records_if_open(&[&record])?;
+    Ok((record, written))
+}
+
+/// A command that returns multiple pieces of evidence publishes them together.
+pub(crate) fn note_records_if_open(
+    records: &[&Datum],
+) -> Result<Option<String>, crate::WorldError> {
+    if super::publication_is_nested() {
+        return Ok(None);
     }
-    let Some(text) = append(&record) else {
-        return Err(crate::WorldError::Qualification(
-            "succession-record".to_owned(),
-        ));
+    let Some(dir) = super::root_path().and_then(|root| super::open_private_dir(&root)) else {
+        return Ok(None);
     };
-    Ok((record, Some(text)))
+    if !opened(&dir).ok_or_else(record_error)? {
+        return Ok(None);
+    }
+    flock(&dir, FlockOperation::LockExclusive).map_err(|_| record_error())?;
+    write_rows(&dir, records, true)
+        .map(Some)
+        .ok_or_else(record_error)
+}
+
+fn record_error() -> crate::WorldError {
+    crate::WorldError::Qualification("succession-record".to_owned())
 }
 
 pub(crate) fn publish_succession(record: &Datum) -> Option<String> {
-    if log_open() {
-        append(record)
-    } else {
-        write_one(record)
-    }
-}
-
-fn log_open() -> bool {
     let Some(root) = super::root_path() else {
-        return false;
-    };
-    let Some(dir) = super::open_private_dir(&root) else {
-        return false;
-    };
-    super::read_named(&dir, OPEN, 16).is_some()
-}
-
-fn write_one(record: &Datum) -> Option<String> {
-    let line = one_line(record)?;
-    let text = format!("WORLD_VERSION {}\n{line}\n", env!("CARGO_PKG_VERSION"));
-    super::write_succession(&text).then_some(text)
-}
-
-fn append(record: &Datum) -> Option<String> {
-    let line = one_line(record)?;
-    let mut rows = existing_rows()?;
-    rows.push(line);
-    let body = rows.join("\n");
-    let text = format!("WORLD_VERSION {}\n{body}\n", env!("CARGO_PKG_VERSION"));
-    if text.len() as u64 > SUCCESSION_LIMIT {
-        return None;
-    }
-    super::write_succession(&text).then_some(text)
-}
-
-fn existing_rows() -> Option<Vec<String>> {
-    let Some(text) = super::read_succession() else {
-        return Some(Vec::new());
-    };
-    if text.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut lines = text.lines();
-    let header = lines.next()?;
-    let prefix = format!("WORLD_VERSION {}", env!("CARGO_PKG_VERSION"));
-    if header != prefix {
-        return None;
-    }
-    let mut rows = Vec::new();
-    for line in lines {
-        if line.is_empty() {
-            continue;
-        }
-        if !line.starts_with("#(") {
+        let text = format!(
+            "WORLD_VERSION {}\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            one_line(record)?
+        );
+        if text.len() as u64 > SUCCESSION_LIMIT {
             return None;
         }
-        rows.push(line.to_owned());
+        super::SUCCESSION.with(|slot| *slot.borrow_mut() = Some(text.clone()));
+        return Some(text);
+    };
+    let dir = super::open_private_dir(&root)?;
+    flock(&dir, FlockOperation::LockExclusive).ok()?;
+    write_rows(&dir, &[record], opened(&dir)?)
+}
+
+fn opened(dir: &File) -> Option<bool> {
+    match statat(dir, OPEN, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => (super::read_named(dir, OPEN, 16)? == b"open\n").then_some(true),
+        Err(Errno::NOENT) => Some(false),
+        Err(_) => None,
     }
-    Some(rows)
+}
+
+fn write_rows(dir: &File, records: &[&Datum], append: bool) -> Option<String> {
+    let header = format!("WORLD_VERSION {}\n", env!("CARGO_PKG_VERSION"));
+    let mut text = header.clone();
+    if append {
+        match statat(dir, SUCCESSION_FILE, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => {
+                let bytes = super::read_named(dir, SUCCESSION_FILE, SUCCESSION_LIMIT)?;
+                let saved = std::str::from_utf8(&bytes).ok()?;
+                if !saved.is_empty() {
+                    let rows = saved.strip_prefix(&header)?;
+                    if !saved.ends_with('\n')
+                        || !rows
+                            .lines()
+                            .all(|line| line.is_empty() || line.starts_with("#("))
+                    {
+                        return None;
+                    }
+                    text.push_str(rows);
+                }
+            }
+            Err(Errno::NOENT) => {}
+            Err(_) => return None,
+        }
+    }
+    for record in records {
+        let line = one_line(record)?;
+        if text.len().checked_add(line.len() + 1)? > SUCCESSION_LIMIT as usize {
+            return None;
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    super::write_atomic(dir, SUCCESSION_FILE, text.as_bytes()).then_some(text)
 }
 
 fn one_line(record: &Datum) -> Option<String> {
@@ -123,6 +148,52 @@ fn one_line(record: &Datum) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use sim_kernel::{Datum, Symbol};
+
+    #[test]
+    fn native_batches_preserve_other_writers_and_refuse_the_whole_oversize_append() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearHold(root.clone());
+        super::super::set_root(Some(root.clone()));
+        assert!(super::begin_succession());
+        let pair = |n| {
+            format!(
+                "{}\n{}\n",
+                crate::command::render(&node(&format!("first-{n}"))),
+                crate::command::render(&node(&format!("second-{n}")))
+            )
+        };
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let root = root.clone();
+                let start = &start;
+                scope.spawn(move || {
+                    super::super::set_root(Some(root));
+                    start.wait();
+                    let a = node(&format!("first-{n}"));
+                    let b = node(&format!("second-{n}"));
+                    let log = super::note_records_if_open(&[&a, &b])
+                        .expect("append")
+                        .expect("open");
+                    assert!(log.ends_with(&pair(n)));
+                });
+            }
+        });
+        let before = super::super::read_succession().expect("concurrent rows");
+        assert_eq!(before.lines().count(), 17);
+        for n in 0..8 {
+            assert!(before.contains(&pair(n)));
+        }
+        let too_long = Datum::String("x".repeat(super::SUCCESSION_LIMIT as usize));
+        assert!(super::note_records_if_open(&[&node("partial"), &too_long]).is_err());
+        assert_eq!(super::super::read_succession().as_ref(), Some(&before));
+        std::fs::write(root.join(super::SUCCESSION_FILE), b"unreadable record").unwrap();
+        assert!(super::note_if_open(node("replacement")).is_err());
+        assert_eq!(
+            std::fs::read(root.join(super::SUCCESSION_FILE)).unwrap(),
+            b"unreadable record"
+        );
+    }
 
     #[test]
     fn an_open_log_keeps_each_record_and_a_closed_log_keeps_one() {

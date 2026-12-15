@@ -65,6 +65,34 @@ mod tests {
     use sim_kernel::Datum;
 
     #[test]
+    fn the_loaded_journal_replay_retains_both_checker_inputs() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        stage_one::set_stage_observation_root(Some(root.clone()));
+        let world = crate::WorldCommandLib::new().expect("world");
+        let replay = ["world", "journal", "replay"].map(str::to_owned);
+        let closed = world.run(&replay).expect("closed replay");
+        assert!(stage_one::read_succession().is_none());
+        world
+            .run(&["world", "retain"].map(str::to_owned))
+            .expect("open");
+        assert_eq!(world.run(&replay).expect("replay"), closed);
+        let log = stage_one::read_succession().expect("retained replay");
+        assert_eq!(log.lines().count(), 3);
+        let occurrence = crate::succeed::occurrence_of(&log);
+        let bundle = native_bundle_from_log(&log).expect("bundle");
+        journal_claim::admit(&occurrence, &bundle).expect("export checker");
+        crate::evidence::release_claim::replay_claim::admit(&occurrence, &bundle)
+            .expect("replay checker");
+        let export = crate::journal::take_export().expect("raw export");
+        let (_, _, entries) = export_parts(&export);
+        for line in entries {
+            assert!(log.contains(&line));
+        }
+        std::fs::remove_dir_all(root).expect("retire fixture");
+    }
+
+    #[test]
     fn a_replay_export_admits_claim_17() {
         let export = replay_export();
         assert_ne!(export, law_line());

@@ -261,25 +261,11 @@ pub(super) const SUCCESSION_LIMIT: u64 = 65_536;
 #[path = "succession_log.rs"]
 mod succession_log;
 pub(super) use succession_log::{
-    begin_succession, note_if_open, note_with_log, publish_succession,
+    begin_succession, note_if_open, note_records_if_open, note_with_log, publish_succession,
 };
 
 thread_local! {
     static SUCCESSION: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub(super) fn write_succession(bytes: &str) -> bool {
-    if bytes.len() as u64 > SUCCESSION_LIMIT {
-        return false;
-    }
-    let Some(root) = root_path() else {
-        SUCCESSION.with(|slot| *slot.borrow_mut() = Some(bytes.to_owned()));
-        return true;
-    };
-    let Some(dir) = open_private_dir(&root) else {
-        return false;
-    };
-    write_atomic(&dir, SUCCESSION_FILE, bytes.as_bytes())
 }
 
 pub(super) fn read_succession() -> Option<String> {
@@ -295,7 +281,7 @@ fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
     let fd = openat(
         dir,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .ok()?;
@@ -305,9 +291,7 @@ fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
-    if file.read(&mut bytes).ok()? != bytes.len() {
-        return None;
-    }
+    file.read_exact(&mut bytes).ok()?;
     Some(bytes)
 }
 
