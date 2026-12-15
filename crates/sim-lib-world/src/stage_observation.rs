@@ -124,7 +124,9 @@ fn read_match(root: &Path, mac: &[u8; 32], body: &str) -> bool {
 
 /// Publish the producer's measurement and its independent owner commitment
 /// under the same writer lock. A lost acknowledgement leaves readers able
-/// to compare the two durable values, or refuse a partial update.
+/// to compare the two durable values, or refuse a partial update. An
+/// existing commitment for this occurrence stays in place, and the
+/// measurement closure is not called.
 pub(crate) fn record_cleanup(
     root: &Path,
     occurrence: &str,
@@ -140,9 +142,11 @@ pub(crate) fn record_cleanup(
     let Some(_lock) = observation_lock(&dir) else {
         return false;
     };
-    publish()
-        && write_atomic(&dir, &format!("cleanup-{occurrence}"), digest)
-        && fsync(&parent).is_ok()
+    let name = format!("cleanup-{occurrence}");
+    if read_private(&dir, &name).is_some() {
+        return false;
+    }
+    publish() && write_atomic(&dir, &name, digest) && fsync(&parent).is_ok()
 }
 
 pub(crate) fn cleanup_matches(root: &Path, occurrence: &str, digest: &[u8; 32]) -> bool {

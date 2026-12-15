@@ -6,11 +6,13 @@
 //! Retained flock intervals for one native cleanup occurrence.
 //!
 //! `observe_hold` writes this record after a trace that stayed strictly
-//! under five seconds, including the bond that hold issued. A later
-//! `prove complete` restores that bond by the evidence occurrence. A
-//! missing file, a short trace, a gap at the ceiling, a different
-//! occurrence, a bond line that does not match, or a changed interval
-//! under that same bond is not a cleanup witness.
+//! under five seconds, including the bond that hold issued. A later hold
+//! for the same occurrence leaves that trace and its producer commitment
+//! in place. A later `prove complete` restores that bond by the evidence
+//! occurrence. A missing file, a short trace, a gap at the ceiling, a
+//! different occurrence, a bond line that does not match, a changed
+//! interval under that same bond, or a count whose bytes are not the
+//! canonical decimal is not a cleanup witness.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
@@ -97,13 +99,13 @@ fn decode(occurrence: &str, text: &str) -> Option<RecordedHold> {
     if lines.next()? != HEADER || lines.next()? != occurrence {
         return None;
     }
-    let count: usize = lines.next()?.parse().ok()?;
+    let count: usize = canonical_number(lines.next()?)?;
     if count > text.len() / 2 {
         return None;
     }
     let mut intervals = Vec::with_capacity(count);
     for _ in 0..count {
-        let gap = lines.next()?.parse().ok()?;
+        let gap: u128 = canonical_number(lines.next()?)?;
         intervals.push(gap);
     }
     let bond = lines.next()?;
@@ -114,7 +116,7 @@ fn decode(occurrence: &str, text: &str) -> Option<RecordedHold> {
     if parts.next()? != "bond" {
         return None;
     }
-    let bond_n: u64 = parts.next()?.parse().ok()?;
+    let bond_n: u64 = canonical_number(parts.next()?)?;
     let bond_mac = decode_mac(parts.next()?)?;
     if parts.next().is_some() || bond_n == 0 || bond_mac == [0; 32] {
         return None;
@@ -124,6 +126,14 @@ fn decode(occurrence: &str, text: &str) -> Option<RecordedHold> {
         bond_n,
         bond_mac,
     })
+}
+
+fn canonical_number<T>(text: &str) -> Option<T>
+where
+    T: std::str::FromStr + ToString,
+{
+    let value = text.parse::<T>().ok()?;
+    (value.to_string() == text).then_some(value)
 }
 
 fn encode_mac(mac: &[u8; 32]) -> String {
@@ -179,10 +189,22 @@ fn hold_dir(root: &Path) -> Option<PathBuf> {
     }
 }
 
-fn publish_trace(dir: &Path, occurrence: &str, body: &[u8]) -> std::io::Result<()> {
+fn prepared_trace(dir: &Path, body: &[u8]) -> std::io::Result<tempfile::NamedTempFile> {
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(body)?;
     file.as_file().sync_all()?;
+    Ok(file)
+}
+
+fn publish_trace(dir: &Path, occurrence: &str, body: &[u8]) -> std::io::Result<()> {
+    let file = prepared_trace(dir, body)?;
+    file.persist_noclobber(dir.join(occurrence))?;
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(test)]
+fn replace_trace(dir: &Path, occurrence: &str, body: &[u8]) -> std::io::Result<()> {
+    let file = prepared_trace(dir, body)?;
     file.persist(dir.join(occurrence))?;
     File::open(dir)?.sync_all()
 }
@@ -271,6 +293,8 @@ mod tests {
                 std::env::var_os("SIM_WORLD_NATIVE_DIR").is_none(),
                 "parent switched onto the native dir"
             );
+            std::fs::remove_file(root.join(super::DIR_NAME).join(&occurrence))
+                .expect("drop planted trace");
             shipped_hold(&root, &occurrence);
             let trace = root.join(super::DIR_NAME).join(&occurrence);
             let original = std::fs::read(&trace).expect("producer trace");
@@ -402,7 +426,7 @@ mod tests {
         let mut body = lines.join("\n");
         body.push('\n');
         assert!(body.contains("bond "), "rewritten hold dropped the bond");
-        super::publish_trace(
+        super::replace_trace(
             path.parent().expect("hold directory"),
             occurrence,
             body.as_bytes(),
@@ -413,7 +437,7 @@ mod tests {
     fn plant(occurrence: &str, body: &str) {
         let root = super::super::native_root().expect("native dir");
         let dir = super::hold_dir(&root).expect("cleanup owner");
-        super::publish_trace(&dir, occurrence, body.as_bytes()).expect("plant");
+        super::replace_trace(&dir, occurrence, body.as_bytes()).expect("plant");
     }
 
     pub(super) fn open_log(marker: &str) -> String {
@@ -476,8 +500,22 @@ input remote/hostile unavailable -
         }
         panic!("missing {name}");
     }
+
+    #[test]
+    fn a_padded_count_is_not_the_recorded_trace() {
+        let mac = "ab".repeat(32);
+        let padded = format!("{}\nocc\n03\n1\n2\n3\nbond 1 {mac}\n", super::HEADER);
+        assert!(super::decode("occ", &padded).is_none());
+        let canonical = format!("{}\nocc\n3\n1\n2\n3\nbond 1 {mac}\n", super::HEADER);
+        let decoded = super::decode("occ", &canonical).expect("canonical count");
+        assert_eq!(decoded.intervals, vec![1, 2, 3]);
+    }
 }
 
 #[cfg(test)]
 #[path = "cleanup_retain_pair.rs"]
 mod pair;
+
+#[cfg(test)]
+#[path = "cleanup_retain_once.rs"]
+mod once;
