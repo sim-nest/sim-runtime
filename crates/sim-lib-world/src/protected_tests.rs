@@ -77,6 +77,66 @@ fn list(value: &Datum, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn installed_production_retains_only_the_selected_input_once() {
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            crate::stage_one::set_stage_observation_root(None);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let fixture = Fixture(crate::converge::native_store::private_hold_dir());
+    crate::stage_one::set_stage_observation_root(Some(fixture.0.clone()));
+    assert!(crate::stage_one::begin_succession());
+    let input = "protect-change bramble provider/marker observed marker-next";
+    let export = format!(
+        "export world/succession-export-v1\npackage sim-lib-world {} registry\nlinux native\nproject bramble\ninput provider/widget observed widget-body\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let record = crate::succeed::run(&export, input).expect("selected");
+    let before = crate::stage_one::publish_succession(&record).expect("succession");
+    assert_eq!(
+        tag(&run(input, "revoked-purpose").expect("refusal")),
+        "world/protected-refusal-v1"
+    );
+    assert_eq!(
+        tag(&run(
+            "protect-change other provider/marker observed marker-next",
+            ""
+        )
+        .expect("other input")),
+        "world/protected-production-v1"
+    );
+    assert_eq!(crate::stage_one::read_succession().as_ref(), Some(&before));
+    let produced = run(input, "").expect("installed production");
+    let retained = crate::stage_one::read_succession().expect("protected use");
+    assert_eq!(retained.lines().count(), before.lines().count() + 1);
+    let row = retained.lines().last().unwrap();
+    for (key, source) in [
+        ("credential", "credential"),
+        ("qualification", "issuer"),
+        ("artifact", "artifact"),
+        ("grant-id", "purpose-grant"),
+    ] {
+        assert!(
+            row.contains(&format!("({key} \"{}\")", text(&produced, source))),
+            "{row}"
+        );
+    }
+    let bundle = crate::completion::native_bundle_from_log(&retained).expect("bundle");
+    crate::evidence::release_claim::protected_claim::admit(
+        &crate::succeed::occurrence_of(&retained),
+        &bundle,
+    )
+    .expect("protected checker");
+    run(input, "").expect("retry");
+    assert_eq!(
+        crate::stage_one::read_succession().as_ref(),
+        Some(&retained)
+    );
+}
+
+#[test]
 fn the_loaded_production_uses_the_projector_and_closes() {
     let input = "alpha-production";
     let record = run(input, "").expect("production");

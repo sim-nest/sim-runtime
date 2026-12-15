@@ -42,6 +42,8 @@ mod grant;
 mod issue;
 #[path = "protected_project.rs"]
 mod project;
+#[path = "protected_use.rs"]
+mod retained_use;
 
 pub(crate) use codegen::component_image;
 pub(crate) use grant::ProductPurposeGrant;
@@ -87,15 +89,19 @@ pub(crate) fn command(
     }
     let purpose = ProductPurposeGrant::issue(&request)?;
     let grant_id = Datum::String(hex(&purpose.id.bytes));
-    if let Err(WorldError::Qualification(reason)) = purpose.authorize() {
-        return Ok(refusal(
-            &reason,
-            &conclusions,
-            facts,
-            Datum::Nil,
-            grant_id,
-            false,
-        ));
+    match purpose.authorize() {
+        Ok(()) => {}
+        Err(WorldError::Qualification(reason)) => {
+            return Ok(refusal(
+                &reason,
+                &conclusions,
+                facts,
+                Datum::Nil,
+                grant_id,
+                false,
+            ));
+        }
+        Err(error) => return Err(error),
     }
     let image = match component_image(input) {
         Ok(image) => image,
@@ -158,6 +164,7 @@ pub(crate) fn command(
         ));
     }
     let closed = close::close_m5(product, &issued, &installed)?;
+    retained_use::observe(&used, &purpose, &installed, &closed)?;
     Ok(production(ProductionFace {
         facts,
         conclusions,

@@ -17,7 +17,7 @@ use super::WorldError;
 pub(crate) struct ProductPurposeGrant {
     pub(crate) id: ContentId,
     pub(crate) purpose: String,
-    authority: String,
+    pub(super) authority: String,
     revoked: bool,
     expires: u64,
     now: u64,

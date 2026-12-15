@@ -57,6 +57,15 @@ pub(crate) fn note_with_log(record: Datum) -> Result<(Datum, Option<String>), cr
 pub(crate) fn note_records_if_open(
     records: &[&Datum],
 ) -> Result<Option<String>, crate::WorldError> {
+    let Some(dir) = locked_open()? else {
+        return Ok(None);
+    };
+    write_rows(&dir, records, true)
+        .map(Some)
+        .ok_or_else(record_error)
+}
+
+fn locked_open() -> Result<Option<File>, crate::WorldError> {
     if super::publication_is_nested() {
         return Ok(None);
     }
@@ -67,9 +76,7 @@ pub(crate) fn note_records_if_open(
         return Ok(None);
     }
     flock(&dir, FlockOperation::LockExclusive).map_err(|_| record_error())?;
-    write_rows(&dir, records, true)
-        .map(Some)
-        .ok_or_else(record_error)
+    Ok(Some(dir))
 }
 
 fn record_error() -> crate::WorldError {
@@ -103,38 +110,67 @@ fn opened(dir: &File) -> Option<bool> {
 }
 
 fn write_rows(dir: &File, records: &[&Datum], append: bool) -> Option<String> {
-    let header = format!("WORLD_VERSION {}\n", env!("CARGO_PKG_VERSION"));
-    let mut text = header.clone();
-    if append {
-        match statat(dir, SUCCESSION_FILE, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => {
-                let bytes = super::read_named(dir, SUCCESSION_FILE, SUCCESSION_LIMIT)?;
-                let saved = std::str::from_utf8(&bytes).ok()?;
-                if !saved.is_empty() {
-                    let rows = saved.strip_prefix(&header)?;
-                    if !saved.ends_with('\n')
-                        || !rows
-                            .lines()
-                            .all(|line| line.is_empty() || line.starts_with("#("))
-                    {
-                        return None;
-                    }
-                    text.push_str(rows);
-                }
-            }
-            Err(Errno::NOENT) => {}
-            Err(_) => return None,
-        }
-    }
+    let mut text = if append { existing(dir)? } else { header() };
     for record in records {
-        let line = one_line(record)?;
-        if text.len().checked_add(line.len() + 1)? > SUCCESSION_LIMIT as usize {
-            return None;
-        }
-        text.push_str(&line);
-        text.push('\n');
+        push_line(&mut text, &one_line(record)?)?;
     }
     super::write_atomic(dir, SUCCESSION_FILE, text.as_bytes()).then_some(text)
+}
+
+/// Bind this command's evidence to the current log under the writer's lock.
+/// A retry of that exact observation keeps the existing occurrence.
+pub(crate) fn note_selected(
+    select: impl FnOnce(&str) -> Option<Datum>,
+) -> Result<(), crate::WorldError> {
+    let Some(dir) = locked_open()? else {
+        return Ok(());
+    };
+    let mut text = existing(&dir).ok_or_else(record_error)?;
+    let Some(record) = select(&text) else {
+        return Ok(());
+    };
+    let line = one_line(&record).ok_or_else(record_error)?;
+    if text.lines().any(|row| row == line) {
+        return Ok(());
+    }
+    push_line(&mut text, &line).ok_or_else(record_error)?;
+    super::write_atomic(&dir, SUCCESSION_FILE, text.as_bytes())
+        .then_some(())
+        .ok_or_else(record_error)
+}
+
+fn header() -> String {
+    format!("WORLD_VERSION {}\n", env!("CARGO_PKG_VERSION"))
+}
+
+fn existing(dir: &File) -> Option<String> {
+    match statat(dir, SUCCESSION_FILE, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Some(header()),
+        Err(_) => None,
+        Ok(_) => {
+            let saved =
+                String::from_utf8(super::read_named(dir, SUCCESSION_FILE, SUCCESSION_LIMIT)?)
+                    .ok()?;
+            if saved.is_empty() {
+                return Some(header());
+            }
+            let rows = saved.strip_prefix(&header())?;
+            (saved.ends_with('\n')
+                && rows
+                    .lines()
+                    .all(|row| row.is_empty() || row.starts_with("#(")))
+            .then_some(saved)
+        }
+    }
+}
+
+fn push_line(text: &mut String, line: &str) -> Option<()> {
+    if text.len().checked_add(line.len() + 1)? > SUCCESSION_LIMIT as usize {
+        return None;
+    }
+    text.push_str(line);
+    text.push('\n');
+    Some(())
 }
 
 fn one_line(record: &Datum) -> Option<String> {

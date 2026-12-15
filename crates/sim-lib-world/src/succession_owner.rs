@@ -49,6 +49,35 @@ pub(crate) fn occurrence_of(text: &str) -> String {
     out
 }
 
+/// Return the subject only when every native succession names this very input.
+pub(crate) fn selected_subject(log: &str, input: &str) -> Option<(String, String)> {
+    use crate::evidence::release_claim::closure_claim::{node_fields, string_field};
+    let change = super::parse_change(input).ok()?;
+    let bundle = crate::completion::native_bundle_from_log(log).ok()?;
+    let fields = node_fields(&bundle, "world/linux-native-v1")?;
+    let (_, Datum::Vector(rows)) = fields
+        .iter()
+        .find(|(key, _)| key.as_qualified_str() == "succession")?
+    else {
+        return None;
+    };
+    if rows.is_empty() {
+        return None;
+    }
+    for row in rows {
+        let fields = node_fields(row, "world/succession-v1")?;
+        if string_field(fields, "selection")? != input
+            || string_field(fields, "project")? != change.project
+            || string_field(fields, "change")? != change.id
+            || string_field(fields, "origin")? != "registry"
+            || string_field(fields, "closed")? != "linux"
+        {
+            return None;
+        }
+    }
+    Some((change.project, change.id))
+}
+
 #[cfg(test)]
 mod tests {
     use sim_kernel::{Datum, Symbol};

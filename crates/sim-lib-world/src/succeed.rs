@@ -31,6 +31,7 @@ mod ids;
 mod record;
 #[path = "succession_owner.rs"]
 mod succession_owner;
+pub(crate) use succession_owner::selected_subject;
 pub(crate) use succession_owner::{begin_retention, occurrence_of, retain_and_bind};
 
 const MAX_BYTES: usize = 8_192;
