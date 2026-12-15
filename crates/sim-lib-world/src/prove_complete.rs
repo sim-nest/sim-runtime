@@ -76,8 +76,9 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
             }]),
         ));
     };
-    let fresh = crate::completion::native_bundle_from_log(&document.log)
+    let mut fresh = crate::completion::native_bundle_from_log(&document.log)
         .map_err(|_| WorldError::Qualification("usage".to_owned()))?;
+    let stages = reopen_stages(&document, &mut fresh);
     let bound = super::prove_selection::bind(&fresh, &document.occurrence);
     let (human_selection, begin_authority, source_digest, admissions, checks) = match bound {
         Some(bound) => (
@@ -144,12 +145,47 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         },
         linux: LinuxBoundary::Native,
         model_provider_credential: false,
-        stages: None,
+        stages,
         cleanup: crate::completion::cleanup_for(&document.occurrence),
         stage_evidence: Some(stage),
     };
     let derived = crate::completion::complete_retained(&selected, &state, &evidence, &checks);
     Ok(report(&document, derived))
+}
+
+/// Stages run after the succession closes. Their results belong to the digest
+/// of the original bytes. Appending them to the live log would change it.
+/// Keep every submitted row so contradictory observations still reach the checker.
+fn reopen_stages(
+    document: &Document,
+    bundle: &mut Datum,
+) -> Option<crate::completion::NativeStageProof> {
+    let (stage, cold) = crate::completion::NativeStageProof::observations_for(&document.occurrence);
+    if crate::stage_one::read_succession().as_deref() == Some(document.log.as_str())
+        && let Datum::Node { fields, .. } = bundle
+    {
+        for (key, value) in fields {
+            let Datum::Vector(rows) = value else { continue };
+            let observation = match key.as_qualified_str().as_str() {
+                "stage-one" => stage.as_ref().map(|seen| {
+                    super::prove_stage::stage_one_record(&document.occurrence, &seen.stage)
+                }),
+                "cold-stage" => cold.as_ref().map(|seen| {
+                    super::prove_stage::cold_stage_record(&document.occurrence, &seen.stage)
+                }),
+                _ => None,
+            };
+            if let Some(record) = observation
+                && !rows.contains(&record)
+            {
+                rows.push(record);
+            }
+        }
+    }
+    Some(crate::completion::NativeStageProof {
+        stage_one: stage?,
+        cold: cold?,
+    })
 }
 
 fn parse(document: &str) -> Result<Document, WorldError> {

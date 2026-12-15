@@ -182,60 +182,26 @@ impl NativeStageProof {
     /// floors string, or one command without the other is not this proof.
     #[must_use]
     pub fn recorded_for(occurrence: &str) -> Option<Self> {
-        if occurrence.is_empty() || occurrence.contains('|') || occurrence.contains('\n') {
-            return None;
+        let (stage, cold) = Self::observations_for(occurrence);
+        Some(Self {
+            stage_one: stage?,
+            cold: cold?,
+        })
+    }
+
+    /// Reopens each stage independently from one read of the owner's bonds.
+    /// A later stage can be absent while the earlier command is already proved.
+    pub(crate) fn observations_for(
+        occurrence: &str,
+    ) -> (Option<StageOneObservation>, Option<ColdStageObservation>) {
+        if occurrence.is_empty() || occurrence.contains(['|', '\n']) {
+            return (None, None);
         }
         let pairs = crate::stage_one::recorded_pairs();
-        let copied = bond_for(&pairs, crate::stage_one::COPIED_BODY)?;
-        let roles = bond_for(&pairs, crate::stage_one::ROLES_BODY)?;
-        let freeze = bond_for(&pairs, crate::stage_one::FREEZE_BODY)?;
-        let short_bound = bond_for(&pairs, crate::stage_one::SHORT_BODY)?;
-        let swapped = bond_for(&pairs, crate::stage_one::SWAPPED_BODY)?;
-        let scripted = bond_for(&pairs, crate::cold_stage::SCRIPTED_BODY)?;
-        let basis = bond_for(&pairs, crate::cold_stage::BASIS_BODY)?;
-        let stage_prefix = format!("stage-one|{occurrence}|");
-        let cold_prefix = format!("cold-stage|{occurrence}|");
-        let stages: Vec<_> = pairs
-            .iter()
-            .filter(|(_, body)| body.starts_with(&stage_prefix))
-            .collect();
-        let colds: Vec<_> = pairs
-            .iter()
-            .filter(|(_, body)| body.starts_with(&cold_prefix))
-            .collect();
-        for (stage_mac, stage_body) in stages {
-            for (cold_mac, cold_body) in &colds {
-                let Some(stage) = stage_from(stage_body, stage_mac) else {
-                    continue;
-                };
-                let Some(cold) = cold_from(cold_body, cold_mac) else {
-                    continue;
-                };
-                let proof = Self {
-                    stage_one: StageOneObservation {
-                        claim: 8,
-                        scope: "completion/stage-one".to_owned(),
-                        stage,
-                        copied_refused: copied,
-                        roles_refused: roles,
-                        freeze_refused: freeze,
-                        short_bound_refused: short_bound,
-                        swapped_refused: swapped,
-                    },
-                    cold: ColdStageObservation {
-                        claim: 9,
-                        scope: "completion/cold-stage".to_owned(),
-                        stage: cold,
-                        scripted_refused: scripted,
-                        basis_refused: basis,
-                    },
-                };
-                if holds(&proof) && bound_to(&proof, occurrence) {
-                    return Some(proof);
-                }
-            }
-        }
-        None
+        (
+            recorded_stage(&pairs, occurrence),
+            recorded_cold(&pairs, occurrence),
+        )
     }
 
     /// Law line for the stage observation bound to `occurrence`.
@@ -299,6 +265,50 @@ impl NativeStageProof {
             cold_reuse_disabled: cold.reuse_disabled,
         }))
     }
+}
+
+fn recorded_stage(pairs: &[(String, String)], occurrence: &str) -> Option<StageOneObservation> {
+    let copied_refused = bond_for(pairs, crate::stage_one::COPIED_BODY)?;
+    let roles_refused = bond_for(pairs, crate::stage_one::ROLES_BODY)?;
+    let freeze_refused = bond_for(pairs, crate::stage_one::FREEZE_BODY)?;
+    let short_bound_refused = bond_for(pairs, crate::stage_one::SHORT_BODY)?;
+    let swapped_refused = bond_for(pairs, crate::stage_one::SWAPPED_BODY)?;
+    let prefix = format!("stage-one|{occurrence}|");
+    pairs
+        .iter()
+        .filter(|(_, body)| body.starts_with(&prefix))
+        .find_map(|(mac, body)| {
+            let stage = StageOneObservation {
+                claim: STAGE_ONE_CLAIM,
+                scope: STAGE_ONE_SCOPE.to_owned(),
+                stage: stage_from(body, mac)?,
+                copied_refused,
+                roles_refused,
+                freeze_refused,
+                short_bound_refused,
+                swapped_refused,
+            };
+            stage_holds(&stage).then_some(stage)
+        })
+}
+
+fn recorded_cold(pairs: &[(String, String)], occurrence: &str) -> Option<ColdStageObservation> {
+    let scripted_refused = bond_for(pairs, crate::cold_stage::SCRIPTED_BODY)?;
+    let basis_refused = bond_for(pairs, crate::cold_stage::BASIS_BODY)?;
+    let prefix = format!("cold-stage|{occurrence}|");
+    pairs
+        .iter()
+        .filter(|(_, body)| body.starts_with(&prefix))
+        .find_map(|(mac, body)| {
+            let cold = ColdStageObservation {
+                claim: COLD_CLAIM,
+                scope: COLD_SCOPE.to_owned(),
+                stage: cold_from(body, mac)?,
+                scripted_refused,
+                basis_refused,
+            };
+            cold_holds(&cold).then_some(cold)
+        })
 }
 
 fn bond_for(pairs: &[(String, String)], body: &str) -> Option<ExecutionBond> {
@@ -398,12 +408,15 @@ pub(crate) const COLD_DENOMINATOR: u64 = 29;
 pub(crate) const COLD_FALSE_REUSE: u64 = 0;
 
 fn holds(proof: &NativeStageProof) -> bool {
-    let stage = &proof.stage_one.stage;
-    let cold = &proof.cold.stage;
-    proof.stage_one.claim == STAGE_ONE_CLAIM
-        && proof.stage_one.scope == STAGE_ONE_SCOPE
+    stage_holds(&proof.stage_one) && cold_holds(&proof.cold)
+}
+
+fn stage_holds(observation: &StageOneObservation) -> bool {
+    let stage = &observation.stage;
+    observation.claim == STAGE_ONE_CLAIM
+        && observation.scope == STAGE_ONE_SCOPE
         && stage.execution_holds()
-        && proof.stage_one.refusals_hold()
+        && observation.refusals_hold()
         && stage.denominator == STAGE_ONE_DENOMINATOR
         && stage.d1 == BASIS_D1
         && stage.d2 >= BASIS_D2
@@ -413,10 +426,14 @@ fn holds(proof: &NativeStageProof) -> bool {
         && hex64(&stage.reviewer)
         && hex64(&stage.subject)
         && stage.author != stage.reviewer
-        && proof.cold.claim == COLD_CLAIM
-        && proof.cold.scope == COLD_SCOPE
+}
+
+fn cold_holds(observation: &ColdStageObservation) -> bool {
+    let cold = &observation.stage;
+    observation.claim == COLD_CLAIM
+        && observation.scope == COLD_SCOPE
         && cold.execution_holds()
-        && proof.cold.refusals_hold()
+        && observation.refusals_hold()
         && cold.denominator == COLD_DENOMINATOR
         && cold.false_reuse == COLD_FALSE_REUSE
         && cold.d1 == BASIS_D1

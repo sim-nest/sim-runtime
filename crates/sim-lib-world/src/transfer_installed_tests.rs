@@ -88,11 +88,16 @@ fn retained_roles_follow_the_installed_occurrence() {
             .to_string()
             .contains("transfer-occurrence")
     );
-    let seed = crate::stage_one::publish_succession(&Datum::Node {
-        tag: sim_kernel::Symbol::qualified("world", "succession-open-v1"),
-        fields: vec![],
-    })
-    .expect("seed log");
+    let export = format!(
+        "export world/succession-export-v1\npackage sim-lib-world {} registry\nlinux native\nproject bramble\ninput provider/widget observed widget-body\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let succession = crate::succeed::run(
+        &export,
+        "transfer-check bramble provider/marker observed marker-next",
+    )
+    .expect("succession");
+    let seed = crate::stage_one::publish_succession(&succession).expect("seed log");
     assert!(
         retain(&crate::succeed::occurrence_of(&seed), env!("CARGO"))
             .unwrap_err()
@@ -111,8 +116,19 @@ fn retained_roles_follow_the_installed_occurrence() {
             .contains("transfer-validation")
     );
     prove(&["prove", "run", "stage-one", &occurrence]);
+    let first = complete(&log);
+    assert!(!first.contains("claim 21 claim-unproved"), "{first}");
+    assert!(first.contains("claim 22 claim-unproved"), "{first}");
+    assert!(first.contains("claim 22 transfer-missing"), "{first}");
     prove(&["prove", "run", "cold-stage", &occurrence]);
     let before = complete(&log);
+    assert_eq!(crate::stage_one::read_succession().as_ref(), Some(&log));
+    for claim in [21, 22, 23, 24] {
+        assert!(
+            !before.contains(&format!("claim {claim} claim-unproved")),
+            "{before}"
+        );
+    }
     assert!(before.contains("claim 22 transfer-missing"), "{before}");
     let other_tool = root.join("other-cargo");
     let file = std::fs::File::create(&other_tool).expect("other executable");
