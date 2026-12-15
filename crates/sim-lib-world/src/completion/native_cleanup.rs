@@ -10,7 +10,8 @@
 //! the flock was taken, a heartbeat before release, and the instant after
 //! release. The directory is the native store directory. The same directory
 //! keeps those intervals under the measured occurrence. A later process
-//! reopens that record and measures the hold when the bond matches. Quiet
+//! checks the trace against the measuring owner's stored commitment, then
+//! corroborates it with a new hold without replacing the original. Quiet
 //! effect counts leave the gap open. A missing
 //! native directory leaves it open. Five seconds of silence while the flock
 //! stays held leaves it open. An absent, short, or mismatched record leaves
@@ -44,9 +45,9 @@ pub struct NativeCleanup {
     occurrence: String,
     intervals_ns: Vec<u128>,
     bond: Bond,
-    /// True only for the process that held the flock and measured it.
-    /// A later process that reopens the file did not measure the hold.
-    measured: bool,
+    /// The process either measured these intervals or independently checked
+    /// the producer's commitment and corroborated it with a healthy live hold.
+    live_hold: bool,
 }
 
 impl NativeCleanup {
@@ -75,16 +76,15 @@ impl NativeCleanup {
         LIMIT_NS
     }
 
-    /// Reports whether this process measured the hold under five seconds.
+    /// Reports whether the original trace and a live hold meet the bound.
     ///
     /// The bond mac has to match these intervals. A substituted interval
     /// does not hold. Reopening the file checks that mac and still does
     /// not count as the measurement.
     #[must_use]
     pub fn holds(&self) -> bool {
-        self.measured
-            && !self.intervals_ns.is_empty()
-            && self.intervals_ns.iter().all(|gap| *gap < LIMIT_NS)
+        self.live_hold
+            && healthy_intervals(&self.intervals_ns)
             && self.bond.covers(&self.body(), &self.intervals_ns)
     }
 
@@ -104,7 +104,7 @@ impl NativeCleanup {
             occurrence: occurrence.to_owned(),
             intervals_ns,
             bond: Bond::invalid(),
-            measured: true,
+            live_hold: true,
         };
         let bond = Bond::issue(&cleanup.body(), &cleanup.intervals_ns);
         Self { bond, ..cleanup }
@@ -115,10 +115,9 @@ impl NativeCleanup {
             occurrence: occurrence.to_owned(),
             intervals_ns: recorded.intervals,
             bond: Bond::invalid(),
-            measured: false,
+            live_hold: false,
         };
-        if cleanup.intervals_ns.len() < 3 || cleanup.intervals_ns.iter().any(|gap| *gap >= LIMIT_NS)
-        {
+        if !healthy_intervals(&cleanup.intervals_ns) {
             return None;
         }
         let bond = Bond::restore(
@@ -216,11 +215,8 @@ fn live_measured(occurrence: &str) -> Option<NativeCleanup> {
     found.holds().then_some(found)
 }
 
-/// The hold this process measured for this native store.
-///
-/// A retained bond that this process has not measured is measured now.
-/// A missing or rewritten file leaves the gap open. Another store's
-/// measurement is not this store's hold. A poisoned slot is not reused.
+/// Verify the original trace and, in a later process, corroborate it with a
+/// live hold. A completion read never publishes replacement intervals.
 #[must_use]
 pub(crate) fn cleanup_for(occurrence: &str) -> Option<NativeCleanup> {
     if let Some(live) = live_measured(occurrence) {
@@ -230,10 +226,16 @@ pub(crate) fn cleanup_for(occurrence: &str) -> Option<NativeCleanup> {
         forget_measured(occurrence);
         return None;
     }
-    reopen_recorded(occurrence)?;
-    observe_hold(occurrence, Duration::ZERO)
-        .ok()
-        .filter(NativeCleanup::holds)
+    let original = reopen_recorded(occurrence)?;
+    let root = native_root().ok()?;
+    let live = crate::converge::native_store::measure_lock_hold(&root, Duration::ZERO).ok()?;
+    if !healthy_intervals(&live) || !same_measurement(&original, &reopen_recorded(occurrence)?) {
+        return None;
+    }
+    Some(NativeCleanup {
+        live_hold: true,
+        ..original
+    })
 }
 
 fn same_measurement(live: &NativeCleanup, reopened: &NativeCleanup) -> bool {
@@ -354,10 +356,14 @@ pub(crate) fn silence_is_refused() -> Result<(), WorldError> {
 }
 
 fn classify(occurrence: &str, intervals: &[u128]) -> Result<NativeCleanup, WorldError> {
-    if intervals.len() < 3 || intervals.iter().any(|gap| *gap >= LIMIT_NS) {
+    if !healthy_intervals(intervals) {
         return Err(fault("cleanup-silence"));
     }
     Ok(NativeCleanup::issue(occurrence, intervals.to_vec()))
+}
+
+fn healthy_intervals(intervals: &[u128]) -> bool {
+    intervals.len() >= 3 && intervals.iter().all(|gap| *gap < LIMIT_NS)
 }
 
 fn fault(text: &str) -> WorldError {

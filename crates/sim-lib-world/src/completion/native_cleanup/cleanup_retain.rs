@@ -39,14 +39,14 @@ pub(super) fn retain(
     if !acceptable(occurrence, intervals) || bond_n == 0 || *bond_mac == [0; 32] {
         return Err(fault());
     }
-    let dir = hold_dir(root).ok_or_else(fault)?;
     let body = encode(occurrence, intervals, bond_n, bond_mac);
-    let temporary = dir.join(format!(".{occurrence}.tmp"));
-    let final_path = dir.join(occurrence);
-    write_private(&temporary, body.as_bytes())?;
-    fs::rename(&temporary, &final_path).map_err(|_| fault())?;
-    let _ = fs::remove_file(&temporary);
-    Ok(())
+    if crate::stage_one::record_cleanup(root, occurrence, bond_mac, || {
+        hold_dir(root).is_some_and(|dir| publish_trace(&dir, occurrence, body.as_bytes()).is_ok())
+    }) {
+        Ok(())
+    } else {
+        Err(fault())
+    }
 }
 
 pub(super) fn read_verified(root: &Path, occurrence: &str) -> Option<RecordedHold> {
@@ -56,12 +56,13 @@ pub(super) fn read_verified(root: &Path, occurrence: &str) -> Option<RecordedHol
     let path = root.join(DIR_NAME).join(occurrence);
     let text = read_private(&path)?;
     let recorded = decode(occurrence, &text)?;
-    acceptable(occurrence, &recorded.intervals).then_some(recorded)
+    (acceptable(occurrence, &recorded.intervals)
+        && crate::stage_one::cleanup_matches(root, occurrence, &recorded.bond_mac))
+    .then_some(recorded)
 }
 
 fn acceptable(occurrence: &str, intervals: &[u128]) -> bool {
-    let ceiling = super::NativeCleanup::silence_ceiling_ns();
-    safe_component(occurrence) && intervals.len() >= 3 && intervals.iter().all(|gap| *gap < ceiling)
+    safe_component(occurrence) && super::healthy_intervals(intervals)
 }
 
 fn safe_component(occurrence: &str) -> bool {
@@ -97,6 +98,9 @@ fn decode(occurrence: &str, text: &str) -> Option<RecordedHold> {
         return None;
     }
     let count: usize = lines.next()?.parse().ok()?;
+    if count > text.len() / 2 {
+        return None;
+    }
     let mut intervals = Vec::with_capacity(count);
     for _ in 0..count {
         let gap = lines.next()?.parse().ok()?;
@@ -175,29 +179,25 @@ fn hold_dir(root: &Path) -> Option<PathBuf> {
     }
 }
 
-fn write_private(path: &Path, body: &[u8]) -> Result<(), WorldError> {
-    if body.len() > usize::try_from(LIMIT_BYTES).unwrap_or(usize::MAX) {
-        return Err(fault());
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|_| fault())?;
-    file.write_all(body).map_err(|_| fault())?;
-    file.sync_all().map_err(|_| fault())?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|_| fault())?;
-    Ok(())
+fn publish_trace(dir: &Path, occurrence: &str, body: &[u8]) -> std::io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(body)?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join(occurrence))?;
+    File::open(dir)?.sync_all()
 }
 
 fn read_private(path: &Path) -> Option<String> {
-    let meta = fs::symlink_metadata(path).ok()?;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > LIMIT_BYTES {
         return None;
     }
-    let file = File::open(path).ok()?;
     let mut body = String::new();
     file.take(LIMIT_BYTES.saturating_add(1))
         .read_to_string(&mut body)
@@ -272,12 +272,15 @@ mod tests {
                 "parent switched onto the native dir"
             );
             shipped_hold(&root, &occurrence);
+            let trace = root.join(super::DIR_NAME).join(&occurrence);
+            let original = std::fs::read(&trace).expect("producer trace");
             let restored = super::super::reopen_recorded(&occurrence);
             assert!(
                 restored.is_some_and(|trace| !trace.holds()),
                 "a reopened file counted as the measurement"
             );
             let matched = run(&document);
+            assert_eq!(std::fs::read(&trace).expect("completed trace"), original);
             assert!(
                 !support_9(&matched),
                 "a later completion left support 9 open: {}",
@@ -399,13 +402,18 @@ mod tests {
         let mut body = lines.join("\n");
         body.push('\n');
         assert!(body.contains("bond "), "rewritten hold dropped the bond");
-        super::write_private(&path, body.as_bytes()).expect("rewrite");
+        super::publish_trace(
+            path.parent().expect("hold directory"),
+            occurrence,
+            body.as_bytes(),
+        )
+        .expect("rewrite");
     }
 
     fn plant(occurrence: &str, body: &str) {
         let root = super::super::native_root().expect("native dir");
         let dir = super::hold_dir(&root).expect("cleanup owner");
-        super::write_private(&dir.join(occurrence), body.as_bytes()).expect("plant");
+        super::publish_trace(&dir, occurrence, body.as_bytes()).expect("plant");
     }
 
     pub(super) fn open_log(marker: &str) -> String {

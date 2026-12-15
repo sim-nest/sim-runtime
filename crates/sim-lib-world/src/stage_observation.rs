@@ -122,6 +122,39 @@ fn read_match(root: &Path, mac: &[u8; 32], body: &str) -> bool {
     stored == body && super::mac_for(counter, &stored) == *mac
 }
 
+/// Publish the producer's measurement and its independent owner commitment
+/// under the same writer lock. A lost acknowledgement leaves readers able
+/// to compare the two durable values, or refuse a partial update.
+pub(crate) fn record_cleanup(
+    root: &Path,
+    occurrence: &str,
+    digest: &[u8; 32],
+    publish: impl FnOnce() -> bool,
+) -> bool {
+    let Some(parent) = open_private_dir(root) else {
+        return false;
+    };
+    let Some(dir) = ensure_observations(&parent) else {
+        return false;
+    };
+    let Some(_lock) = observation_lock(&dir) else {
+        return false;
+    };
+    publish()
+        && write_atomic(&dir, &format!("cleanup-{occurrence}"), digest)
+        && fsync(&parent).is_ok()
+}
+
+pub(crate) fn cleanup_matches(root: &Path, occurrence: &str, digest: &[u8; 32]) -> bool {
+    let Some(parent) = open_private_dir(root) else {
+        return false;
+    };
+    let Some(dir) = open_observations(&parent) else {
+        return false;
+    };
+    read_private(&dir, &format!("cleanup-{occurrence}")).as_deref() == Some(digest.as_slice())
+}
+
 fn open_private_dir(path: &Path) -> Option<File> {
     let fd = open(
         path,

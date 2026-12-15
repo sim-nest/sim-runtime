@@ -114,6 +114,7 @@ pub(crate) fn recorded_pairs() -> Vec<(String, String)> {
 
 pub(crate) use observation::note_selected;
 pub(crate) use observation::{PublicationHold, publication_is_nested};
+pub(crate) use observation::{cleanup_matches, record_cleanup};
 
 pub(crate) fn read_succession() -> Option<String> {
     observation::read_succession()
