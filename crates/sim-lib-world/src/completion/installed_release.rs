@@ -62,7 +62,7 @@ fn index_cksum_matches(fields: &[(Symbol, Datum)], recorded: &str) -> bool {
     text(fields, "index-cksum").as_deref() == Some(recorded)
 }
 
-/// Release row for the installer extract beside this running binary.
+/// Release row for the running World version in the installer extract.
 ///
 /// Cargo keeps the executable in a directory named `bin`. The extract is
 /// `registry/src` beside that prefix, or `cargo-home/registry/src` beside
@@ -79,7 +79,9 @@ pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
     let Some(extract) = installer_extract(&prefix) else {
         return Vec::new();
     };
-    carry_binding(verified_release(&extract), &prefix)
+    let mut releases = verified_release(&extract);
+    releases.retain(|release| release.version == env!("CARGO_PKG_VERSION"));
+    carry_binding(releases, &prefix)
 }
 
 /// One executable result selects one extract.

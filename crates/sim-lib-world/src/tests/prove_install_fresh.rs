@@ -96,8 +96,23 @@ fn a_fresh_process_admits_the_installer_prefix() {
     fs::remove_dir_all(prefix.join("cargo-home")).expect("cargo-home");
     let absent = spawn(&copied, &prefix, &doc_path, "absent");
     expect_mode(&absent, "absent");
-    let archive = fetch_published_crate();
-    plant_published(&prefix.join("registry"), &archive);
+    // The installer can verify another real release. Completion still
+    // needs the release of the World binary running this proof.
+    let older = "0.1.36";
+    assert_ne!(older, env!("CARGO_PKG_VERSION"));
+    let prior = fetch_published_crate(older);
+    plant_published(&prefix.join("registry"), older, &prior);
+    let wrong = spawn(&copied, &prefix, &doc_path, "older");
+    expect_mode(&wrong, "older");
+    assert!(String::from_utf8_lossy(&wrong.stdout).contains(&format!(
+        "FRESH_INSTALL_RELEASE world/release-install-v1 {}",
+        sha256(&prior)
+    )));
+    fs::remove_dir_all(prefix.join("registry")).expect("old extract");
+    fs::remove_file(prefix.join("registry-binding")).expect("older binding");
+    let version = env!("CARGO_PKG_VERSION");
+    let archive = fetch_published_crate(version);
+    plant_published(&prefix.join("registry"), version, &archive);
     let published = spawn(&copied, &prefix, &doc_path, "published");
     expect_mode(&published, "published");
     fs::remove_file(prefix.join("registry-binding")).expect("published binding");
@@ -119,7 +134,7 @@ fn a_fresh_process_admits_the_installer_prefix() {
     );
     fs::remove_file(prefix.join("registry-binding")).expect("held binding");
     write_version_binding(&prefix, "0.0.1", other);
-    plant_published(&prefix.join("cargo-home/registry"), &archive);
+    plant_published(&prefix.join("cargo-home/registry"), version, &archive);
     let moved_bin = copy_exe(&prefix.join("root/bin"));
     let moved = spawn(&moved_bin, &prefix, &doc_path, "moved");
     expect_mode(&moved, "moved");
@@ -156,7 +171,7 @@ fn fresh_child() {
     crate::stage_one::set_stage_observation_root(Some(PathBuf::from(root)));
     let doc = fs::read_to_string(std::env::var("LC11_STAGE_DOC").expect("document")).expect("read");
     let mode = std::env::var("LC11_INSTALL_MODE").expect("mode");
-    if mode == "moved" {
+    if matches!(mode.as_str(), "moved" | "older") {
         let datum = crate::release::observe_compiled().expect("installed archive");
         println!("FRESH_INSTALL_RELEASE {}", release_line(&datum));
     } else if matches!(mode.as_str(), "published" | "bare" | "upgrade" | "held") {
@@ -242,7 +257,7 @@ fn expect_mode(output: &std::process::Output, mode: &str) {
             assert!(!missing.contains("claim 21 release-missing"), "{missing}");
             assert!(missing.contains("claim 21 claim-unproved"), "{missing}");
         }
-        "absent" => {
+        "absent" | "older" => {
             assert!(missing.contains("claim 21 release-missing"), "{missing}");
             assert!(
                 !missing.contains("unpublished-git-source:sim-lib-world"),
@@ -368,9 +383,8 @@ fn write_cache(prefix: &Path, digest: &str) {
     fs::write(path, bytes).expect("cache row");
 }
 
-fn fetch_published_crate() -> Vec<u8> {
+fn fetch_published_crate(version: &str) -> Vec<u8> {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
     let url = format!("https://static.crates.io/crates/{name}/{name}-{version}.crate");
     let agent = ureq::AgentBuilder::new()
         .https_only(true)
@@ -398,9 +412,8 @@ fn fetch_published_crate() -> Vec<u8> {
     body
 }
 
-fn plant_published(registry: &Path, archive: &[u8]) {
+fn plant_published(registry: &Path, version: &str, archive: &[u8]) {
     let name = env!("CARGO_PKG_NAME");
-    let version = env!("CARGO_PKG_VERSION");
     let members = crate::release::archive_members(archive, name, version).expect("members");
     assert!(!members.is_empty());
     let index = "index.crates.io-test";
