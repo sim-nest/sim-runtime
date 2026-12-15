@@ -26,7 +26,6 @@ mod cache;
 #[path = "release_install_place.rs"]
 mod place;
 
-use place::command_from_exe;
 #[cfg(test)]
 #[path = "release_index.rs"]
 mod index;
@@ -51,20 +50,12 @@ struct Parsed {
 /// A harness whose parent directory is not `bin` observes the compile-time
 /// crate directory. A `bin` binary with no single installed extract records
 /// an absent gap and does not read that directory. A failed `current_exe`
-/// lookup records that same gap.
+/// lookup records that same gap. That one lookup also retains the binding.
 ///
 /// # Errors
 /// Returns an error when the succession log cannot retain the row.
 pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
-    crate::completion::retain_installed_binding();
-    let exe = std::env::current_exe();
-    let installed = crate::completion::installed_extract();
-    let datum = command_from_exe(
-        &exe,
-        installed.as_deref(),
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-    );
-    crate::stage_one::note_if_open(datum)
+    place::compiled_from(&std::env::current_exe())
 }
 
 pub(crate) fn record(extract: &Path) -> Datum {

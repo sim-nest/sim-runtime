@@ -267,6 +267,135 @@ fn check_bind_mounts() {
     assert!(crate::completion::verified_release(&found).is_empty());
 }
 
+#[test]
+fn a_symlinked_registry_src_keeps_the_second_index() {
+    if std::env::var_os("SIM_WORLD_SYMLINK_INNER").is_some() {
+        let base = PathBuf::from(std::env::var("SIM_WORLD_BIND_BASE").expect("base"));
+        let kept = base
+            .join("cargo-home/registry/src/index-a")
+            .join(dir_name());
+        let alias = base.join("sibling/registry/src/index-b").join(dir_name());
+        conflict(&kept, &alias);
+        println!("BIND_SYMLINK_OK");
+        return;
+    }
+    let base = work("symlink-src");
+    let _clean = Clean(base.clone());
+    let kept_index = base.join("cargo-home/registry/src/index-a");
+    let plant = plant_pkg(&kept_index);
+    write_cache(&kept_index, &plant.archive);
+    fs::create_dir_all(base.join("sibling/bin")).expect("bin");
+    let linked = base.join("linked-src/index-b");
+    fs::create_dir_all(linked.join(dir_name())).expect("alias dir");
+    let src = base.join("sibling/registry/src");
+    fs::create_dir_all(src.parent().expect("registry")).expect("registry");
+    std::os::unix::fs::symlink(base.join("linked-src"), &src).expect("src link");
+    write_cache(&src.join("index-b"), b"not-the-archive");
+    let filter = format!(
+        "{}::a_symlinked_registry_src_keeps_the_second_index",
+        module_path!()
+            .strip_prefix("sim_lib_world::")
+            .expect("crate prefix")
+    );
+    let output = bind_child(
+        &plant.pkg,
+        &linked.join(dir_name()),
+        &base,
+        &filter,
+        "SIM_WORLD_SYMLINK_INNER",
+    );
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("BIND_SYMLINK_OK"), "{text}");
+}
+
+#[test]
+fn two_version_names_on_one_inode_supply_nothing() {
+    if std::env::var_os("SIM_WORLD_VERSION_INNER").is_some() {
+        let base = PathBuf::from(std::env::var("SIM_WORLD_BIND_BASE").expect("base"));
+        let name = env!("CARGO_PKG_NAME");
+        let index = base.join("root/registry/src/index");
+        let current = index.join(dir_name());
+        let older = index.join(format!("{name}-0.0.1"));
+        let left = fs::symlink_metadata(&current).expect("current");
+        let right = fs::symlink_metadata(&older).expect("older");
+        assert_eq!(left.dev(), right.dev());
+        assert_eq!(left.ino(), right.ino());
+        assert_ne!(current.file_name(), older.file_name());
+        let prefix = base.join("root");
+        assert!(crate::completion::installer_extract(&prefix).is_none());
+        crate::completion::retain_at(&prefix);
+        assert!(fs::symlink_metadata(prefix.join("registry-binding")).is_err());
+        println!("BIND_VERSION_OK");
+        return;
+    }
+    let base = work("two-version");
+    let _clean = Clean(base.clone());
+    let name = env!("CARGO_PKG_NAME");
+    let index = base.join("root/registry/src/index");
+    let current = index.join(dir_name());
+    let older = index.join(format!("{name}-0.0.1"));
+    fs::create_dir_all(&current).expect("current");
+    fs::create_dir_all(&older).expect("older");
+    let filter = format!(
+        "{}::two_version_names_on_one_inode_supply_nothing",
+        module_path!()
+            .strip_prefix("sim_lib_world::")
+            .expect("crate prefix")
+    );
+    let output = bind_child(&current, &older, &base, &filter, "SIM_WORLD_VERSION_INNER");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("BIND_VERSION_OK"), "{text}");
+}
+
+fn bind_child(
+    source: &Path,
+    dest: &Path,
+    base: &Path,
+    filter: &str,
+    flag: &str,
+) -> std::process::Output {
+    let exe = std::env::current_exe().expect("exe");
+    Command::new("bwrap")
+        .args([
+            "--die-with-parent",
+            "--unshare-user",
+            "--uid",
+            "0",
+            "--gid",
+            "0",
+            "--bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--bind",
+        ])
+        .arg(source)
+        .arg(dest)
+        .arg("--")
+        .arg(exe)
+        .arg("--exact")
+        .arg(filter)
+        .arg("--nocapture")
+        .env(flag, "1")
+        .env("SIM_WORLD_BIND_BASE", base)
+        .env_remove("SIM_WORLD_NATIVE_DIR")
+        .output()
+        .expect("bwrap")
+}
+
 fn conflict(kept: &Path, alias: &Path) {
     let left = fs::symlink_metadata(kept).expect("kept");
     let right = fs::symlink_metadata(alias).expect("alias");

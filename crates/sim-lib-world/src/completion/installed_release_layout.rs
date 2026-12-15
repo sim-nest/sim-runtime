@@ -6,7 +6,7 @@
 //! Layout facts for the installer extract and the binding read.
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::Command;
 
 use crate::completion::ReleaseObligation;
@@ -388,4 +388,85 @@ fn a_moved_lock_still_sees_the_destination_parent() {
     assert!(!body.contains(genuine), "{body}");
     drop(held);
     let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn an_unreadable_parent_binding_blocks_the_prefix_write() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let genuine = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("root");
+    fs::create_dir(&prefix).expect("prefix");
+    super::plant_binding(&hold, name, version, planted).expect("parent");
+    let path = hold.join("registry-binding");
+    let _mode = Unreadable::set(&path);
+    let err = super::plant_binding(&prefix, name, version, genuine).expect_err("hidden");
+    assert_eq!(err, "binding exists");
+    assert!(fs::symlink_metadata(prefix.join("registry-binding")).is_err());
+    drop(_mode);
+    let body = fs::read_to_string(&path).expect("parent");
+    assert!(body.contains(&format!("cksum {planted}")), "{body}");
+    assert!(!body.contains(genuine), "{body}");
+    let _ = fs::remove_dir_all(hold);
+}
+
+#[test]
+fn a_move_during_the_parent_check_still_blocks() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let genuine = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let hold = crate::converge::native_store::private_hold_dir();
+    let source = hold.join("a/root");
+    let dest_parent = hold.join("b");
+    fs::create_dir_all(&source).expect("source");
+    fs::create_dir(&dest_parent).expect("dest");
+    super::plant_binding(&dest_parent, name, version, planted).expect("plant");
+    let held = super::order::lock_directory(&source).expect("lock");
+    let live = dest_parent.join("root");
+    let from = source.clone();
+    let to = live.clone();
+    super::arm_parent_interrupt(Box::new(move || {
+        fs::rename(&from, &to).expect("move");
+    }));
+    let _clear = ClearInterrupt;
+    let err = super::commit_locked(&held, name, version, genuine).expect_err("blocked");
+    assert_eq!(err, "binding exists");
+    assert!(fs::symlink_metadata(live.join("registry-binding")).is_err());
+    let body = fs::read_to_string(dest_parent.join("registry-binding")).expect("plant");
+    assert!(body.contains(&format!("cksum {planted}")), "{body}");
+    assert!(!body.contains(genuine), "{body}");
+    drop(held);
+    let _ = fs::remove_dir_all(hold);
+}
+
+struct ClearInterrupt;
+
+impl Drop for ClearInterrupt {
+    fn drop(&mut self) {
+        super::clear_parent_interrupt();
+    }
+}
+
+struct Unreadable<'a> {
+    path: &'a std::path::Path,
+}
+
+impl<'a> Unreadable<'a> {
+    fn set(path: &'a std::path::Path) -> Self {
+        let mut perms = fs::metadata(path).expect("mode").permissions();
+        perms.set_mode(0o000);
+        fs::set_permissions(path, perms).expect("unreadable");
+        Self { path }
+    }
+}
+
+impl Drop for Unreadable<'_> {
+    fn drop(&mut self) {
+        let mut perms = fs::metadata(self.path).expect("mode").permissions();
+        perms.set_mode(0o600);
+        let _ = fs::set_permissions(self.path, perms);
+    }
 }

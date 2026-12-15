@@ -41,10 +41,10 @@ pub(crate) use installed_release::installer_extract;
 #[cfg(test)]
 pub(crate) use installed_release::plant_binding;
 #[cfg(test)]
+pub(crate) use installed_release::retain_at;
+#[cfg(test)]
 pub(crate) use installed_release::verified_release;
-pub(crate) use installed_release::{
-    installed_extract, installed_releases, installer_publication, retain_installed_binding,
-};
+pub(crate) use installed_release::{installed_from_exe, installed_releases, installer_publication};
 pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,

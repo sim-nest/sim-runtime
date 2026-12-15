@@ -50,3 +50,13 @@ pub(super) fn command_from_exe(
     let (known, in_bin) = flags(exe);
     command_datum(known, in_bin, installed, manifest)
 }
+
+pub(super) fn compiled_from(exe: &io::Result<PathBuf>) -> Result<Datum, crate::WorldError> {
+    let installed = crate::completion::installed_from_exe(exe);
+    let datum = command_from_exe(
+        exe,
+        installed.as_deref(),
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    );
+    crate::stage_one::note_if_open(datum)
+}

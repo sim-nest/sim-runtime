@@ -81,17 +81,25 @@ pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
     carry_binding(verified_release(&extract), &prefix)
 }
 
-pub(crate) fn installed_extract() -> Option<std::path::PathBuf> {
-    installer_extract(&install_prefix()?)
+pub(crate) fn installed_from_exe(
+    exe: &std::io::Result<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let prefix = prefix_from_exe(exe)?;
+    retain_at(&prefix);
+    installer_extract(&prefix)
 }
 
-fn install_prefix() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let bin = exe.parent()?;
+fn prefix_from_exe(exe: &std::io::Result<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    let path = exe.as_ref().ok()?;
+    let bin = path.parent()?;
     if bin.file_name().and_then(|name| name.to_str()) != Some("bin") {
         return None;
     }
     Some(bin.parent()?.to_path_buf())
+}
+
+fn install_prefix() -> Option<std::path::PathBuf> {
+    prefix_from_exe(&std::env::current_exe())
 }
 
 pub(crate) fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -186,11 +194,8 @@ pub(crate) fn retain_registry_binding(
 /// The binary's parent directory is named `bin`. The checksum is the
 /// registry observation for the installed extract's name and version.
 /// A missing extract writes nothing. A failed observation writes nothing.
-pub(crate) fn retain_installed_binding() {
-    let Some(prefix) = install_prefix() else {
-        return;
-    };
-    let Some(extract) = installer_extract(&prefix) else {
+pub(crate) fn retain_at(prefix: &std::path::Path) {
+    let Some(extract) = installer_extract(prefix) else {
         return;
     };
     let Some(dir_name) = extract.file_name().and_then(|name| name.to_str()) else {
@@ -199,7 +204,7 @@ pub(crate) fn retain_installed_binding() {
     let Some(version) = package_dir(dir_name) else {
         return;
     };
-    let _ = retain_registry_binding(prefix.as_path(), env!("CARGO_PKG_NAME"), version);
+    let _ = retain_registry_binding(prefix, env!("CARGO_PKG_NAME"), version);
 }
 
 fn store_binding(
@@ -230,6 +235,10 @@ fn commit_locked(
         order::NameKind::Directory => return Err("binding exists"),
         order::NameKind::Other => order::unlink_name(held, BINDING_TEMP)?,
     }
+    if let Some(reason) = kept_locked(held, name, version) {
+        return Err(reason);
+    }
+    interrupt_parent_check();
     if let Some(reason) = kept_locked(held, name, version) {
         return Err(reason);
     }
@@ -336,8 +345,8 @@ fn binding_candidates(prefix: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 fn kept_locked(held: &std::os::fd::OwnedFd, name: &str, version: &str) -> Option<&'static str> {
     match read_binding_at(held, BINDING_FILE) {
-        BindingRead::Missing => match live_directory(held) {
-            Ok(live) => parent_blocks(&live, name, version),
+        BindingRead::Missing => match open_parent(held) {
+            Ok(parent) => parent_decision(&parent, name, version),
             Err(()) => Some("binding root"),
         },
         BindingRead::One(binding)
@@ -349,18 +358,23 @@ fn kept_locked(held: &std::os::fd::OwnedFd, name: &str, version: &str) -> Option
     }
 }
 
-fn live_directory(held: &std::os::fd::OwnedFd) -> Result<std::path::PathBuf, ()> {
-    let raw = std::os::fd::AsRawFd::as_raw_fd(held);
-    std::fs::read_link(format!("/proc/self/fd/{raw}")).map_err(|_| ())
+fn open_parent(held: &std::os::fd::OwnedFd) -> Result<std::os::fd::OwnedFd, ()> {
+    rustix::fs::openat(
+        held,
+        "..",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| ())
 }
 
-fn parent_blocks(root: &std::path::Path, name: &str, version: &str) -> Option<&'static str> {
-    let parent = root.parent()?;
-    let path = parent.join(BINDING_FILE);
-    if path == root.join(BINDING_FILE) {
-        return None;
-    }
-    match read_binding(&path) {
+fn parent_decision(
+    parent: &std::os::fd::OwnedFd,
+    name: &str,
+    version: &str,
+) -> Option<&'static str> {
+    match read_binding_at(parent, BINDING_FILE) {
+        BindingRead::Refuse => Some("binding exists"),
         BindingRead::One(binding)
             if binding.name == name && !order::supersedes(version, &binding.version) =>
         {
@@ -368,6 +382,33 @@ fn parent_blocks(root: &std::path::Path, name: &str, version: &str) -> Option<&'
         }
         _ => None,
     }
+}
+
+fn interrupt_parent_check() {
+    #[cfg(test)]
+    PARENT_INTERRUPT.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+#[cfg(test)]
+thread_local! {
+    static PARENT_INTERRUPT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn arm_parent_interrupt(hook: Box<dyn FnOnce()>) {
+    PARENT_INTERRUPT.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+pub(super) fn clear_parent_interrupt() {
+    PARENT_INTERRUPT.with(|slot| {
+        slot.borrow_mut().take();
+    });
 }
 
 fn read_binding_at(dir: &std::os::fd::OwnedFd, name: &str) -> BindingRead {

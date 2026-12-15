@@ -102,6 +102,9 @@ pub(super) fn same_extract(found: Option<&Path>, candidate: &Path) -> bool {
     let Some(found) = found else {
         return false;
     };
+    if found.file_name() != candidate.file_name() {
+        return false;
+    }
     let Ok(left) = std::fs::metadata(found) else {
         return false;
     };

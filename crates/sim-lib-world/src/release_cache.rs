@@ -85,18 +85,40 @@ fn sibling_registry_srcs(install: Option<&Path>) -> Result<Vec<PathBuf>, &'stati
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|_| "bound")?;
-        if entry.file_name() == "cargo-home" {
+        if entry.file_name() == "cargo-home" || !entry_dir(&entry)? {
             continue;
         }
         let child = entry.path().join("registry").join("src");
-        match std::fs::symlink_metadata(&child) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Err("bound"),
-            Ok(meta) if !meta.file_type().is_dir() => continue,
-            Ok(_) => found.push(child),
+        if scan_dir(&child, true)? {
+            found.push(child);
         }
     }
     Ok(found)
+}
+
+fn entry_dir(entry: &std::fs::DirEntry) -> Result<bool, &'static str> {
+    Ok(entry.file_type().map_err(|_| "bound")?.is_dir())
+}
+
+fn probe_skips(kind: std::io::ErrorKind) -> bool {
+    kind == std::io::ErrorKind::NotFound || kind == std::io::ErrorKind::NotADirectory
+}
+
+fn scan_dir(path: &Path, follow_symlink: bool) -> Result<bool, &'static str> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if probe_skips(error.kind()) => Ok(false),
+        Err(_) => Err("bound"),
+        Ok(meta) if meta.file_type().is_dir() => Ok(true),
+        Ok(meta) if follow_symlink && meta.file_type().is_symlink() => {
+            match std::fs::metadata(path) {
+                Ok(target) if target.is_dir() => Ok(true),
+                Ok(_) => Ok(false),
+                Err(error) if probe_skips(error.kind()) => Ok(false),
+                Err(_) => Err("bound"),
+            }
+        }
+        Ok(_) => Ok(false),
+    }
 }
 
 fn push_same_inode(
@@ -182,15 +204,12 @@ fn push_bin_caches(
     let entries = std::fs::read_dir(install).map_err(|_| "bound")?;
     for entry in entries {
         let entry = entry.map_err(|_| "bound")?;
-        if entry.file_name() == "cargo-home" {
+        if entry.file_name() == "cargo-home" || !entry_dir(&entry)? {
             continue;
         }
         let bin = entry.path().join("bin");
-        match std::fs::symlink_metadata(&bin) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return Err("bound"),
-            Ok(meta) if !meta.file_type().is_dir() => continue,
-            Ok(_) => {}
+        if !scan_dir(&bin, false)? {
+            continue;
         }
         let cache = entry
             .path()
@@ -464,6 +483,24 @@ mod tests {
         drop(_guard);
         assert_eq!(gap_reason(&row), "bound");
         assert!(!crate::command_steps::render(&row).contains(&digest));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_regular_file_beside_the_install_root_keeps_the_archive() {
+        let (base, _alias, digest) = stage("file-sibling");
+        fs::write(base.join("document.txt"), b"document").expect("file");
+        let extract = base
+            .join("cargo-home/registry/src/index.crates.io-test")
+            .join(format!(
+                "{}-{}",
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION")
+            ));
+        let rows = crate::completion::verified_release(&extract);
+        assert_eq!(rows.len(), 1, "a regular file hid the archive");
+        assert_eq!(rows[0].source_release, digest);
+        assert!(!rows[0].registry_published);
         let _ = fs::remove_dir_all(base);
     }
 

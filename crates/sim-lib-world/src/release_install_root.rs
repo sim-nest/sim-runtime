@@ -114,3 +114,61 @@ fn an_unresolved_install_does_not_read_a_readable_extract() {
             .expect("base"),
     );
 }
+
+#[test]
+fn one_executable_result_selects_the_extract_and_the_gap() {
+    let failed = super::place::compiled_from(&Err(std::io::Error::other("lookup"))).expect("gap");
+    let failed_text = crate::command_steps::render(&failed);
+    assert!(
+        failed_text.contains("world/release-install-gap-v1"),
+        "{failed_text}"
+    );
+    assert!(failed_text.contains("absent"), "{failed_text}");
+    assert!(
+        !failed_text.contains("world/release-install-v1"),
+        "{failed_text}"
+    );
+    let (base, digest) = planted_prefix("one-lookup");
+    let exe = Ok(base.join("bin").join("sim"));
+    let row = super::place::compiled_from(&exe).expect("row");
+    let text = crate::command_steps::render(&row);
+    assert!(text.contains("world/release-install-v1"), "{text}");
+    assert!(text.contains(&digest), "{text}");
+    let _ = fs::remove_dir_all(base);
+}
+
+fn planted_prefix(label: &str) -> (PathBuf, String) {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let dir_name = format!("{name}-{version}");
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/lc11-release-root")
+        .join(label);
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(base.join("bin")).expect("bin");
+    let index = base.join("registry/src/index.crates.io-test");
+    let extract = index.join(&dir_name);
+    fs::create_dir_all(extract.join("src")).expect("extract");
+    let body = b"pub fn installed() {}\n";
+    let manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"{version}\"\n\n[dependencies]\nfoo = {{ version = \"9.9.9\" }}\n"
+    );
+    fs::write(extract.join("Cargo.toml"), &manifest).expect("manifest");
+    fs::write(extract.join("src/lib.rs"), body).expect("lib");
+    let archive = super::crate_pack::gzip_tar(
+        name,
+        version,
+        &[("Cargo.toml", manifest.as_bytes()), ("src/lib.rs", body)],
+    );
+    let digest = sha256(&archive);
+    let files = format!(
+        "{{\"files\":{{\"Cargo.toml\":\"{}\",\"src/lib.rs\":\"{}\"}},\"package\":\"{digest}\"}}",
+        sha256(manifest.as_bytes()),
+        sha256(body)
+    );
+    fs::write(extract.join(".cargo-checksum.json"), files).expect("checksum");
+    let cache = base.join("registry/cache/index.crates.io-test");
+    fs::create_dir_all(&cache).expect("cache");
+    fs::write(cache.join(format!("{dir_name}.crate")), archive).expect("crate");
+    (base, digest)
+}
