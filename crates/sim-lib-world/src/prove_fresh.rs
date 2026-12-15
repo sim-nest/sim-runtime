@@ -277,7 +277,8 @@ input provider/widget observed widget-body
             "pin-release-commit bramble provider/shade observed shade-next",
         )
         .expect("succession");
-        let succession = crate::command::render(&record);
+        // The fresh pair has neither the first-store count nor the seal count.
+        let succession = super::super::render_succession_without_counts(record, &["land", "seal"]);
         let id = quoted(&succession, "change-id");
         let project = quoted(&succession, "project");
         let change = quoted(&succession, "change");

@@ -75,6 +75,26 @@ pub mod stage_evidence;
 /// CLI verb contributed by this loaded library.
 pub const PROVE_VERB: &str = "prove";
 
+/// Render a partial succession observation for claim-isolation tests.
+#[cfg(test)]
+fn render_succession_without_counts(mut record: Datum, omitted: &[&str]) -> String {
+    let Datum::Node { tag, fields } = &mut record else {
+        panic!("expected a succession record");
+    };
+    assert_eq!(tag.as_qualified_str(), "world/succession-v1");
+    for &count in omitted {
+        let index = fields
+            .iter()
+            .position(|(name, _)| name.as_qualified_str() == count)
+            .unwrap_or_else(|| panic!("missing succession count {count}"));
+        assert!(
+            matches!(fields.remove(index).1, Datum::Number(_)),
+            "{count}"
+        );
+    }
+    crate::command::render(&record)
+}
+
 /// Loadable proof command library.
 #[derive(Clone)]
 pub struct ProveCommandLib {
