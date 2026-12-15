@@ -357,6 +357,109 @@ fn two_version_names_on_one_inode_supply_nothing() {
     assert!(text.contains("BIND_VERSION_OK"), "{text}");
 }
 
+#[test]
+fn a_file_named_cargo_home_keeps_the_root_archive() {
+    let base = work("cargo-home-file");
+    let _clean = Clean(base.clone());
+    let index = base.join("root/registry/src/index.crates.io-test");
+    let plant = plant_pkg(&index);
+    write_cache(&index, &plant.archive);
+    fs::write(base.join("cargo-home"), b"not-a-home").expect("file");
+    let found = crate::completion::installer_extract(base.join("root").as_path()).expect("extract");
+    assert_eq!(found, plant.pkg);
+    let rows = crate::completion::verified_release(&found);
+    assert_eq!(rows.len(), 1, "the file hid the archive");
+    assert_eq!(rows[0].source_release, plant.digest);
+    assert_eq!(rows[0].version, env!("CARGO_PKG_VERSION"));
+    assert!(!rows[0].registry_published);
+    let gaps = crate::completion::release_claim_gaps(&rows);
+    assert!(gaps.iter().all(|gap| gap.reason != "release-missing"));
+}
+
+#[test]
+fn a_registry_file_beside_a_real_bin_keeps_the_archive() {
+    let base = work("registry-file");
+    let _clean = Clean(base.clone());
+    let index = base.join("cargo-home/registry/src/index.crates.io-test");
+    let plant = plant_pkg(&index);
+    write_cache(&index, &plant.archive);
+    fs::create_dir_all(base.join("side/bin")).expect("bin");
+    fs::write(base.join("side/registry"), b"not-a-registry").expect("registry");
+    let rows = crate::completion::verified_release(&plant.pkg);
+    assert_eq!(rows.len(), 1, "the sibling file discarded the archive");
+    assert_eq!(rows[0].source_release, plant.digest);
+    assert_eq!(rows[0].name, env!("CARGO_PKG_NAME"));
+    assert!(!rows[0].registry_published);
+    let gaps = crate::completion::release_claim_gaps(&rows);
+    assert!(gaps.iter().all(|gap| gap.reason != "release-missing"));
+}
+
+#[test]
+fn a_linked_index_name_keeps_the_conflicting_archive() {
+    let base = work("linked-index");
+    let _clean = Clean(base.clone());
+    let src = base.join("cargo-home/registry/src");
+    let index_a = src.join("index-a");
+    let plant = plant_pkg(&index_a);
+    write_cache(&index_a, &plant.archive);
+    let index_b = src.join("index-b");
+    std::os::unix::fs::symlink(&index_a, &index_b).expect("index link");
+    write_cache(&index_b, b"not-the-archive");
+    let row = super::super::record(&plant.pkg);
+    assert_eq!(reason(&row), "checksum-mismatch");
+    assert!(crate::completion::verified_release(&plant.pkg).is_empty());
+}
+
+#[test]
+fn a_prerelease_name_on_one_inode_supplies_nothing() {
+    if std::env::var_os("SIM_WORLD_PRERELEASE_INNER").is_some() {
+        let base = PathBuf::from(std::env::var("SIM_WORLD_BIND_BASE").expect("base"));
+        let name = env!("CARGO_PKG_NAME");
+        let index = base.join("root/registry/src/index");
+        let current = index.join(dir_name());
+        let preview = index.join(format!("{name}-0.1.38-rc.1"));
+        let left = fs::symlink_metadata(&current).expect("current");
+        let right = fs::symlink_metadata(&preview).expect("preview");
+        assert_eq!(left.dev(), right.dev());
+        assert_eq!(left.ino(), right.ino());
+        assert_ne!(current.file_name(), preview.file_name());
+        let prefix = base.join("root");
+        assert!(crate::completion::installer_extract(&prefix).is_none());
+        crate::completion::retain_at(&prefix);
+        assert!(fs::symlink_metadata(prefix.join("registry-binding")).is_err());
+        println!("BIND_PRERELEASE_OK");
+        return;
+    }
+    let base = work("prerelease-inode");
+    let _clean = Clean(base.clone());
+    let name = env!("CARGO_PKG_NAME");
+    let index = base.join("root/registry/src/index");
+    let current = index.join(dir_name());
+    let preview = index.join(format!("{name}-0.1.38-rc.1"));
+    fs::create_dir_all(&current).expect("current");
+    fs::create_dir_all(&preview).expect("preview");
+    let filter = format!(
+        "{}::a_prerelease_name_on_one_inode_supplies_nothing",
+        module_path!()
+            .strip_prefix("sim_lib_world::")
+            .expect("crate prefix")
+    );
+    let output = bind_child(
+        &current,
+        &preview,
+        &base,
+        &filter,
+        "SIM_WORLD_PRERELEASE_INNER",
+    );
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("BIND_PRERELEASE_OK"), "{text}");
+}
+
 fn bind_child(
     source: &Path,
     dest: &Path,

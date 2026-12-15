@@ -104,6 +104,22 @@ fn probe_skips(kind: std::io::ErrorKind) -> bool {
     kind == std::io::ErrorKind::NotFound || kind == std::io::ErrorKind::NotADirectory
 }
 
+fn linked_dir(entry: &std::fs::DirEntry) -> Result<bool, &'static str> {
+    let kind = entry.file_type().map_err(|_| "bound")?;
+    if kind.is_dir() {
+        return Ok(true);
+    }
+    if !kind.is_symlink() {
+        return Ok(false);
+    }
+    match std::fs::metadata(entry.path()) {
+        Ok(target) if target.is_dir() => Ok(true),
+        Ok(_) => Ok(false),
+        Err(error) if probe_skips(error.kind()) => Ok(false),
+        Err(_) => Err("bound"),
+    }
+}
+
 fn scan_dir(path: &Path, follow_symlink: bool) -> Result<bool, &'static str> {
     match std::fs::symlink_metadata(path) {
         Err(error) if probe_skips(error.kind()) => Ok(false),
@@ -133,12 +149,12 @@ fn push_same_inode(
     }
     let entries = match std::fs::read_dir(src) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if probe_skips(error.kind()) => return Ok(()),
         Err(_) => return Err("bound"),
     };
     for entry in entries {
         let entry = entry.map_err(|_| "bound")?;
-        if !entry.file_type().map_err(|_| "bound")?.is_dir() {
+        if !linked_dir(&entry)? {
             continue;
         }
         let package = entry.path().join(dir_name);
@@ -211,6 +227,9 @@ fn push_bin_caches(
         if !scan_dir(&bin, false)? {
             continue;
         }
+        if !scan_dir(&entry.path().join("registry"), false)? {
+            continue;
+        }
         let cache = entry
             .path()
             .join("registry")
@@ -228,7 +247,7 @@ fn choose(paths: &[PathBuf]) -> Result<PathBuf, &'static str> {
     let mut chosen: Option<(PathBuf, u64, u64)> = None;
     for path in paths {
         match std::fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if probe_skips(error.kind()) => {}
             Err(_) => return Err("bound"),
             Ok(meta) if !meta.file_type().is_file() => return Err("escape"),
             Ok(meta) => {

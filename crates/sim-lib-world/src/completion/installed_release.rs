@@ -15,6 +15,7 @@
 
 use std::io::Read;
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 
 use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use rustix::io::Errno;
@@ -81,12 +82,17 @@ pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
     carry_binding(verified_release(&extract), &prefix)
 }
 
+/// One executable result selects one extract.
+///
+/// Binding retention uses that directory's version. A later scan must not
+/// retain one version and return another path.
 pub(crate) fn installed_from_exe(
     exe: &std::io::Result<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
     let prefix = prefix_from_exe(exe)?;
-    retain_at(&prefix);
-    installer_extract(&prefix)
+    let extract = installer_extract(&prefix)?;
+    retain_selected(&prefix, &extract);
+    Some(extract)
 }
 
 fn prefix_from_exe(exe: &std::io::Result<std::path::PathBuf>) -> Option<std::path::PathBuf> {
@@ -103,6 +109,8 @@ fn install_prefix() -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    EXTRACT_CALLS.with(|cell| cell.set(cell.get().saturating_add(1)));
     let mut roots = vec![prefix.join("registry").join("src")];
     if let Some(install) = prefix.parent() {
         let split = install.join("cargo-home").join("registry").join("src");
@@ -125,20 +133,33 @@ pub(crate) fn installer_extract(prefix: &std::path::Path) -> Option<std::path::P
     found
 }
 
-fn package_dir(dir_name: &str) -> Option<&str> {
+fn package_label(dir_name: &str) -> Option<&str> {
     let version = dir_name
         .strip_prefix(env!("CARGO_PKG_NAME"))?
         .strip_prefix('-')?;
+    version
+        .starts_with(|byte: char| byte.is_ascii_digit())
+        .then_some(version)
+}
+
+fn package_dir(dir_name: &str) -> Option<&str> {
+    let version = package_label(dir_name)?;
     order::ranked(version).then_some(version)
 }
 
 fn extracts_named(src: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     let entries = match std::fs::read_dir(src) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.kind() == std::io::ErrorKind::NotADirectory =>
+        {
+            return Some(Vec::new());
+        }
         Err(_) => return None,
     };
     let mut found = Vec::new();
+    let mut seen: Vec<(u64, u64, String)> = Vec::new();
     for entry in entries {
         let entry = entry.ok()?;
         let kind = entry.file_type().ok()?;
@@ -152,13 +173,27 @@ fn extracts_named(src: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
             let Some(dir_name) = file_name.to_str() else {
                 continue;
             };
-            if package_dir(dir_name).is_none() {
+            if package_label(dir_name).is_none() {
                 continue;
             }
             if !child.file_type().ok()?.is_dir() {
                 return None;
             }
-            found.push(child.path());
+            let meta = std::fs::symlink_metadata(child.path()).ok()?;
+            if !meta.file_type().is_dir() {
+                return None;
+            }
+            let dev = meta.dev();
+            let ino = meta.ino();
+            if seen.iter().any(|(prior_dev, prior_ino, prior_name)| {
+                *prior_dev == dev && *prior_ino == ino && prior_name != dir_name
+            }) {
+                return None;
+            }
+            seen.push((dev, ino, dir_name.to_owned()));
+            if package_dir(dir_name).is_some() {
+                found.push(child.path());
+            }
         }
     }
     Some(found)
@@ -195,10 +230,15 @@ pub(crate) fn retain_registry_binding(
 /// The binary's parent directory is named `bin`. The checksum is the
 /// registry observation for the installed extract's name and version.
 /// A missing extract writes nothing. A failed observation writes nothing.
+#[cfg(test)]
 pub(crate) fn retain_at(prefix: &std::path::Path) {
     let Some(extract) = installer_extract(prefix) else {
         return;
     };
+    retain_selected(prefix, &extract);
+}
+
+fn retain_selected(prefix: &std::path::Path, extract: &std::path::Path) {
     let Some(dir_name) = extract.file_name().and_then(|name| name.to_str()) else {
         return;
     };
@@ -398,6 +438,12 @@ fn interrupt_parent_check() {
 thread_local! {
     static PARENT_INTERRUPT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    static EXTRACT_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_extract_calls() -> u32 {
+    EXTRACT_CALLS.with(|cell| cell.replace(0))
 }
 
 #[cfg(test)]

@@ -470,3 +470,46 @@ impl Drop for Unreadable<'_> {
         let _ = fs::set_permissions(self.path, perms);
     }
 }
+
+#[test]
+fn one_selection_returns_the_extract_it_binds() {
+    let name = env!("CARGO_PKG_NAME");
+    let version = env!("CARGO_PKG_VERSION");
+    let hold = crate::converge::native_store::private_hold_dir();
+    let prefix = hold.join("root");
+    let dir_name = format!("{name}-{version}");
+    let extract = prefix
+        .join("registry/src/index.crates.io-test")
+        .join(&dir_name);
+    fs::create_dir_all(&extract).expect("extract");
+    fs::create_dir_all(prefix.join("bin")).expect("bin");
+    let _ = super::take_extract_calls();
+    let exe = std::io::Result::Ok(prefix.join("bin/sim"));
+    let found = super::installed_from_exe(&exe).expect("extract");
+    assert_eq!(super::take_extract_calls(), 1);
+    assert_eq!(found, extract);
+    let binding = prefix.join("registry-binding");
+    if fs::symlink_metadata(&binding).is_ok() {
+        let body = fs::read_to_string(&binding).expect("binding");
+        assert!(body.contains(&format!("name {name}")), "{body}");
+        assert!(body.contains(&format!("version {version}")), "{body}");
+        let rows = super::carry_binding(vec![obligation(&observe_line(&body))], &prefix);
+        assert!(
+            rows[0].registry_published,
+            "the selected archive was not credited"
+        );
+    }
+    let planted = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let _ = fs::remove_file(&binding);
+    super::plant_binding(&prefix, name, version, planted).expect("plant");
+    let rows = super::carry_binding(vec![obligation(planted)], &prefix);
+    assert!(!rows[0].registry_published, "a planted digest published");
+    let _ = fs::remove_dir_all(hold);
+}
+
+fn observe_line(body: &str) -> String {
+    body.lines()
+        .find_map(|line| line.strip_prefix("cksum "))
+        .expect("cksum")
+        .to_owned()
+}
