@@ -27,7 +27,7 @@ mod cache;
 mod package;
 #[path = "release_install_place.rs"]
 mod place;
-pub(crate) use package::compile_inputs;
+pub(crate) use package::{compile_inputs, verified_package};
 
 #[cfg(test)]
 #[path = "release_index.rs"]
@@ -62,7 +62,7 @@ pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
 }
 
 pub(crate) fn record(extract: &Path) -> Datum {
-    match package::verify(extract) {
+    match verified_package(extract) {
         Ok(verified) => success(&verified),
         Err(reason) => gap(reason),
     }
@@ -279,16 +279,13 @@ fn sha256(bytes: &[u8]) -> String {
     out
 }
 
-fn success(verified: &(String, String, String, bool)) -> Datum {
-    let mut fields = vec![
-        ("name", verified.0.clone()),
-        ("observed-sha256", verified.2.clone()),
-        ("recorded-sha256", verified.2.clone()),
-        ("version", verified.1.clone()),
+fn success(verified: &package::Package) -> Datum {
+    let fields = vec![
+        ("name", verified.name.clone()),
+        ("observed-sha256", verified.checksum.clone()),
+        ("recorded-sha256", verified.checksum.clone()),
+        ("version", verified.version.clone()),
     ];
-    if verified.3 {
-        fields.push(("index-cksum", verified.2.clone()));
-    }
     node("release-install-v1", fields)
 }
 

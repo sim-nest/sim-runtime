@@ -17,17 +17,24 @@ use super::{
 #[path = "package_fingerprint.rs"]
 mod fingerprint;
 
-pub(super) fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str> {
-    let package = verified_package(extract)?;
-    // Publication requires a separate registry observation.
-    Ok((package.name, package.version, package.checksum, false))
+pub(crate) struct Package {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) checksum: String,
+    files: BTreeMap<String, Vec<u8>>,
 }
 
-struct Package {
-    name: String,
-    version: String,
-    checksum: String,
-    files: BTreeMap<String, Vec<u8>>,
+impl Package {
+    pub(crate) fn matches_build(&self, expected: &str) -> bool {
+        !expected.is_empty()
+            && self.name == env!("CARGO_PKG_NAME")
+            && self.version == env!("CARGO_PKG_VERSION")
+            && fingerprint::digest(
+                self.files
+                    .iter()
+                    .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
+            ) == expected
+    }
 }
 
 /// Read files for the nested compiler only from the package this binary built.
@@ -36,19 +43,10 @@ pub(crate) fn compile_inputs(
     fingerprint: &str,
 ) -> Option<BTreeMap<String, Vec<u8>>> {
     let package = verified_package(extract).ok()?;
-    let digest = fingerprint::digest(
-        package
-            .files
-            .iter()
-            .map(|(name, bytes)| (name.as_str(), bytes.as_slice())),
-    );
-    (package.name == env!("CARGO_PKG_NAME")
-        && package.version == env!("CARGO_PKG_VERSION")
-        && digest == fingerprint)
-        .then_some(package.files)
+    package.matches_build(fingerprint).then_some(package.files)
 }
 
-fn verified_package(extract: &Path) -> Result<Package, &'static str> {
+pub(crate) fn verified_package(extract: &Path) -> Result<Package, &'static str> {
     let meta = fs::symlink_metadata(extract).map_err(|_| "absent")?;
     if !meta.file_type().is_dir() {
         return Err("escape");

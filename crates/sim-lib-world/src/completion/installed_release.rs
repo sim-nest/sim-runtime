@@ -21,45 +21,41 @@ use rustix::fs::{FileType, Mode, OFlags, fstat, open};
 use rustix::io::Errno;
 
 use sha2::{Digest, Sha256};
-use sim_kernel::{Datum, Symbol};
 
 use super::ReleaseObligation;
 
 #[path = "installed_release_order.rs"]
 mod order;
 
-/// Checksum of an extract this process just hashed, or nothing.
-pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligation> {
-    let datum = crate::release::record(extract);
-    let Some(fields) = node_fields(&datum, "world/release-install-v1") else {
-        return Vec::new();
-    };
-    let Some(name) = text(fields, "name") else {
-        return Vec::new();
-    };
-    let Some(version) = text(fields, "version") else {
-        return Vec::new();
-    };
-    let Some(recorded) = hash_field(fields, "recorded-sha256") else {
-        return Vec::new();
-    };
-    let Some(observed) = hash_field(fields, "observed-sha256") else {
-        return Vec::new();
-    };
-    if name != env!("CARGO_PKG_NAME") || recorded != observed || recorded == package_line_digest() {
-        return Vec::new();
+/// The verified archive and its relationship to the running World come from
+/// one read. Archive presence alone carries no publication credit.
+fn inspected_release(
+    extract: &std::path::Path,
+    fingerprint: &str,
+) -> Option<(ReleaseObligation, bool)> {
+    let package = crate::release::verified_package(extract).ok()?;
+    if package.name != env!("CARGO_PKG_NAME") || package.checksum == package_line_digest() {
+        return None;
     }
-    vec![ReleaseObligation {
-        name: name.clone(),
-        registry_published: index_cksum_matches(fields, &recorded),
-        source_release: recorded,
-        version,
-        order: 0,
-    }]
+    let matches_build = package.matches_build(fingerprint);
+    Some((
+        ReleaseObligation {
+            name: package.name,
+            registry_published: false,
+            source_release: package.checksum,
+            version: package.version,
+            order: 0,
+        },
+        matches_build,
+    ))
 }
 
-fn index_cksum_matches(fields: &[(Symbol, Datum)], recorded: &str) -> bool {
-    text(fields, "index-cksum").as_deref() == Some(recorded)
+#[cfg(test)]
+pub(crate) fn verified_release(extract: &std::path::Path) -> Vec<ReleaseObligation> {
+    inspected_release(extract, "")
+        .into_iter()
+        .map(|(row, _)| row)
+        .collect()
 }
 
 /// Release row for the running World version in the installer extract.
@@ -79,9 +75,19 @@ pub(crate) fn installer_publication() -> Vec<ReleaseObligation> {
     let Some(extract) = installer_extract(&prefix) else {
         return Vec::new();
     };
-    let mut releases = verified_release(&extract);
-    releases.retain(|release| release.version == env!("CARGO_PKG_VERSION"));
-    carry_binding(releases, &prefix)
+    let Some((release, matches_build)) =
+        inspected_release(&extract, env!("SIM_WORLD_PACKAGED_SOURCE"))
+    else {
+        return Vec::new();
+    };
+    if release.version != env!("CARGO_PKG_VERSION") {
+        return Vec::new();
+    }
+    if matches_build {
+        carry_binding(vec![release], &prefix)
+    } else {
+        vec![release]
+    }
 }
 
 /// One executable result selects one extract.
@@ -589,34 +595,6 @@ fn sha256(bytes: &[u8]) -> String {
         out.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
     out
-}
-
-fn hash_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    let text = text(fields, name)?;
-    is_cksum(&text).then_some(text)
-}
-
-fn text(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
-    let mut found = None;
-    for (symbol, value) in fields {
-        if symbol.as_qualified_str() != name {
-            continue;
-        }
-        let Datum::String(text) = value else {
-            return None;
-        };
-        if found.replace(text.clone()).is_some() {
-            return None;
-        }
-    }
-    found
-}
-
-fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
-    match record {
-        Datum::Node { tag: found, fields } if found.as_qualified_str() == tag => Some(fields),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

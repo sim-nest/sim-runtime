@@ -40,10 +40,10 @@ fn a_fresh_process_admits_the_installer_prefix() {
     // unpublished-git-source for both layouts. A different checksum leaves
     // unpublished-git-source and still omits release-missing.
     // claim-unproved stays. claim 21 support-10 stays. Removing the
-    // binding and both registry trees emits release-missing. A genuine
-    // published archive, written by release-install, omits
-    // unpublished-git-source and release-missing. The same archive with
-    // the checksum file removed still omits both. A previous-version
+    // binding and both registry trees emits release-missing. Only a
+    // published archive whose source built this binary can discharge the
+    // release. A same-version archive with different bytes stays uncredited
+    // with or without the installer checksum file. A previous-version
     // binding is replaced. A planted current-version digest stays.
     // An older binding beside the install root does not hide the binding
     // release-install writes for root/bin. An older writer does not replace
@@ -129,13 +129,15 @@ fn a_fresh_process_admits_the_installer_prefix() {
     fs::remove_file(prefix.join("registry-binding")).expect("older binding");
     let version = crate::completion::published_fixture(env!("CARGO_PKG_VERSION"));
     let matching = version == env!("CARGO_PKG_VERSION");
-    let archive_credit = if matching {
+    let archive = fetch_published_crate(version);
+    let fixture_source = plant_published(&prefix.join("registry"), version, &archive);
+    let archive_credit = if !matching {
+        Credit::Missing
+    } else if fixture_source == env!("SIM_WORLD_PACKAGED_SOURCE") {
         Credit::Published
     } else {
-        Credit::Missing
+        Credit::Unpublished
     };
-    let archive = fetch_published_crate(version);
-    plant_published(&prefix.join("registry"), version, &archive);
     let published = spawn(&copied, &prefix, &doc_path, "published");
     expect_mode(&published, "published", archive_credit);
     fs::remove_file(prefix.join("registry-binding")).expect("published binding");
@@ -403,14 +405,22 @@ fn fetch_published_crate(version: &str) -> Vec<u8> {
     body
 }
 
-fn plant_published(registry: &Path, version: &str, archive: &[u8]) {
+fn plant_published(registry: &Path, version: &str, archive: &[u8]) -> String {
     let name = env!("CARGO_PKG_NAME");
     let members = crate::release::archive_members(archive, name, version).expect("members");
     assert!(!members.is_empty());
     let index = "index.crates.io-test";
     let dir_name = format!("{name}-{version}");
     let extract = registry.join("src").join(index).join(&dir_name);
+    // Derive the expected source from the fetched archive before the
+    // installed caller opens the fixture or observes a registry binding.
+    let mut source = Sha256::new();
+    source.update(b"sim-world-package-source-v1\0");
     for (rel, bytes) in &members {
+        source.update((rel.len() as u64).to_be_bytes());
+        source.update(rel.as_bytes());
+        source.update((bytes.len() as u64).to_be_bytes());
+        source.update(bytes);
         assert!(
             !rel.contains('"') && !rel.contains('\\'),
             "member path {rel}"
@@ -437,6 +447,7 @@ fn plant_published(registry: &Path, version: &str, archive: &[u8]) {
     let cache = registry.join("cache").join(index);
     fs::create_dir_all(&cache).expect("cache");
     fs::write(cache.join(format!("{dir_name}.crate")), archive).expect("crate");
+    format!("{:x}", source.finalize())
 }
 
 fn release_line(datum: &sim_kernel::Datum) -> String {
