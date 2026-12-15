@@ -50,13 +50,16 @@ pub(crate) fn complete_retained(
     state: &RebuiltExecution,
     evidence: &EvidenceCatalog,
     checks: &CheckerCatalog,
-    transfers: &[AuthorityTransfer],
-    stages: Option<&NativeStageProof>,
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
-    let issued = issued_stages(evidence, stages)?;
+    let issued = issued_stages(evidence, None)?;
+    let transfers = crate::stage_one::installed_transfer::recorded(
+        &evidence.final_world.value,
+        !state.artifacts.is_empty(),
+        issued.as_ref(),
+    );
     let cleanup = evidence.cleanup.clone();
     derive_owned(
-        selected, state, evidence, checks, transfers, issued, cleanup,
+        selected, state, evidence, checks, &transfers, issued, cleanup,
     )
 }
 

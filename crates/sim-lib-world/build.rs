@@ -36,6 +36,7 @@ mod tree;
 const ROOT_PACKAGE: &str = "sim-lib-world";
 
 fn main() {
+    capture_cargo();
     let empty = sha256::sha256(b"");
     let abc = sha256::sha256(b"abc");
     assert_eq!(
@@ -537,6 +538,24 @@ fn origin_of(source: &str) -> &'static str {
     } else {
         "path"
     }
+}
+
+/// The installed transfer observer can identify this executable by content
+/// after installation. Its build-machine path is not a runtime input.
+fn capture_cargo() {
+    use sha2::{Digest, Sha256};
+
+    let path = PathBuf::from(env_var("CARGO"));
+    let mut cargo = fs::File::open(&path).expect("open the Cargo running this build");
+    let mut hash = Sha256::new();
+    let length = std::io::copy(&mut cargo, &mut hash).expect("read the Cargo executable");
+    println!("cargo:rerun-if-env-changed=CARGO");
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rustc-env=SIM_WORLD_CARGO_LENGTH={length}");
+    println!(
+        "cargo:rustc-env=SIM_WORLD_CARGO_SHA256={:x}",
+        hash.finalize()
+    );
 }
 
 fn toolchain() -> (String, String, String) {

@@ -14,13 +14,13 @@
 //! document does not replace that bond. Support edges are read and
 //! reported, and they do not decide claim 8. `derive_completion` stays
 //! pure. This command selects the recorded line and reopens the retained
-//! cleanup intervals for that occurrence. It does not take a new flock.
+//! cleanup intervals for that occurrence through the cleanup owner.
 //! An absent, short, or mismatched record stays an open support. A
 //! reopened file does not clear support 9. The two replay inputs are the
 //! fresh command's recovered token and the change sentence that token
 //! was checked against. They stay empty when those fields are missing,
-//! disagree, or are the same string. The artifact list stays empty. Land
-//! rows in the document are not the second file read. The release list
+//! disagree, or are the same string. The artifact list comes from the
+//! land command's second file read on this succession. The release list
 //! stays empty unless this process hashes the installer extract beside
 //! the running binary. That extract is `registry/src` beside the prefix
 //! that contains `bin`, or `cargo-home/registry/src` beside the install
@@ -35,8 +35,8 @@
 //! digest of the compiled package line. The
 //! compile-time crate directory is not that extract. A binary outside
 //! `bin` supplies nothing. Rows in the document do not set that
-//! obligation. Authority transfers stay
-//! empty. Claim 25
+//! obligation. Authority transfers come from the installed transfer owner
+//! for the same succession, landed artifact and stage proofs. Claim 25
 //! reads the stage proof recorded for this occurrence and the succession
 //! begin. It does not write that proof. A missing stage proof leaves
 //! claim 25 unproved.
@@ -148,8 +148,7 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
         cleanup: crate::completion::cleanup_for(&document.occurrence),
         stage_evidence: Some(stage),
     };
-    let derived =
-        crate::completion::complete_retained(&selected, &state, &evidence, &checks, &[], None);
+    let derived = crate::completion::complete_retained(&selected, &state, &evidence, &checks);
     Ok(report(&document, derived))
 }
 

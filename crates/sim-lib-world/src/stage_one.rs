@@ -55,6 +55,9 @@ pub struct StageOne {
 #[path = "stage_bond.rs"]
 mod stage_bond;
 
+#[path = "transfer_installed.rs"]
+pub(crate) mod installed_transfer;
+
 pub use stage_bond::ExecutionBond;
 pub(crate) use stage_bond::{
     PublicationHold, begin_succession, note_if_open, note_with_log, observation_root,

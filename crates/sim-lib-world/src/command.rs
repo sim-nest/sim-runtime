@@ -436,6 +436,14 @@ impl WorldEntrypoint {
             Some("transfer") if argv.len() == 3 => transfer::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
+            Some("transfer") if argv.len() == 5 && argv[2] == "retain" => {
+                crate::stage_one::installed_transfer::retain(
+                    &argv[3],
+                    std::path::Path::new(&argv[4]),
+                )
+                .map(Outcome::Value)
+                .map_err(eval_error)
+            }
             Some("produce") if matches!(argv.len(), 3 | 4) => crate::product::protected::command(
                 &self.product,
                 &argv[2],
@@ -609,7 +617,7 @@ impl WorldEntrypoint {
     }
 }
 
-const USAGE: &str = "usage: sim world project KIND FACT VALUE | diff KIND FACT BEFORE AFTER | why CONCLUSION FACT | compose STEPS | read-only | replace | drop-owner | reopen | measure status | measure why | measure plan | measure seal | measure stop | measure cleanup | measure hold [OCCURRENCE] | measure missed | measure replay | measure hot | measure proof | measure cold | assay | plan [text|card] [CONTINUATION] | snapshot DOCUMENT SELECTOR | snapshot-diff BEFORE AFTER SELECTOR | service REALIZATION SELECTOR | service-plan REALIZATION [SELECTOR DESIRED] | release-plan REALIZATION [SELECTOR DESIRED] | release-status REALIZATION | release-why REALIZATION SELECTOR | release-install | deliver REALIZATION [SELECTOR DESIRED] | deliver-status REALIZATION [VIEW] | deliver-why REALIZATION SELECTOR [VIEW] | canary REALIZATION SOURCE DESTINATION PURPOSE [issued|spent] | conduct CASE | qualify CASE | schedule CASE | converge CASE | fixed CASE | transact CASE | land CASE [ROOT] | recover CASE | manifest CASE | promote CASE | bind CASE | journal CASE | operate CASE | author CASE | work CASE | fresh EXPORT CHANGE | retain | succeed EXPORT CHANGE | transfer DOCUMENT | produce INPUT [DEFECT] | seal [DOCUMENT [TARGET]] | universe [DOCUMENT [TARGET]] | seal-diff BEFORE AFTER [TARGET]";
+const USAGE: &str = "usage: sim world project KIND FACT VALUE | diff KIND FACT BEFORE AFTER | why CONCLUSION FACT | compose STEPS | read-only | replace | drop-owner | reopen | measure status | measure why | measure plan | measure seal | measure stop | measure cleanup | measure hold [OCCURRENCE] | measure missed | measure replay | measure hot | measure proof | measure cold | assay | plan [text|card] [CONTINUATION] | snapshot DOCUMENT SELECTOR | snapshot-diff BEFORE AFTER SELECTOR | service REALIZATION SELECTOR | service-plan REALIZATION [SELECTOR DESIRED] | release-plan REALIZATION [SELECTOR DESIRED] | release-status REALIZATION | release-why REALIZATION SELECTOR | release-install | deliver REALIZATION [SELECTOR DESIRED] | deliver-status REALIZATION [VIEW] | deliver-why REALIZATION SELECTOR [VIEW] | canary REALIZATION SOURCE DESTINATION PURPOSE [issued|spent] | conduct CASE | qualify CASE | schedule CASE | converge CASE | fixed CASE | transact CASE | land CASE [ROOT] | recover CASE | manifest CASE | promote CASE | bind CASE | journal CASE | operate CASE | author CASE | work CASE | fresh EXPORT CHANGE | retain | succeed EXPORT CHANGE | transfer DOCUMENT | transfer retain OCCURRENCE CARGO | produce INPUT [DEFECT] | seal [DOCUMENT [TARGET]] | universe [DOCUMENT [TARGET]] | seal-diff BEFORE AFTER [TARGET]";
 #[path = "command_measure.rs"]
 mod measure;
 
