@@ -199,11 +199,13 @@ mod tests {
             (selected.version, selected.checksum.as_str()),
             (PUBLISHED_WORLD_FIXTURE, SELECTED)
         );
-        let published = format!("{body}\n{}", entry(candidate, OLDER));
-        let [_, selected] = fixture_rows(&published, name, previous, candidate).unwrap();
+        let candidate_checksum = "ab".repeat(32);
+        let published = format!("{body}\n{}", entry(candidate, &candidate_checksum));
+        let [prior, selected] = fixture_rows(&published, name, previous, candidate).unwrap();
+        assert_eq!((prior.version, prior.checksum.as_str()), (previous, OLDER));
         assert_eq!(
             (selected.version, selected.checksum.as_str()),
-            (candidate, OLDER)
+            (candidate, candidate_checksum.as_str())
         );
         let conflicting = format!("{published}\n{}", entry(candidate, SELECTED));
         assert!(
