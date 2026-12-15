@@ -20,12 +20,12 @@ const ARCHIVE_LIMIT: usize = 32 * 1024 * 1024;
 const MEMBER_LIMIT: u64 = 1_048_576;
 const MAX_FILES: usize = 1024;
 
-pub(super) fn matches_extract(
+pub(super) fn verified_members(
     extract: &Path,
     name: &str,
     version: &str,
     crate_bytes: &[u8],
-) -> Result<(), &'static str> {
+) -> Result<BTreeMap<String, Vec<u8>>, &'static str> {
     if crate_bytes.len() > ARCHIVE_LIMIT {
         return Err("bound");
     }
@@ -36,7 +36,7 @@ pub(super) fn matches_extract(
     if archived.is_empty() || archived != extracted {
         return Err("checksum-mismatch");
     }
-    Ok(())
+    Ok(archived)
 }
 
 #[cfg(test)]

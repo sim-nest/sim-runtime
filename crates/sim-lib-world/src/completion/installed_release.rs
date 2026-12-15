@@ -110,6 +110,18 @@ fn install_prefix() -> Option<std::path::PathBuf> {
     prefix_from_exe(&std::env::current_exe())
 }
 
+/// Read-only installer lookup for the nested compile. Publication has its own
+/// caller, so choosing the compile input performs no registry observation.
+pub(crate) fn compile_extract() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe();
+    exe.as_ref().ok()?;
+    if let Some(prefix) = prefix_from_exe(&exe) {
+        installer_extract(&prefix)
+    } else {
+        Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+    }
+}
+
 pub(crate) fn installer_extract(prefix: &std::path::Path) -> Option<std::path::PathBuf> {
     #[cfg(test)]
     EXTRACT_CALLS.with(|cell| cell.set(cell.get().saturating_add(1)));

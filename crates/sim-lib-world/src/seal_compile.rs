@@ -11,6 +11,7 @@
 //! seal. A changed lock moves that seal. Timing a captured string stays
 //! a measurement and opens no compiler.
 
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -232,22 +233,45 @@ fn flip_registry_checksum(line: &str) -> Option<String> {
 
 /// The nested check uses its own target directory. The caller may already
 /// be a cargo process holding the workspace target lock, and a second
-/// cargo on that same directory would wait forever. The directory stays
-/// under the workspace `target` tree.
+/// cargo on that same directory would wait forever. For installed callers
+/// the admitted archive supplies the source and scratch owns all outputs.
 fn spawn_check() -> Result<i32, ()> {
-    run_locked_check(&seal::workspace_root())
+    let fingerprint = env!("SIM_WORLD_PACKAGED_SOURCE");
+    if fingerprint.is_empty() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.ancestors().nth(2).ok_or(())?;
+        return run_locked_check(root, &root.join("target/seal-measure"), None);
+    }
+    let extract = crate::completion::compile_extract().ok_or(())?;
+    let files = crate::release::compile_inputs(&extract, fingerprint).ok_or(())?;
+    let scratch = crate::prove::scratch::directory("sim-world-compile-").map_err(|_| ())?;
+    let root = scratch.path().join(extract.file_name().ok_or(())?);
+    for (name, bytes) in files {
+        let dest = root.join(name);
+        std::fs::create_dir_all(dest.parent().ok_or(())?).map_err(|_| ())?;
+        std::fs::write(dest, bytes).map_err(|_| ())?;
+    }
+    // registry/src/INDEX/PACKAGE is the source that verify accepted.
+    let cargo_home = extract.ancestors().nth(4).ok_or(())?;
+    run_locked_check(&root, &scratch.path().join("target"), Some(cargo_home))
 }
 
 /// Runs one offline locked check in `root`.
 ///
 /// A directory without a manifest is a refusal, not a cargo diagnostic.
 /// Cargo's own stderr stays in the captured output.
-pub(crate) fn run_locked_check(root: &std::path::Path) -> Result<i32, ()> {
+pub(crate) fn run_locked_check(
+    root: &Path,
+    target: &Path,
+    cargo_home: Option<&Path>,
+) -> Result<i32, ()> {
     if !root.join("Cargo.toml").is_file() {
         return Err(());
     }
-    let target = root.join("target").join("seal-measure");
     let mut command = Command::new("cargo");
+    if let Some(home) = cargo_home {
+        command.env("CARGO_HOME", home);
+    }
     command
         .args([
             "check",
@@ -258,7 +282,7 @@ pub(crate) fn run_locked_check(root: &std::path::Path) -> Result<i32, ()> {
             "--quiet",
         ])
         .current_dir(root)
-        .env("CARGO_TARGET_DIR", &target);
+        .env("CARGO_TARGET_DIR", target);
     match command.output() {
         Ok(output) => Ok(output.status.code().unwrap_or(1)),
         Err(_) => Err(()),

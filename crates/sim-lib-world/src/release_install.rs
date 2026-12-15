@@ -23,8 +23,11 @@ use sim_kernel::{Datum, Symbol};
 mod archive;
 #[path = "release_cache.rs"]
 mod cache;
+#[path = "release_install_package.rs"]
+mod package;
 #[path = "release_install_place.rs"]
 mod place;
+pub(crate) use package::compile_inputs;
 
 #[cfg(test)]
 #[path = "release_index.rs"]
@@ -59,61 +62,10 @@ pub(crate) fn observe_compiled() -> Result<Datum, crate::WorldError> {
 }
 
 pub(crate) fn record(extract: &Path) -> Datum {
-    match verify(extract) {
+    match package::verify(extract) {
         Ok(verified) => success(&verified),
         Err(reason) => gap(reason),
     }
-}
-
-fn verify(extract: &Path) -> Result<(String, String, String, bool), &'static str> {
-    let meta = fs::symlink_metadata(extract).map_err(|_| "absent")?;
-    if !meta.file_type().is_dir() {
-        return Err("escape");
-    }
-    let checksum = match read_file(&extract.join(".cargo-checksum.json")) {
-        Ok(bytes) => Some(bytes),
-        Err("absent") => None,
-        Err(other) => return Err(other),
-    };
-    let dir_name = extract
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("bound")?;
-    let crate_bytes = match sibling_crate(extract, dir_name) {
-        Ok(path) => match read_file(&path) {
-            Ok(bytes) => Some(bytes),
-            Err("absent") => None,
-            Err(other) => return Err(other),
-        },
-        Err(reason) => return Err(reason),
-    };
-    if checksum.is_none() && crate_bytes.is_none() {
-        return Err("absent");
-    }
-    let crate_bytes = crate_bytes.ok_or("absent")?;
-    let (name, version) = split_name_version(dir_name).ok_or("bound")?;
-    let manifest = fs::read_to_string(extract.join("Cargo.toml")).map_err(|_| "absent")?;
-    let (manifest_name, manifest_version) = cargo_identity(&manifest).ok_or("bound")?;
-    if manifest_name != name || manifest_version != version {
-        return Err("checksum-mismatch");
-    }
-    let observed = sha256(&crate_bytes);
-    if let Some(bytes) = checksum {
-        let parsed = parse_checksum(&bytes)?;
-        if parsed.package != observed {
-            return Err("checksum-mismatch");
-        }
-        for (rel, expected) in &parsed.files {
-            let file_bytes = read_listed(&extract.join(rel))?;
-            if sha256(&file_bytes) != *expected {
-                return Err("checksum-mismatch");
-            }
-        }
-    }
-    archive::matches_extract(extract, name, version, &crate_bytes)?;
-    // A sparse-index file beside this extract is not independent registry
-    // evidence. The row stays unpublished.
-    Ok((name.to_owned(), version.to_owned(), observed, false))
 }
 
 fn sibling_crate(extract: &Path, dir_name: &str) -> Result<std::path::PathBuf, &'static str> {
@@ -375,7 +327,7 @@ mod tests {
     use crate::command_steps::render;
     use crate::completion::installed_releases;
 
-    fn plant(
+    pub(super) fn plant(
         label: &str,
         dir_name: &str,
         file_body: &[u8],

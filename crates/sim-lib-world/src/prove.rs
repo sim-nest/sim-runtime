@@ -35,6 +35,8 @@ mod proof_tests;
 mod record;
 #[path = "prove_run.rs"]
 mod run;
+#[path = "proof_scratch.rs"]
+pub(crate) mod scratch;
 #[path = "portable_union.rs"]
 mod union;
 

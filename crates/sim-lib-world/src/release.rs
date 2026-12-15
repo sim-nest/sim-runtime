@@ -37,7 +37,7 @@ pub(crate) use install::cksum_in_file;
 pub(crate) use install::crate_pack;
 #[cfg(test)]
 pub(crate) use install::local_index_cksum;
-pub(crate) use install::{observe_compiled, record};
+pub(crate) use install::{compile_inputs, observe_compiled, record};
 
 const REASON_COMPLETED: &str = "completed";
 const REASON_DIFFERS: &str = "desired-differs";

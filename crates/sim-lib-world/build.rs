@@ -24,6 +24,8 @@ mod activate;
 mod closure_flag;
 #[path = "build/content.rs"]
 mod content;
+#[path = "src/package_fingerprint.rs"]
+mod package_fingerprint;
 #[path = "build/parse.rs"]
 mod parse;
 #[path = "build/proof_bin.rs"]
@@ -56,6 +58,11 @@ fn main() {
     let workspace_toml = compiling.manifest;
     let resolver = compiling.resolver;
     let members = compiling.members;
+    if members == ["."] {
+        capture_package_source(&root);
+    } else {
+        println!("cargo:rustc-env=SIM_WORLD_PACKAGED_SOURCE=");
+    }
     assert!(!members.is_empty(), "workspace members");
     assert!(
         members
@@ -320,6 +327,20 @@ fn main() {
     println!("cargo:rerun-if-changed=build/tree.rs");
     println!("cargo:rerun-if-changed=build/sha256.rs");
     proof_bin::compile();
+}
+
+/// Bind the normalized package (including its own lock) when Cargo compiles
+/// the registry layout. Cargo's installer stamps are outside that archive.
+fn capture_package_source(root: &Path) {
+    let tree = tree::read_tree(root).expect("package source");
+    let files: Vec<_> = tree
+        .files
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), ".cargo-ok" | ".cargo-checksum.json"))
+        .map(|(name, path)| (name, fs::read(path).expect("read packaged source")))
+        .collect();
+    let digest = package_fingerprint::digest(files.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
+    println!("cargo:rustc-env=SIM_WORLD_PACKAGED_SOURCE={digest}");
 }
 
 struct Domain {

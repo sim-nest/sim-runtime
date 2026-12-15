@@ -112,6 +112,8 @@ pub(super) fn execute_union(inputs: &[LeafInput]) -> Result<UnionRun, WorldError
     let launcher = RefuseLaunch;
     let mut owner_commands = 0u64;
     let mut executed = Vec::with_capacity(inputs.len());
+    let mut session = worker::Session::start()
+        .map_err(|error| WorldError::Qualification(format!("ubuntu worker: {error}")))?;
     for input in inputs {
         let leaf = catalog.leaf(&input.name).map_err(qualify)?;
         if program_of(leaf).is_some() {
@@ -119,6 +121,7 @@ pub(super) fn execute_union(inputs: &[LeafInput]) -> Result<UnionRun, WorldError
         }
         let (receipt, observed) = run_catalog_leaf(&catalog, &input.name, &launcher)?;
         let launched = worker::launch_leaf(
+            &mut session,
             &input.name,
             &input.code,
             &input.facts,
