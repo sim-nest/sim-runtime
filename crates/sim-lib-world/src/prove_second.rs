@@ -192,7 +192,7 @@ WORLD_VERSION 0.1.37
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 4 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
         assert!(!missing.contains("claim 6 claim-unproved"), "{missing}");
         assert!(!missing.contains("claim 7 claim-unproved"), "{missing}");

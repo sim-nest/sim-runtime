@@ -56,7 +56,7 @@ mod tests {
     const OTHER: &str = "e6fd7b2628f1ec1fdc643e42ce0b43cfa29426a3debfdf67aa4222c46f8d02c0";
 
     #[test]
-    fn a_matching_second_delivery_admits_claim_4() {
+    fn a_matching_second_delivery_matches_the_law_without_the_succession() {
         let bundle = bundle(ID, &format!("deliver/native/{ID}"));
         let (retained, expected) = delivery_lines(&bundle).expect("pair");
         assert_eq!(retained, expected);
@@ -66,8 +66,7 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 4);
+        assert!(admissions.is_empty());
     }
 
     #[test]
@@ -269,8 +268,8 @@ WORLD_VERSION {version}
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 4 claim-unproved"), "{missing}");
-        assert!(!missing.contains("delivery-replay:"), "{missing}");
+        assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
+        assert!(missing.contains("delivery-replay:"), "{missing}");
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }

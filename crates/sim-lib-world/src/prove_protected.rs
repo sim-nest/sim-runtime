@@ -287,7 +287,7 @@ WORLD_VERSION {version}
     fn a_replaced_purpose_leaves_claim_5_unproved() {
         let carried = with_bond(&protected_log("world/model-canary"), false);
         let missing = field(&carried, "missing");
-        assert!(!missing.contains("claim 4 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }

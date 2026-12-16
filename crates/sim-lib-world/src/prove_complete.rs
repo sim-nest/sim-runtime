@@ -79,8 +79,10 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     let mut fresh = crate::completion::native_bundle_from_log(&document.log)
         .map_err(|_| WorldError::Qualification("usage".to_owned()))?;
     let stages = reopen_stages(&document, &mut fresh);
-    if crate::stage_one::read_succession().as_deref() != Some(document.log.as_str()) {
-        clear_submitted_rows(&mut fresh, &["land", "journal"]);
+    let succession_differs =
+        crate::stage_one::read_succession().as_deref() != Some(document.log.as_str());
+    if succession_differs {
+        clear_submitted_rows(&mut fresh, &["land", "journal", "replay"]);
     }
     let bound = super::prove_selection::bind(&fresh, &document.occurrence);
     let (human_selection, begin_authority, source_digest, admissions, checks) = match bound {
@@ -131,6 +133,9 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
             }
         },
     };
+    if succession_differs {
+        clear_submitted_rows(&mut fresh, &["deliver"]);
+    }
     let evidence = EvidenceCatalog {
         id: EvidenceSetId {
             value: document.occurrence.clone(),

@@ -8,8 +8,10 @@
 //! The two byte sequences are the replay line this function reads from the
 //! replay records and the compiled replay law it holds. The caller does not
 //! supply either sequence. A mismatch is not stamped passing. The subject
-//! is the occurrence. The result is `completion/claim-18`. This module does
-//! not admit claims 19 through 25 and does not read the journal export, the
+//! is the occurrence. The submitted replay is credited only when this
+//! occurrence's retained succession contains each rendered replay row. The
+//! result is `completion/claim-18`. This module does not admit claims 19
+//! through 25 and does not read the journal export, the
 //! warm marks, the seal count, the host counters, the profile tokens, the
 //! image counts, the quiet counters, the fresh line, the recovery record,
 //! the second-pass line, the stage observation, a stage log line, the
@@ -51,13 +53,17 @@ pub(crate) struct AdmittedReplay {
 ///
 /// # Errors
 /// Returns an error when the replay records do not match the law, the
-/// source deck is refused, or the catalog will not reuse the receipt.
+/// retained succession does not contain each rendered row, the source deck
+/// is refused, or the catalog will not reuse the receipt.
 pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedReplay, ProofError> {
     let Some(retained) = retained_line(bundle) else {
         return Err(ProofError::Refused("replay"));
     };
     let expected = law_line();
-    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
+    if retained.is_empty()
+        || retained.as_bytes() != expected.as_bytes()
+        || !replay_in_succession(occurrence, bundle)
+    {
         return Err(ProofError::Refused("replay"));
     }
     let storage = sha256_hex(expected.as_bytes());
@@ -164,6 +170,30 @@ pub(crate) fn retained_line(bundle: &Datum) -> Option<String> {
 /// Compiled replay law. This is not read from a replay record.
 pub(crate) fn law_line() -> String {
     "replay reopened matched refused records 2".to_owned()
+}
+
+fn replay_in_succession(occurrence: &str, bundle: &Datum) -> bool {
+    let Some(log) = crate::stage_one::read_succession() else {
+        return false;
+    };
+    if crate::succeed::occurrence_of(&log) != occurrence {
+        return false;
+    }
+    let Some(fields) = node_fields(bundle, "world/linux-native-v1") else {
+        return false;
+    };
+    let Some(Datum::Vector(rows)) = field(fields, "replay") else {
+        return false;
+    };
+    !rows.is_empty() && rows.iter().all(|record| rendered_row(record, &log))
+}
+
+fn rendered_row(record: &Datum, log: &str) -> bool {
+    if node_fields(record, "world/journal-replay-v1").is_none() {
+        return false;
+    }
+    let line = crate::command_steps::render(record);
+    !line.is_empty() && log.lines().any(|row| row == line)
 }
 
 fn observed_line(row: &[(Symbol, Datum)]) -> Option<String> {

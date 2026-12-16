@@ -9,9 +9,10 @@
 //! receipt law applied to the succession change id. The second delivery
 //! must name that change and publication `deliver/native/` plus that
 //! id. A mismatch is not stamped passing. The subject is the
-//! occurrence. The result is `completion/claim-4`. This module does not
-//! admit claims 5 through 25 and does not read the land pair, the
-//! closure, or the package line.
+//! occurrence. The submitted pair is credited only when this occurrence's
+//! retained succession contains each rendered delivery row. The result is
+//! `completion/claim-4`. This module does not admit claims 5 through 25
+//! and does not read the land pair, the closure, or the package line.
 
 use std::collections::BTreeMap;
 
@@ -43,13 +44,17 @@ pub(crate) struct AdmittedDelivery {
 /// Admits claim 4 when `retained` and `expected` are the same receipt line.
 ///
 /// # Errors
-/// Returns an error when the bytes differ, the source deck is refused, or
-/// the catalog will not reuse the receipt.
+/// Returns an error when the bytes differ, the retained succession does
+/// not contain each rendered row, the source deck is refused, or the
+/// catalog will not reuse the receipt.
 pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedDelivery, ProofError> {
     let Some((retained, expected)) = delivery_lines(bundle) else {
         return Err(ProofError::Refused("delivery"));
     };
-    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
+    if retained.is_empty()
+        || retained.as_bytes() != expected.as_bytes()
+        || !delivery_in_succession(occurrence, bundle)
+    {
         return Err(ProofError::Refused("delivery"));
     }
     let storage = sha256_hex(expected.as_bytes());
@@ -240,6 +245,30 @@ pub(crate) fn delivery_lines(bundle: &Datum) -> Option<(String, String)> {
     let expected = format!("change {selected}\npublication deliver/native/{selected}");
     let retained = format!("change {change}\npublication {publication}");
     Some((retained, expected))
+}
+
+fn delivery_in_succession(occurrence: &str, bundle: &Datum) -> bool {
+    let Some(log) = crate::stage_one::read_succession() else {
+        return false;
+    };
+    if crate::succeed::occurrence_of(&log) != occurrence {
+        return false;
+    }
+    let Some(fields) = node_fields(bundle, "world/linux-native-v1") else {
+        return false;
+    };
+    let Some(Datum::Vector(rows)) = field(fields, "deliver") else {
+        return false;
+    };
+    !rows.is_empty() && rows.iter().all(|record| rendered_delivery(record, &log))
+}
+
+fn rendered_delivery(record: &Datum, log: &str) -> bool {
+    if node_fields(record, "world/deliver-v1").is_none() {
+        return false;
+    }
+    let line = crate::command_steps::render(record);
+    !line.is_empty() && log.lines().any(|row| row == line)
 }
 
 fn selected_change(fields: &[(Symbol, Datum)]) -> Option<String> {
