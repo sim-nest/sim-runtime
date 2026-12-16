@@ -54,17 +54,44 @@ pub(crate) struct PublishedFixture<'a> {
 
 /// Use the actual candidate once published. Before publication the same
 /// layout comparisons use a genuine archive and must refuse it for the
-/// running candidate. Bind both downloads to one live index response.
+/// running candidate. A missed index read is retried within a fixed
+/// bound. The first body is kept, and both checksums come from that body.
 #[cfg(test)]
 pub(crate) fn published_fixtures<'a>(
     previous: &'a str,
     candidate: &'a str,
 ) -> [PublishedFixture<'a>; 2] {
     let name = env!("CARGO_PKG_NAME");
-    let body = index_body(name).expect("fetch published fixture index");
+    fixtures_from_reads(previous, candidate, name, || index_body(name))
+}
+
+#[cfg(test)]
+const FIXTURE_INDEX_READS: u8 = 3;
+
+#[cfg(test)]
+fn fixtures_from_reads<'a>(
+    previous: &'a str,
+    candidate: &'a str,
+    name: &str,
+    read: impl FnMut() -> Option<String>,
+) -> [PublishedFixture<'a>; 2] {
+    let body = first_index_body(read, FIXTURE_INDEX_READS).expect("fetch published fixture index");
     fixture_rows(&body, name, previous, candidate).unwrap_or_else(|version| {
         panic!("missing or invalid registry checksum for {name} {version}")
     })
+}
+
+/// Return the first index body. A miss is not a body. Stop at the bound.
+#[cfg(test)]
+fn first_index_body(mut read: impl FnMut() -> Option<String>, bound: u8) -> Option<String> {
+    let mut reads = 0u8;
+    while reads < bound {
+        reads += 1;
+        if let Some(body) = read() {
+            return Some(body);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -175,7 +202,13 @@ fn is_hex64(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{PUBLISHED_WORLD_FIXTURE, cksum_in_body, fixture_rows, index_path, registry_url};
+    use std::cell::Cell;
+    use std::panic::AssertUnwindSafe;
+
+    use super::{
+        FIXTURE_INDEX_READS, PUBLISHED_WORLD_FIXTURE, cksum_in_body, fixture_rows,
+        fixtures_from_reads, index_path, registry_url,
+    };
 
     const OLDER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const SELECTED: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -211,6 +244,70 @@ mod tests {
         assert!(
             matches!(fixture_rows(&conflicting, name, previous, candidate), Err(v) if v == candidate)
         );
+    }
+
+    #[test]
+    fn a_missed_read_keeps_one_index_body_for_both_checksums() {
+        let name = "sim-lib-world";
+        let previous = "0.1.36";
+        let candidate = "0.1.38";
+        let entry = |version: &str, digest: &str| {
+            format!(r#"{{"name":"{name}","vers":"{version}","cksum":"{digest}"}}"#)
+        };
+        let baseline = format!(
+            "{}\n{}",
+            entry(previous, OLDER),
+            entry(PUBLISHED_WORLD_FIXTURE, SELECTED)
+        );
+        let reads = Cell::new(0u8);
+        let [prior, selected] = fixtures_from_reads(previous, candidate, name, || {
+            let n = reads.get() + 1;
+            reads.set(n);
+            assert!(n < FIXTURE_INDEX_READS, "a live body stops the retry");
+            if n == 1 { None } else { Some(baseline.clone()) }
+        });
+        assert_eq!(reads.get(), 2);
+        assert_eq!((prior.version, prior.checksum.as_str()), (previous, OLDER));
+        assert_eq!(
+            (selected.version, selected.checksum.as_str()),
+            (PUBLISHED_WORLD_FIXTURE, SELECTED)
+        );
+
+        let candidate_checksum = "ab".repeat(32);
+        let published = format!("{baseline}\n{}", entry(candidate, &candidate_checksum));
+        let reads = Cell::new(0u8);
+        let [prior, selected] = fixtures_from_reads(previous, candidate, name, || {
+            let n = reads.get() + 1;
+            reads.set(n);
+            assert_eq!(n, 1, "the first body is the only response");
+            Some(published.clone())
+        });
+        assert_eq!(reads.get(), 1);
+        assert_eq!((prior.version, prior.checksum.as_str()), (previous, OLDER));
+        assert_eq!(
+            (selected.version, selected.checksum.as_str()),
+            (candidate, candidate_checksum.as_str())
+        );
+
+        let reads = Cell::new(0u8);
+        let missed = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            fixtures_from_reads(previous, candidate, name, || {
+                reads.set(reads.get() + 1);
+                None
+            })
+        }));
+        let Err(payload) = missed else {
+            panic!("a total miss still fails closed");
+        };
+        // Downcast on the box. A reference to the box coerces to the box
+        // itself and hides the String payload of expect.
+        let text = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(text.contains("fetch published fixture index"), "{text}");
+        assert_eq!(reads.get(), FIXTURE_INDEX_READS);
     }
 
     #[test]
