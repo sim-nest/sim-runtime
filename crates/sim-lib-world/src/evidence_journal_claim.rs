@@ -9,8 +9,11 @@
 //! entry tail derived from the retained entry lines, and the compiled
 //! journal law. A caller-supplied tail field is not that tail. A repeated
 //! tail name is still that field. An entry that contains a line break is
-//! not one entry line. A mismatch is not stamped passing. The subject is the occurrence. The result is
-//! `completion/claim-17`. This module does not admit claims 18 through 25
+//! not one entry line. A mismatch is not stamped passing. The subject is
+//! the occurrence. The submitted export is credited only when this
+//! occurrence's retained succession contains its header, its telemetry,
+//! and every entry line. The result is `completion/claim-17`. This module
+//! does not admit claims 18 through 25
 //! and does not read the warm marks, the seal count, the host counters,
 //! the profile tokens, the image counts, the quiet counters, the fresh
 //! line, the recovery record, the second-pass line, the stage observation,
@@ -54,7 +57,10 @@ pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedJournal,
     let Some((retained, expected)) = scope_lines(bundle) else {
         return Err(ProofError::Refused("journal"));
     };
-    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
+    if retained.is_empty()
+        || retained.as_bytes() != expected.as_bytes()
+        || !export_in_succession(occurrence, bundle)
+    {
         return Err(ProofError::Refused("journal"));
     }
     let storage = sha256_hex(expected.as_bytes());
@@ -224,6 +230,45 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+fn export_in_succession(occurrence: &str, bundle: &Datum) -> bool {
+    let Some(log) = crate::stage_one::read_succession() else {
+        return false;
+    };
+    if crate::succeed::occurrence_of(&log) != occurrence {
+        return false;
+    }
+    let Some(fields) = node_fields(bundle, "world/linux-native-v1") else {
+        return false;
+    };
+    let Some(Datum::Vector(rows)) = field(fields, "journal") else {
+        return false;
+    };
+    !rows.is_empty() && rows.iter().all(|record| row_in_succession(record, &log))
+}
+
+fn row_in_succession(record: &Datum, log: &str) -> bool {
+    let Some(row) = node_fields(record, "world/journal-export-v1") else {
+        return false;
+    };
+    let Some(header) = string_field(row, "header") else {
+        return false;
+    };
+    let Some(telemetry) = string_field(row, "telemetry") else {
+        return false;
+    };
+    if !log.contains(&header) || !log.contains(&telemetry) {
+        return false;
+    }
+    let Some(Datum::Vector(entries)) = field(row, "entries") else {
+        return false;
+    };
+    !entries.is_empty()
+        && entries.iter().all(|entry| match entry {
+            Datum::String(line) => log.contains(line),
+            _ => false,
+        })
 }
 
 pub(crate) fn scope_lines(bundle: &Datum) -> Option<(String, String)> {

@@ -268,7 +268,7 @@ WORLD_VERSION {version}
         let carried = with_bond(&delivery_log(false));
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
         assert!(!missing.contains("claim 4 claim-unproved"), "{missing}");
         assert!(!missing.contains("delivery-replay:"), "{missing}");
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
@@ -279,7 +279,7 @@ WORLD_VERSION {version}
     fn a_replaced_publication_leaves_claim_4_unproved() {
         let carried = with_bond(&delivery_log(true));
         let missing = field(&carried, "missing");
-        assert!(!missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
         assert!(missing.contains("delivery-replay:"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");

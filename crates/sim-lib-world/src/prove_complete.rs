@@ -79,6 +79,9 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     let mut fresh = crate::completion::native_bundle_from_log(&document.log)
         .map_err(|_| WorldError::Qualification("usage".to_owned()))?;
     let stages = reopen_stages(&document, &mut fresh);
+    if crate::stage_one::read_succession().as_deref() != Some(document.log.as_str()) {
+        clear_submitted_rows(&mut fresh, &["land", "journal"]);
+    }
     let bound = super::prove_selection::bind(&fresh, &document.occurrence);
     let (human_selection, begin_authority, source_digest, admissions, checks) = match bound {
         Some(bound) => (
@@ -151,6 +154,17 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     };
     let derived = crate::completion::complete_retained(&selected, &state, &evidence, &checks);
     Ok(report(&document, derived))
+}
+
+fn clear_submitted_rows(bundle: &mut Datum, names: &[&str]) {
+    let Datum::Node { fields, .. } = bundle else {
+        return;
+    };
+    for (key, value) in fields {
+        if names.contains(&key.as_qualified_str().as_str()) {
+            *value = Datum::Vector(Vec::new());
+        }
+    }
 }
 
 /// Stages run after the succession closes. Their results belong to the digest

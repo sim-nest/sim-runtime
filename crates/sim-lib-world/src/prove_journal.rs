@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn a_replay_export_admits_claim_17() {
+    fn a_replay_export_matches_the_law_without_the_succession() {
         let export = replay_export();
         assert_ne!(export, law_line());
         assert!(export.contains("subject "), "{export}");
@@ -115,10 +115,8 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 17);
-        let bound = journal_claim::admit("occurrence-test", &bundle).expect("admit");
-        assert_eq!(bound.admission.claim, 17);
+        assert!(admissions.is_empty());
+        assert!(journal_claim::admit("occurrence-test", &bundle).is_err());
     }
 
     #[test]
@@ -288,14 +286,14 @@ WORLD_VERSION 0.1.37
     fn a_journal_export_clears_claim_17_and_leaves_claim_18() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        crate::prove_command::assert_claim_gaps(&missing, 2..=17, &[5]);
+        crate::prove_command::assert_claim_gaps(&missing, 2..=17, &[3, 5, 17]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
         );
         assert!(missing.contains("claim 18 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 19 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 17 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 17 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 20 support-9"), "{missing}");
         assert_eq!(field_text(&carried, "domain"), "");
     }

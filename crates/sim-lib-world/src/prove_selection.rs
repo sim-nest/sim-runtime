@@ -19,8 +19,9 @@
 //! nothing. A closure field that matches the compiled semantic closure
 //! also admits claim 2. A missing or different closure leaves claim 2
 //! unproved and does not change claim 1. Two land records admit claim 3
-//! when the second observed the first postimage with no further write.
-//! Any other land pair leaves claim 3 unproved. A second delivery admits
+//! when the second observed the first postimage with no further write
+//! and the land owner retained both heads. Any other land pair leaves
+//! claim 3 unproved. A second delivery admits
 //! claim 4 when its change and publication match the succession change
 //! id under the delivery receipt law. Any other delivery leaves claim 4
 //! unproved. The land pair does not admit claim 4. One protected-use
@@ -64,7 +65,8 @@ pub(super) struct BoundSelection {
     pub digest: String,
     /// Claim admissions. Claim 1 is first. Claim 2 follows only when the
     /// retained closure matches the compiled closure. Claim 3 follows only
-    /// when the land pair is the terminal custody observation. Claim 4
+    /// when the land owner retained both heads and the pair is the terminal
+    /// custody observation. Claim 4
     /// follows only when the second delivery is the receipt for the
     /// succession change id. Claim 5 follows only when the protected-use
     /// record matches the compiled law for that succession subject. Claim 6
@@ -377,7 +379,7 @@ input provider/widget observed widget-body
         let carried = with_bond(&with_land(&log_with(version, &succession_from(&export)), 0));
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }

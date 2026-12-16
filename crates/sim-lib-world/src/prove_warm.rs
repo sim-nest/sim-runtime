@@ -272,7 +272,7 @@ input provider/widget observed widget-body
     fn a_warm_mark_clears_claim_16_and_leaves_claim_17() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        crate::prove_command::assert_claim_gaps(&missing, 2..=16, &[5]);
+        crate::prove_command::assert_claim_gaps(&missing, 2..=16, &[3, 5]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"

@@ -9,9 +9,12 @@
 //! second-pass law applied to the first observation's postimage. The
 //! second pass must record that same postimage, write count 0, and
 //! reason `already-landed`. The first observation must have written
-//! once. A mismatch is not stamped passing. The subject is the
-//! occurrence. The result is `completion/claim-3`. This module does not
-//! admit claims 4 through 25 and does not reuse the closure bytes.
+//! once. Both heads must also be reads the land owner retained for this
+//! occurrence, with those postimages. A submitted pair that the land
+//! owner did not read is not custody. A mismatch is not stamped passing.
+//! The subject is the occurrence. The result is `completion/claim-3`.
+//! This module does not admit claims 4 through 25 and does not reuse the
+//! closure bytes.
 
 use std::collections::BTreeMap;
 
@@ -46,7 +49,7 @@ pub(crate) struct AdmittedCustody {
 /// Returns an error when the bytes differ, the source deck is refused, or
 /// the catalog will not reuse the receipt.
 pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedCustody, ProofError> {
-    let Some((retained, expected)) = custody_lines(bundle) else {
+    let Some((retained, expected)) = custody_lines(occurrence, bundle) else {
         return Err(ProofError::Refused("custody"));
     };
     if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
@@ -221,7 +224,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-pub(crate) fn custody_lines(bundle: &Datum) -> Option<(String, String)> {
+pub(crate) fn custody_lines(occurrence: &str, bundle: &Datum) -> Option<(String, String)> {
     let fields = node_fields(bundle, "world/linux-native-v1")?;
     let Datum::Vector(records) = field(fields, "land")? else {
         return None;
@@ -251,7 +254,21 @@ pub(crate) fn custody_lines(bundle: &Datum) -> Option<(String, String)> {
     let retained = format!(
         "head {second_head}\npostimage {second_postimage}\nfirst-writes {first_writes}\nwrites {second_writes}\nreason {reason}"
     );
+    if !land_read_matches(occurrence, &first_head, &first_postimage)
+        || !land_read_matches(occurrence, &second_head, &second_postimage)
+    {
+        return None;
+    }
     Some((retained, expected))
+}
+
+/// The land command stores one second read per Git head for the succession
+/// it just published. A completion document that names the same head did
+/// not perform that open.
+fn land_read_matches(occurrence: &str, head: &str, postimage: &str) -> bool {
+    crate::completion::artifacts_for_occurrence(occurrence)
+        .into_iter()
+        .any(|row| row.owner == head && row.postimage == postimage)
 }
 
 fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]> {
