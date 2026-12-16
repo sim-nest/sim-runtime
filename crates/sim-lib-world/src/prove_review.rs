@@ -230,7 +230,7 @@ WORLD_VERSION 0.1.37
     fn a_review_digest_clears_claim_23_and_leaves_support_10() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        crate::prove_command::assert_claim_gaps(&missing, 2..=23, &[3, 4, 5, 7, 17, 18]);
+        crate::prove_command::assert_claim_gaps(&missing, 2..=23, &[3, 4, 5, 7, 9, 17, 18]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"

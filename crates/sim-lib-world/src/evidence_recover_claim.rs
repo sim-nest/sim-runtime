@@ -7,10 +7,12 @@
 //!
 //! The two byte sequences are the recovery observation and the compiled
 //! recovery law. A mismatch is not stamped passing. The subject is the
-//! occurrence. The result is `completion/claim-9`. This module does not
-//! admit claims 10 through 25 and does not read the second-pass line, the
-//! stage observation, a stage log line, the protected-use line, the
-//! delivery line, the land pair, the closure, or the package line.
+//! occurrence. The submitted recover rows are credited only when this
+//! occurrence's retained succession contains each rendered row. The
+//! result is `completion/claim-9`. This module does not admit claims 10
+//! through 25 and does not read the second-pass line, the stage
+//! observation, the protected-use line, the delivery line, the land
+//! pair, the closure, or the package line.
 
 use std::collections::BTreeMap;
 
@@ -42,13 +44,17 @@ pub(crate) struct AdmittedRecover {
 /// Admits claim 9 when `retained` and `expected` are the same recovery line.
 ///
 /// # Errors
-/// Returns an error when the bytes differ, the source deck is refused, or
-/// the catalog will not reuse the receipt.
+/// Returns an error when the bytes differ, the retained succession does
+/// not contain each rendered row, the source deck is refused, or the
+/// catalog will not reuse the receipt.
 pub(crate) fn admit(occurrence: &str, bundle: &Datum) -> Result<AdmittedRecover, ProofError> {
     let Some((retained, expected)) = scope_lines(bundle) else {
         return Err(ProofError::Refused("recover"));
     };
-    if retained.is_empty() || retained.as_bytes() != expected.as_bytes() {
+    if retained.is_empty()
+        || retained.as_bytes() != expected.as_bytes()
+        || !recover_in_succession(occurrence, bundle)
+    {
         return Err(ProofError::Refused("recover"));
     }
     let storage = sha256_hex(expected.as_bytes());
@@ -243,6 +249,33 @@ second-case native
 second-invokes 0
 second-effects 0"
         .to_owned()
+}
+
+fn recover_in_succession(occurrence: &str, bundle: &Datum) -> bool {
+    let Some(log) = crate::stage_one::read_succession() else {
+        return false;
+    };
+    if crate::succeed::occurrence_of(&log) != occurrence {
+        return false;
+    }
+    let Some(fields) = node_fields(bundle, "world/linux-native-v1") else {
+        return false;
+    };
+    rendered_vector(fields, "recover", "world/recover-v1", &log)
+}
+
+fn rendered_vector(fields: &[(Symbol, Datum)], name: &str, tag: &str, log: &str) -> bool {
+    let Some(Datum::Vector(rows)) = field(fields, name) else {
+        return false;
+    };
+    !rows.is_empty()
+        && rows.iter().all(|record| {
+            if node_fields(record, tag).is_none() {
+                return false;
+            }
+            let line = crate::command_steps::render(record);
+            !line.is_empty() && log.lines().any(|row| row == line)
+        })
 }
 
 fn observed_line(first: &[(Symbol, Datum)], second: &[(Symbol, Datum)]) -> Option<String> {

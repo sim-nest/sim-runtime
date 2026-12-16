@@ -12,10 +12,14 @@
 //! non-zero. Those facts are not copied into the expected line. The
 //! recover vector must hold exactly two records, and both positions must
 //! be `world/recover-v1`. A gap or a third record leaves claim 9
-//! unproved. This module does not read the second-pass line, the stage
-//! observation, a stage log line, the protected-use line, the delivery
-//! line, the land pair, the closure, or the package line. It does not
-//! admit claims 10 through 25.
+//! unproved. A law match without each rendered row in this occurrence's
+//! retained succession also leaves claim 9 unproved. The same submitted
+//! pair clears claim 9 when the retained succession is this occurrence
+//! and contains each rendered row. An absent succession, or a succession
+//! from another occurrence, leaves that gap. This module does
+//! not read the second-pass line, the stage observation, the
+//! protected-use line, the delivery line, the land pair, the closure,
+//! or the package line. It does not admit claims 10 through 25.
 
 use sim_conformance_evidence::RevocationStatus;
 use sim_kernel::Datum;
@@ -26,7 +30,8 @@ use crate::evidence::release_claim::recover_claim;
 /// Claim admissions after claim 9 has been considered.
 ///
 /// Earlier admissions stay in order. Claim 9 is appended only when the
-/// recovery pair matches the compiled law.
+/// recovery pair matches the compiled law and the retained succession
+/// contains each rendered row.
 pub(super) fn extend(
     mut admissions: Vec<ClaimAdmission>,
     mut checks: CheckerCatalog,
@@ -58,7 +63,7 @@ mod tests {
     use sim_kernel::Datum;
 
     #[test]
-    fn a_matching_recover_admits_claim_9() {
+    fn a_recover_pair_matches_the_law_without_the_succession() {
         let bundle = bundle("stop", 8, 0, 0, 0);
         let (retained, expected) = scope_lines(&bundle).expect("recover");
         assert_eq!(retained, expected);
@@ -70,12 +75,11 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 9);
+        assert!(admissions.is_empty());
     }
 
     #[test]
-    fn a_other_law_case_admits_claim_9() {
+    fn a_other_law_case_matches_the_law_without_the_succession() {
         let bundle = bundle("admit", 4, 0, 0, 0);
         let (retained, expected) = scope_lines(&bundle).expect("recover");
         assert_eq!(retained, expected);
@@ -85,8 +89,7 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 9);
+        assert!(admissions.is_empty());
     }
 
     #[test]
@@ -206,17 +209,99 @@ WORLD_VERSION 0.1.37
     }
 
     #[test]
-    fn a_recover_pair_clears_claim_9_and_leaves_claim_10() {
+    fn a_recover_pair_without_the_succession_record_leaves_claim_9_unproved() {
         let carried = with_owner(&owner_log());
         let missing = field(&carried, "missing");
-        crate::prove_command::assert_claim_gaps(&missing, 2..=9, &[3, 4, 5, 7]);
+        crate::prove_command::assert_claim_gaps(&missing, 2..=9, &[3, 4, 5, 7, 9]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
         );
+        assert!(missing.contains("claim 9 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 10 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 15 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
+        println!("CLAIM9_ABSENT_RECEIPT claim 9 claim-unproved");
+    }
+
+    #[test]
+    fn a_matching_recover_succession_clears_claim_9() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        stage_one::set_stage_observation_root(Some(root.clone()));
+        let submitted = owner_log();
+        let retained = publish_rows(&submitted);
+        assert_eq!(retained, submitted);
+        let occurrence = crate::succeed::occurrence_of(&retained);
+        let document = document_for(&retained);
+        let before = complete(&document);
+        assert_eq!(field(&before, "missing"), "claim 8 support-missing");
+        assert_eq!(field(&before, "occurrence"), occurrence);
+        record_owner(&occurrence);
+        assert_eq!(
+            stage_one::read_succession().as_deref(),
+            Some(retained.as_str()),
+            "stage evidence replaced the succession"
+        );
+
+        let matching = complete(&document);
+        let matching_missing = field(&matching, "missing");
+        assert!(
+            !matching_missing.contains("claim 9 claim-unproved"),
+            "{matching_missing}"
+        );
+        assert_eq!(field(&matching, "occurrence"), occurrence);
+        assert_eq!(field(&matching, "domain"), "");
+        println!("CLAIM9_MATCHING cleared");
+
+        std::fs::remove_file(root.join("succession-record")).expect("remove succession");
+        assert!(stage_one::read_succession().is_none());
+        let absent = complete(&document);
+        let absent_missing = field(&absent, "missing");
+        assert!(
+            absent_missing.contains("claim 9 claim-unproved"),
+            "{absent_missing}"
+        );
+        assert_eq!(field(&absent, "occurrence"), occurrence);
+        println!("CLAIM9_ABSENT claim 9 claim-unproved");
+
+        let other = crate::succeed::run(
+            &succession_export(),
+            "cedar-lane-11 bramble provider/shade observed shade-next",
+        )
+        .expect("other succession");
+        let other_text = stage_one::publish_succession(&other).expect("publish other");
+        assert_ne!(crate::succeed::occurrence_of(&other_text), occurrence);
+        assert_ne!(other_text, retained);
+        let other_result = complete(&document);
+        let other_missing = field(&other_result, "missing");
+        assert!(
+            other_missing.contains("claim 9 claim-unproved"),
+            "{other_missing}"
+        );
+        assert_eq!(field(&other_result, "occurrence"), occurrence);
+        println!("CLAIM9_OTHER claim 9 claim-unproved");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn document_for(log: &str) -> String {
+        format!("sim-world-completion-evidence-v1\nsuccession\n{log}.\nedge 1 2\n")
+    }
+
+    fn publish_rows(log: &str) -> String {
+        assert!(stage_one::begin_succession(), "succession open");
+        let mut lines = log.lines();
+        let version = lines.next().expect("version");
+        assert_eq!(
+            version,
+            format!("WORLD_VERSION {}", env!("CARGO_PKG_VERSION"))
+        );
+        for line in lines {
+            let record = crate::deliver::parse_datum(line).expect("datum");
+            assert_eq!(crate::command_steps::render(&record), line, "round trip");
+            stage_one::publish_succession(&record).expect("publish");
+        }
+        stage_one::read_succession().expect("retained")
     }
 
     fn bundle(
@@ -302,10 +387,10 @@ WORLD_VERSION 0.1.37
         record[start..start + end].to_owned()
     }
 
-    fn owner_log() -> String {
+    fn succession_export() -> String {
         let version = env!("CARGO_PKG_VERSION");
         let rows = super::super::prove_closure::export_rows().expect("closure rows");
-        let export = format!(
+        format!(
             "\
 export world/succession-export-v1
 package sim-lib-world {version} registry
@@ -313,9 +398,13 @@ linux native
 project bramble
 input provider/widget observed widget-body
 {rows}"
-        );
+        )
+    }
+
+    fn owner_log() -> String {
+        let version = env!("CARGO_PKG_VERSION");
         let record = crate::succeed::run(
-            &export,
+            &succession_export(),
             "pin-release-commit bramble provider/shade observed shade-next",
         )
         .expect("succession");

@@ -35,9 +35,10 @@
 //! claim 7 when the second pass matches the compiled zero-work law and
 //! this occurrence's retained succession contains each rendered row. The
 //! stage observation does not admit claim 7. Two recover records admit
-//! claim 9 when the pair matches the compiled recovery law. The second
-//! pass does not admit claim 9. Two fresh records admit claim 10 when
-//! both match the compiled fresh law for the succession change and
+//! claim 9 when the pair matches the compiled recovery law and this
+//! occurrence's retained succession contains each rendered row. The
+//! second pass does not admit claim 9. Two fresh records admit claim 10
+//! when both match the compiled fresh law for the succession change and
 //! project. The recovery pair does not admit claim 10. The succession
 //! counters admit claim 11 when they match the compiled quiet law. The
 //! fresh pair does not admit claim 11. The first store counts admit
@@ -74,9 +75,10 @@ pub(super) struct BoundSelection {
     /// follows only when the recorded stage observation matches the compiled
     /// stage law for this occurrence. Claim 7 follows only when the second
     /// pass matches the compiled zero-work law and the retained succession
-    /// contains each rendered row. Claim 9 follows only when
-    /// the recovery pair matches the compiled recovery law. Claim 10
-    /// follows only when the fresh pair matches the compiled fresh law
+    /// contains each rendered row. Claim 9 follows only when the recovery
+    /// pair matches the compiled recovery law and the retained succession
+    /// contains each rendered row. Claim 10 follows only when the fresh
+    /// pair matches the compiled fresh law
     /// for the succession change and project. Claim 11 follows only when
     /// the succession counters match the compiled quiet law. Claim 12
     /// follows only when the first store counts match the compiled image
