@@ -186,7 +186,7 @@ WORLD_VERSION 0.1.37
     fn a_replay_record_clears_claim_18_and_leaves_claim_19() {
         let carried = with_owner(&owner_log());
         let missing = field_text(&carried, "missing");
-        crate::prove_command::assert_claim_gaps(&missing, 2..=18, &[3, 4, 5, 17, 18]);
+        crate::prove_command::assert_claim_gaps(&missing, 2..=18, &[3, 4, 5, 7, 17, 18]);
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"

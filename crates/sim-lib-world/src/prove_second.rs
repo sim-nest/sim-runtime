@@ -12,8 +12,9 @@
 //! not copied into the expected line. The converge vector and the
 //! deliver vector must each hold exactly two records, and both positions
 //! must be the real tag. A gap or a third record leaves claim 7
-//! unproved. A stage observation does not admit claim 7. This module
-//! does not admit claims 8 through 25.
+//! unproved. A law match without each rendered row in this occurrence's
+//! retained succession also leaves claim 7 unproved. A stage observation
+//! does not admit claim 7. This module does not admit claims 8 through 25.
 
 use sim_conformance_evidence::RevocationStatus;
 use sim_kernel::Datum;
@@ -24,7 +25,8 @@ use crate::evidence::release_claim::second_claim;
 /// Claim admissions after claim 7 has been considered.
 ///
 /// Earlier admissions stay in order. Claim 7 is appended only when the
-/// second pass matches the compiled law.
+/// second pass matches the compiled law and the retained succession
+/// contains each rendered row.
 pub(super) fn extend(
     mut admissions: Vec<ClaimAdmission>,
     mut checks: CheckerCatalog,
@@ -56,7 +58,7 @@ mod tests {
     use sim_kernel::Datum;
 
     #[test]
-    fn a_second_pass_admits_claim_7() {
+    fn a_second_pass_matches_the_law_without_the_succession() {
         let bundle = bundle("preserve", 5, 0, "native", false);
         let (retained, expected) = scope_lines(&bundle).expect("pass");
         assert_eq!(retained, expected);
@@ -67,8 +69,7 @@ mod tests {
             &bundle,
             "occurrence-test",
         );
-        assert_eq!(admissions.len(), 1);
-        assert_eq!(admissions[0].claim, 7);
+        assert!(admissions.is_empty());
     }
 
     #[test]
@@ -195,7 +196,7 @@ WORLD_VERSION 0.1.37
         assert!(missing.contains("claim 4 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
         assert!(!missing.contains("claim 6 claim-unproved"), "{missing}");
-        assert!(!missing.contains("claim 7 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 7 claim-unproved"), "{missing}");
         assert!(
             !missing.lines().any(|line| line.starts_with("claim 8 ")),
             "{missing}"
