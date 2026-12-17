@@ -6,7 +6,8 @@
 //! Fresh succession over one exported model record.
 //!
 //! The caller supplies the export and one later change. Both are text.
-//! The export names registry packages, one project, and declared inputs.
+//! The export names registry packages, one project, declared inputs, and
+//! any semantic closure rows the caller retains.
 //! It does not name a checkout, a cache, a transcript, or a
 //! process. The change is observed, sealed, proved, converged, landed,
 //! delivered, and recovered. The repeated convergence and delivery do no
@@ -26,13 +27,17 @@ use crate::service;
 
 #[path = "succeed_ids.rs"]
 mod ids;
+#[path = "succeed_record.rs"]
+mod record;
 #[path = "succession_owner.rs"]
 mod succession_owner;
+pub(crate) use succession_owner::selected_subject;
 pub(crate) use succession_owner::{begin_retention, occurrence_of, retain_and_bind};
 
 const MAX_BYTES: usize = 8_192;
 const MAX_PACKAGES: usize = 32;
 const MAX_INPUTS: usize = 32;
+const MAX_CLOSURE: usize = 256;
 const STATUSES: &[&str] = &[
     "observed",
     "denied",
@@ -50,6 +55,8 @@ const PRIVATE: &[&str] = &[
 ];
 
 struct Package {
+    name: String,
+    version: String,
     origin: String,
 }
 
@@ -65,6 +72,11 @@ struct Export {
     packages: Vec<Package>,
     project: String,
     inputs: Vec<Row>,
+    /// Sorted `package name version origin` rows, joined by `; `.
+    ///
+    /// Empty when the caller retained no closure. Path origins are allowed
+    /// here. They stay refused on `packages`.
+    closure: String,
 }
 
 struct Change {
@@ -118,6 +130,7 @@ enum Stop {
 /// # Errors
 /// Returns an error when a bound observation or its seal breaks contract.
 pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldError> {
+    let change_text = change_text.strip_suffix('\n').unwrap_or(change_text);
     let host = host_of(export_text, change_text);
     if export_text.len() > MAX_BYTES || change_text.len() > MAX_BYTES {
         return Ok(gap("bound", &host));
@@ -149,7 +162,15 @@ pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldEr
         Ok(first) => first,
         Err(stop) => return stop_datum(stop, &host),
     };
-    Ok(record(&export, &change, &first))
+    let (linux_token, closed) = profile::tokens(&export, &first);
+    Ok(record::write(
+        &export,
+        &change,
+        &first,
+        change_text,
+        linux_token,
+        closed,
+    ))
 }
 
 fn host_of(export_text: &str, change_text: &str) -> Host {
@@ -329,114 +350,6 @@ fn admit(export: &Export, change: &Change) -> Option<&'static str> {
     None
 }
 
-fn record(export: &Export, change: &Change, first: &First) -> Datum {
-    let (linux_token, closed) = profile::tokens(export, first);
-    let text = canonical(export, change, first, linux_token, closed);
-    let input_ids = first
-        .input_ids
-        .iter()
-        .cloned()
-        .map(Datum::String)
-        .collect::<Vec<_>>();
-    Datum::Node {
-        tag: Symbol::qualified("world", "succession-v1"),
-        fields: vec![
-            (Symbol::new("change"), Datum::String(change.id.clone())),
-            (
-                Symbol::new("change-id"),
-                Datum::String(first.change_id.clone()),
-            ),
-            (Symbol::new("closed"), Datum::String(closed.to_owned())),
-            (
-                Symbol::new("converge-first"),
-                query::count_datum(first.converge),
-            ),
-            (
-                Symbol::new("converge-second"),
-                query::count_datum(first.converge_second),
-            ),
-            (
-                Symbol::new("deliver-first"),
-                query::count_datum(first.deliver),
-            ),
-            (
-                Symbol::new("deliver-second"),
-                query::count_datum(first.deliver_second),
-            ),
-            (Symbol::new("effects"), query::count_datum(first.effects)),
-            (Symbol::new("holds"), query::count_datum(first.holds)),
-            (Symbol::new("input-ids"), Datum::Vector(input_ids)),
-            (Symbol::new("land"), query::count_datum(first.land)),
-            (Symbol::new("linux"), Datum::String(linux_token.to_owned())),
-            (Symbol::new("observed"), query::count_datum(first.observed)),
-            (
-                Symbol::new("origin"),
-                Datum::String(export.packages[0].origin.clone()),
-            ),
-            (
-                Symbol::new("postimage"),
-                Datum::String(first.postimage.clone()),
-            ),
-            (
-                Symbol::new("preimage"),
-                Datum::String(first.preimage.clone()),
-            ),
-            (
-                Symbol::new("project"),
-                Datum::String(export.project.clone()),
-            ),
-            (Symbol::new("proved"), query::count_datum(first.proved)),
-            (Symbol::new("record"), Datum::String(text)),
-            (
-                Symbol::new("recovery"),
-                Datum::String(first.recovery.to_owned()),
-            ),
-            (
-                Symbol::new("recovery-reads"),
-                query::count_datum(first.recovery_reads),
-            ),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("seal"), query::count_datum(first.seal)),
-            (
-                Symbol::new("subprocesses"),
-                query::count_datum(first.subprocesses),
-            ),
-        ],
-    }
-}
-
-fn canonical(
-    export: &Export,
-    change: &Change,
-    first: &First,
-    linux_token: &str,
-    closed: &str,
-) -> String {
-    [
-        format!("change {}", change.id),
-        format!("project {}", export.project),
-        format!("origin {}", export.packages[0].origin),
-        "warm false".to_owned(),
-        "fixture-change false".to_owned(),
-        format!("observed {}", first.observed),
-        format!("proved {}", first.proved),
-        format!("seal {}", first.seal),
-        format!("converge-first {}", first.converge),
-        format!("converge-second {}", first.converge_second),
-        format!("land {}", first.land),
-        format!("deliver-first {}", first.deliver),
-        format!("deliver-second {}", first.deliver_second),
-        format!("recovery {}", first.recovery),
-        format!("recovery-reads {}", first.recovery_reads),
-        format!("holds {}", first.holds),
-        format!("linux {linux_token}"),
-        format!("closed {closed}"),
-        format!("preimage {}", first.preimage),
-        format!("postimage {}", first.postimage),
-    ]
-    .join("; ")
-}
-
 fn digest(ids: &[String], seals: &mut u64) -> Result<String, Stop> {
     *seals = seals.saturating_add(1);
     let mut ordered = ids.to_vec();
@@ -480,6 +393,7 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
     let mut packages = Vec::new();
     let mut project = None;
     let mut inputs = Vec::new();
+    let mut closure_rows = Vec::new();
     let mut linux = false;
     for line in lines {
         if line.is_empty() {
@@ -494,8 +408,9 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
                 if fields.next().is_some() || packages.len() == MAX_PACKAGES {
                     return Err(Stop::Gap("bad-record"));
                 }
-                let _ = (name, version);
                 packages.push(Package {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
                     origin: origin.to_owned(),
                 });
             }
@@ -519,6 +434,18 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
                 }
                 inputs.push(parse_row(&mut fields)?);
             }
+            Some("closure") => {
+                if closure_rows.len() == MAX_CLOSURE {
+                    return Err(Stop::Gap("bound"));
+                }
+                let name = require_token(fields.next())?;
+                let version = closure_version(fields.next())?;
+                let origin = require_token(fields.next())?;
+                if fields.next().is_some() || !matches!(origin, "registry" | "path" | "git") {
+                    return Err(Stop::Gap("bad-record"));
+                }
+                closure_rows.push(format!("package {name} {version} {origin}"));
+            }
             _ => return Err(Stop::Gap("bad-record")),
         }
     }
@@ -528,11 +455,13 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
     if packages.is_empty() || inputs.is_empty() {
         return Err(Stop::Gap("bad-record"));
     }
+    closure_rows.sort();
     Ok(Export {
         linux,
         packages,
         project,
         inputs,
+        closure: closure_rows.join("; "),
     })
 }
 
@@ -595,6 +524,26 @@ fn split_selector(selector: &str) -> Option<(&str, &str)> {
 fn require_token(value: Option<&str>) -> Result<&str, Stop> {
     let value = value.ok_or(Stop::Gap("bad-record"))?;
     if token(value) {
+        Ok(value)
+    } else {
+        Err(Stop::Gap("bad-record"))
+    }
+}
+
+/// A closure version keeps Cargo build metadata.
+///
+/// The ordinary token refuses `+`. Package versions such as
+/// `1.1.1+spec-1.1.0` are still one semantic version, so the closure
+/// grammar allows that character inside the version only.
+fn closure_version(value: Option<&str>) -> Result<&str, Stop> {
+    let value = value.ok_or(Stop::Gap("bad-record"))?;
+    let allowed = !value.is_empty()
+        && value.len() <= 64
+        && !value.starts_with(['-', '.', '+'])
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '+'));
+    if allowed {
         Ok(value)
     } else {
         Err(Stop::Gap("bad-record"))

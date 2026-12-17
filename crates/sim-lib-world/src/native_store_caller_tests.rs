@@ -108,7 +108,10 @@ fn a_missing_primary_head_is_not_writer_success() {
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&retained, "tag"), "world/converge-v1");
     assert_eq!(super::value(&retained, "case"), "preserve");
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("head").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let retried = super::fact(&super::spawn(&dir, "preserve", name));

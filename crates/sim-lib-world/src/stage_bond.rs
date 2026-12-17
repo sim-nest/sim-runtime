@@ -112,10 +112,16 @@ pub(crate) fn recorded_pairs() -> Vec<(String, String)> {
     observation::recorded_pairs()
 }
 
+pub(crate) use observation::note_selected;
+pub(crate) use observation::{CleanupCommit, cleanup_matches, record_cleanup};
 pub(crate) use observation::{PublicationHold, publication_is_nested};
 
 pub(crate) fn read_succession() -> Option<String> {
     observation::read_succession()
+}
+
+pub(crate) fn observation_root() -> Option<std::path::PathBuf> {
+    observation::observation_root()
 }
 
 pub(crate) fn begin_succession() -> bool {
@@ -126,6 +132,18 @@ pub(crate) fn note_if_open(
     record: sim_kernel::Datum,
 ) -> Result<sim_kernel::Datum, crate::WorldError> {
     observation::note_if_open(record)
+}
+
+pub(crate) fn note_records_if_open(
+    records: &[&sim_kernel::Datum],
+) -> Result<Option<String>, crate::WorldError> {
+    observation::note_records_if_open(records)
+}
+
+pub(crate) fn note_with_log(
+    record: sim_kernel::Datum,
+) -> Result<(sim_kernel::Datum, Option<String>), crate::WorldError> {
+    observation::note_with_log(record)
 }
 
 pub(crate) fn publish_succession(record: &sim_kernel::Datum) -> Option<String> {

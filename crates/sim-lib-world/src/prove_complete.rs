@@ -13,10 +13,33 @@
 //! a stage-one bond for that occurrence. A stage line written in the
 //! document does not replace that bond. Support edges are read and
 //! reported, and they do not decide claim 8. `derive_completion` stays
-//! pure. This command selects the recorded line and `complete_native`
-//! attaches the cleanup hold.
-
-use std::time::Duration;
+//! pure. This command selects the recorded line and reopens the retained
+//! cleanup intervals for that occurrence through the cleanup owner.
+//! An absent, short, or mismatched record stays an open support. A
+//! reopened file does not clear support 9. The two replay inputs are the
+//! fresh command's recovered token and the change sentence that token
+//! was checked against. They stay empty when those fields are missing,
+//! disagree, or are the same string. The artifact list comes from the
+//! land command's second file read on this succession. The release list
+//! stays empty unless this process hashes the installer extract beside
+//! the running binary. That extract is `registry/src` beside the prefix
+//! that contains `bin`, or `cargo-home/registry/src` beside the install
+//! root. The archive matches the extract. A sparse-index file beside
+//! the extract does not mark the crate published. A retained
+//! `registry-binding` file at the install prefix, or at the install root
+//! beside `cargo-home`, sets `registry_published` only when a fresh
+//! crates.io observation returns its checksum and that checksum is the
+//! verified archive. The release-install command writes that file from
+//! the registry observation. A file written from the local archive stays
+//! unpublished. The hash is not the
+//! digest of the compiled package line. The
+//! compile-time crate directory is not that extract. A binary outside
+//! `bin` supplies nothing. Rows in the document do not set that
+//! obligation. Authority transfers come from the installed transfer owner
+//! for the same succession, landed artifact and stage proofs. Claim 25
+//! reads the stage proof recorded for this occurrence and the succession
+//! begin. It does not write that proof. A missing stage proof leaves
+//! claim 25 unproved.
 
 use sha2::{Digest, Sha256};
 use sim_kernel::{Datum, Symbol};
@@ -53,8 +76,31 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
             }]),
         ));
     };
-    let fresh = crate::completion::native_bundle_from_log(&document.log)
+    let mut fresh = crate::completion::native_bundle_from_log(&document.log)
         .map_err(|_| WorldError::Qualification("usage".to_owned()))?;
+    let stages = reopen_stages(&document, &mut fresh);
+    let succession_differs =
+        crate::stage_one::read_succession().as_deref() != Some(document.log.as_str());
+    if succession_differs {
+        clear_submitted_rows(&mut fresh, &["land", "journal", "replay"]);
+    }
+    let bound = super::prove_selection::bind(&fresh, &document.occurrence);
+    let (human_selection, begin_authority, source_digest, admissions, checks) = match bound {
+        Some(bound) => (
+            bound.selection,
+            bound.begin,
+            bound.digest,
+            bound.admissions,
+            bound.checks,
+        ),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            CheckerCatalog::without_evidence(),
+        ),
+    };
     let world = WorldSealId {
         value: document.occurrence.clone(),
     };
@@ -64,48 +110,101 @@ pub(super) fn complete_from(document: &str) -> Result<Datum, WorldError> {
     let selected = SelectedRoadmap {
         id: roadmap.clone(),
         final_world: world.clone(),
-        human_selection: String::new(),
-        begin_authority: String::new(),
-        source_digest: String::new(),
+        human_selection,
+        begin_authority,
+        source_digest: source_digest.clone(),
         sibling_dependency: None,
     };
+    let (recovered, compared) = crate::completion::replay_inputs(&fresh).unwrap_or_default();
     let state = RebuiltExecution {
         final_world: world.clone(),
-        replay_digest: String::new(),
+        replay_digest: recovered,
         frontier: Vec::new(),
         continuation: None,
         second_pass_work: 0,
         leases: Vec::new(),
         uncertain_effects: Vec::new(),
-        artifacts: Vec::new(),
+        artifacts: {
+            let refused = crate::completion::land_artifacts(&fresh);
+            if refused.is_empty() {
+                crate::completion::artifacts_for_occurrence(&document.occurrence)
+            } else {
+                Vec::new()
+            }
+        },
     };
+    if succession_differs {
+        clear_submitted_rows(&mut fresh, &["deliver"]);
+    }
     let evidence = EvidenceCatalog {
         id: EvidenceSetId {
             value: document.occurrence.clone(),
         },
         roadmap,
         final_world: world,
-        source_digest: String::new(),
-        replay_digest: String::new(),
-        admissions: Vec::new(),
+        source_digest,
+        replay_digest: compared,
+        admissions,
         fresh,
-        releases: Vec::new(),
+        releases: if crate::completion::installed_releases(&document.log).is_empty() {
+            crate::completion::installer_publication()
+        } else {
+            Vec::new()
+        },
         linux: LinuxBoundary::Native,
         model_provider_credential: false,
-        stages: None,
-        cleanup: None,
+        stages,
+        cleanup: crate::completion::cleanup_for(&document.occurrence),
         stage_evidence: Some(stage),
     };
-    let derived = super::ProveCommandLib::complete_native(
-        &selected,
-        &state,
-        &evidence,
-        &CheckerCatalog::without_evidence(),
-        &[],
-        None,
-        Duration::ZERO,
-    );
+    let derived = crate::completion::complete_retained(&selected, &state, &evidence, &checks);
     Ok(report(&document, derived))
+}
+
+fn clear_submitted_rows(bundle: &mut Datum, names: &[&str]) {
+    let Datum::Node { fields, .. } = bundle else {
+        return;
+    };
+    for (key, value) in fields {
+        if names.contains(&key.as_qualified_str().as_str()) {
+            *value = Datum::Vector(Vec::new());
+        }
+    }
+}
+
+/// Stages run after the succession closes. Their results belong to the digest
+/// of the original bytes. Appending them to the live log would change it.
+/// Keep every submitted row so contradictory observations still reach the checker.
+fn reopen_stages(
+    document: &Document,
+    bundle: &mut Datum,
+) -> Option<crate::completion::NativeStageProof> {
+    let (stage, cold) = crate::completion::NativeStageProof::observations_for(&document.occurrence);
+    if crate::stage_one::read_succession().as_deref() == Some(document.log.as_str())
+        && let Datum::Node { fields, .. } = bundle
+    {
+        for (key, value) in fields {
+            let Datum::Vector(rows) = value else { continue };
+            let observation = match key.as_qualified_str().as_str() {
+                "stage-one" => stage.as_ref().map(|seen| {
+                    super::prove_stage::stage_one_record(&document.occurrence, &seen.stage)
+                }),
+                "cold-stage" => cold.as_ref().map(|seen| {
+                    super::prove_stage::cold_stage_record(&document.occurrence, &seen.stage)
+                }),
+                _ => None,
+            };
+            if let Some(record) = observation
+                && !rows.contains(&record)
+            {
+                rows.push(record);
+            }
+        }
+    }
+    Some(crate::completion::NativeStageProof {
+        stage_one: stage?,
+        cold: cold?,
+    })
 }
 
 fn parse(document: &str) -> Result<Document, WorldError> {
@@ -477,4 +576,93 @@ mod tests {
         println!("CANDIDATE_ARGV prove complete <sim-world-completion-evidence-v1>");
         println!("CANDIDATE_OCCURRENCE {DURABLE_SUBJECT}");
     }
+
+    #[test]
+    fn an_open_command_log_completed_by_the_owner_is_not_a_seal() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        crate::stage_one::set_stage_observation_root(Some(root.clone()));
+        let log = open_command_log();
+        let occurrence = succession_id(&log);
+        crate::stage_one::execute_for(&occurrence).expect("stage owner");
+        let returned = run(&document(&log, None));
+        let missing = field(&returned, "missing");
+        assert_eq!(field(&returned, "domain"), "", "{missing}");
+        assert_eq!(field(&returned, "occurrence"), occurrence, "{missing}");
+        assert!(
+            missing
+                .lines()
+                .all(|line| line != "claim 8 support-missing"),
+            "{missing}"
+        );
+        assert!(
+            missing.lines().any(|line| line == "claim 20 support-9"),
+            "{missing}"
+        );
+        assert!(
+            missing.lines().any(|line| line == "claim 17 replay-digest"),
+            "{missing}"
+        );
+        assert!(
+            missing
+                .lines()
+                .any(|line| line == "claim 12 artifact-postimage"),
+            "{missing}"
+        );
+        assert!(
+            missing
+                .lines()
+                .any(|line| line == "claim 21 release-missing"),
+            "{missing}"
+        );
+        assert!(
+            missing.lines().all(|line| line != "claim 21 support-10"),
+            "{missing}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn open_command_log() -> String {
+        assert!(crate::stage_one::begin_succession());
+        let export = "\
+export world/succession-export-v1
+linux native
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project bramble
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+";
+        let change = "drift9a bramble provider/marker observed marker-next";
+        for _ in 0..2 {
+            let record = crate::succeed::run(export, change).expect("succession");
+            crate::stage_one::publish_succession(&record).expect("publish");
+        }
+        crate::fresh::run(export, change).expect("first fresh");
+        crate::fresh::run(export, change).expect("second fresh");
+        crate::stage_one::read_succession().expect("retained")
+    }
+
+    fn install_command_log() -> String {
+        assert!(crate::stage_one::begin_succession());
+        let export = "\
+export world/succession-export-v1
+linux native
+package sim-incremental-core 0.5.2 registry
+package sim-storage-port 0.2.2 registry
+package sim-lib-world 0.1.1 registry
+project bramble
+input provider/widget observed widget-body
+input remote/hostile unavailable -
+";
+        let change = "drift9a bramble provider/marker observed marker-next";
+        let record = crate::succeed::run(export, change).expect("succession");
+        crate::stage_one::publish_succession(&record).expect("publish");
+        crate::fresh::run(export, change).expect("fresh");
+        crate::stage_one::read_succession().expect("retained")
+    }
+
+    #[path = "prove_install_fresh.rs"]
+    mod prove_install_fresh;
 }

@@ -196,6 +196,9 @@ fn child_derive() {
     let log = qualified_log(&selection, replay);
     let mut inputs = proved();
     inputs.2.fresh = native_bundle_from_log(&log).expect("native bundle");
+    inputs.0.human_selection = replay_selection(&selection);
+    (inputs.1.replay_digest, inputs.2.replay_digest) =
+        super::super::replay_inputs(&inputs.2.fresh).expect("selected comparison");
     inputs.2.linux = LinuxBoundary::Native;
     let token = std::env::var("SIM_WORLD_STAGE_PROOF").expect("stage proof");
     let parsed = super::super::NativeStageProof::parse_token(&token);
@@ -262,16 +265,21 @@ fn child_recover() {
     println!("TRIAL_RECOVER {}", crate::command::render(&record));
 }
 
+fn replay_selection(selection: &str) -> String {
+    format!("drift9a bramble provider/marker observed {selection}")
+}
+
 fn qualified_log(selection: &str, replay: &str) -> String {
+    let sentence = replay_selection(selection);
     format!(
         "\
 WORLD_VERSION 0.1.32
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
 #(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{selection}\") (closed \"linux\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"native\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{selection}\") (closed \"linux\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"native\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
-#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"native\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"native\"))
-#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"native\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"native\"))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{selection}\") (closed \"linux\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"native\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0) (selection \"{sentence}\"))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{selection}\") (closed \"linux\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"native\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0) (selection \"{sentence}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"native\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"native\") (recovered \"drift9a\") (compared \"{sentence}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"native\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"native\") (recovered \"drift9a\") (compared \"{sentence}\"))
 #(world/converge-v1 (case \"preserve\") (effects 0) (invokes 5) (resident true) (subprocesses 0))
 #(world/converge-v1 (case \"native\") (effects 0) (invokes 0) (resident true) (subprocesses 0))
 #(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop false) (realization \"native\") (resident true) (subprocesses 0))

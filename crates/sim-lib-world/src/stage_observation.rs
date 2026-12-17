@@ -83,6 +83,10 @@ fn root_path() -> Option<PathBuf> {
     (!value.is_empty()).then(|| PathBuf::from(value))
 }
 
+pub(super) fn observation_root() -> Option<PathBuf> {
+    root_path()
+}
+
 fn write_record(root: &Path, counter: u64, body: &str, mac: &[u8; 32]) -> bool {
     if !crate::converge::native_store::ensure_private_root(root) {
         return false;
@@ -116,6 +120,58 @@ fn read_match(root: &Path, mac: &[u8; 32], body: &str) -> bool {
         return false;
     };
     stored == body && super::mac_for(counter, &stored) == *mac
+}
+
+/// Outcome of one attempt to store a cleanup commitment.
+pub(crate) enum CleanupCommit {
+    /// This call wrote the commitment after the measurement closure.
+    Stored,
+    /// A commitment for this occurrence was already present. The measurement
+    /// closure was not called.
+    Kept,
+    /// The commitment was not written.
+    Refused,
+}
+
+/// Publish the producer's measurement and its independent owner commitment
+/// under the same writer lock. A lost acknowledgement leaves readers able
+/// to compare the two durable values, or refuse a partial update. An
+/// existing commitment for this occurrence stays in place, and the
+/// measurement closure is not called.
+pub(crate) fn record_cleanup(
+    root: &Path,
+    occurrence: &str,
+    digest: &[u8; 32],
+    publish: impl FnOnce() -> bool,
+) -> CleanupCommit {
+    let Some(parent) = open_private_dir(root) else {
+        return CleanupCommit::Refused;
+    };
+    let Some(dir) = ensure_observations(&parent) else {
+        return CleanupCommit::Refused;
+    };
+    let Some(_lock) = observation_lock(&dir) else {
+        return CleanupCommit::Refused;
+    };
+    let name = format!("cleanup-{occurrence}");
+    if read_private(&dir, &name).is_some() {
+        return CleanupCommit::Kept;
+    }
+    if publish() && write_atomic(&dir, &name, digest) && fsync(&parent).is_ok() {
+        CleanupCommit::Stored
+    } else {
+        CleanupCommit::Refused
+    }
+}
+
+pub(crate) fn cleanup_matches(root: &Path, occurrence: &str, digest: &[u8; 32]) -> bool {
+    let Some(parent) = open_private_dir(root) else {
+        return false;
+    };
+    let Some(dir) = open_observations(&parent) else {
+        return false;
+    };
+    read_private(&dir, &format!("cleanup-{occurrence}")).as_deref() == Some(digest.as_slice())
 }
 
 fn open_private_dir(path: &Path) -> Option<File> {
@@ -191,6 +247,15 @@ fn observation_lock(dir: &File) -> Option<File> {
 }
 
 fn write_atomic(dir: &File, name: &str, bytes: &[u8]) -> bool {
+    replace_synced(dir, name, bytes, |dir| fsync(dir).is_ok())
+}
+
+fn replace_synced(
+    dir: &File,
+    name: &str,
+    bytes: &[u8],
+    confirm_directory: impl FnOnce(&File) -> bool,
+) -> bool {
     let temp = format!(
         ".n.{}.{}",
         std::process::id(),
@@ -223,32 +288,13 @@ fn write_atomic(dir: &File, name: &str, bytes: &[u8]) -> bool {
         let _ = unlinkat(dir, temp.as_str(), AtFlags::empty());
         return false;
     }
-    if fsync(dir).is_err() {
-        let _ = unlinkat(dir, name, AtFlags::empty());
-        let _ = fsync(dir);
-        return false;
-    }
-    true
+    // Rename already replaced the prior name. Losing the acknowledgement
+    // leaves that effect uncertain. A later reader syncs its own observation.
+    confirm_directory(dir)
 }
 
 fn read_private(dir: &File, name: &str) -> Option<Vec<u8>> {
-    let fd = openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let mut file = File::from(fd);
-    let stat = fstat(&file).ok()?;
-    if !private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > LIMIT {
-        return None;
-    }
-    let mut bytes = vec![0_u8; stat.st_size as usize];
-    if file.read(&mut bytes).ok()? != bytes.len() {
-        return None;
-    }
-    Some(bytes)
+    read_named(dir, name, LIMIT)
 }
 
 const SUCCESSION_FILE: &str = "succession-record";
@@ -256,24 +302,13 @@ pub(super) const SUCCESSION_LIMIT: u64 = 65_536;
 
 #[path = "succession_log.rs"]
 mod succession_log;
-pub(super) use succession_log::{begin_succession, note_if_open, publish_succession};
+pub(crate) use succession_log::note_selected;
+pub(super) use succession_log::{
+    begin_succession, note_if_open, note_records_if_open, note_with_log, publish_succession,
+};
 
 thread_local! {
     static SUCCESSION: RefCell<Option<String>> = const { RefCell::new(None) };
-}
-
-pub(super) fn write_succession(bytes: &str) -> bool {
-    if bytes.len() as u64 > SUCCESSION_LIMIT {
-        return false;
-    }
-    let Some(root) = root_path() else {
-        SUCCESSION.with(|slot| *slot.borrow_mut() = Some(bytes.to_owned()));
-        return true;
-    };
-    let Some(dir) = open_private_dir(&root) else {
-        return false;
-    };
-    write_atomic(&dir, SUCCESSION_FILE, bytes.as_bytes())
 }
 
 pub(super) fn read_succession() -> Option<String> {
@@ -289,7 +324,7 @@ fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
     let fd = openat(
         dir,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .ok()?;
@@ -299,9 +334,8 @@ fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
         return None;
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
-    if file.read(&mut bytes).ok()? != bytes.len() {
-        return None;
-    }
+    file.read_exact(&mut bytes).ok()?;
+    fsync(dir).ok()?;
     Some(bytes)
 }
 
@@ -397,6 +431,27 @@ mod tests {
     use super::super::ExecutionBond;
 
     const BODY: &str = "stage-one|world-final|subject|40|aa|bb|10000|9500|7000|true";
+
+    #[test]
+    fn a_lost_directory_acknowledgement_preserves_the_installed_log_for_recovery() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let dir = super::open_private_dir(&root).expect("private root");
+        let name = super::SUCCESSION_FILE;
+        assert!(super::write_atomic(&dir, name, b"prior"));
+        assert!(!super::replace_synced(
+            &dir,
+            name,
+            b"prior and append",
+            |_| false
+        ));
+        drop(dir);
+        let reopened = super::open_private_dir(&root).expect("reopen");
+        assert_eq!(
+            super::read_named(&reopened, name, 32).as_deref(),
+            Some(b"prior and append".as_slice())
+        );
+        std::fs::remove_dir_all(root).expect("retire");
+    }
 
     #[test]
     fn a_fresh_process_matches_a_recorded_body() {

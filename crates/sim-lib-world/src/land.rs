@@ -44,7 +44,44 @@ pub(crate) fn run_args(args: &[String]) -> Result<Datum, WorldError> {
         [case, _] => Ok(gap(case, "unknown-case", "")),
         _ => Ok(gap("", "unknown-case", "")),
     };
-    record.and_then(crate::stage_one::note_if_open)
+    let (record, written) = match record {
+        Ok(record) => crate::stage_one::note_with_log(record)?,
+        Err(error) => return Err(error),
+    };
+    retain_checkout_read(&record, written.as_deref());
+    Ok(record)
+}
+
+fn retain_checkout_read(record: &Datum, written: Option<&str>) {
+    let Datum::Node { tag, fields } = record else {
+        return;
+    };
+    if tag.as_qualified_str() != "world/land-checkout-v1" {
+        return;
+    }
+    let Some(head) = field_text(fields, "head") else {
+        return;
+    };
+    let Some(observed) = field_text(fields, "observed-sha256") else {
+        return;
+    };
+    crate::completion::retain_land_read(head, observed, written);
+}
+
+fn field_text<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a str> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        let Datum::String(text) = value else {
+            return None;
+        };
+        if found.replace(text.as_str()).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// Runs one named model landing case.

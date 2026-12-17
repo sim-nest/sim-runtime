@@ -24,7 +24,6 @@ use crate::product::Declaration;
 use crate::query;
 use crate::release;
 use crate::seal;
-use crate::seal_compile;
 use crate::service;
 use crate::succeed;
 use crate::{
@@ -287,19 +286,10 @@ impl WorldEntrypoint {
                 }
             }
             Some("read-only") if argv.len() == 2 => Ok(Outcome::Value(self.read_only_value())),
-            Some("measure") if argv.len() == 3 => match argv[2].as_str() {
-                "status" => self.measure_status_outcome(),
-                "why" => self.measure_outcome(),
-                "plan" => self.measure_plan_outcome(),
-                "seal" => self.measure_seal_outcome(),
-                "stop" => self.measure_stop_outcome(),
-                "cleanup" => self.measure_cleanup_outcome(),
-                "missed" => self.measure_missed_outcome(),
-                _ => Ok(Outcome::Refused {
-                    call: "usage".to_owned(),
-                    reason: "usage".to_owned(),
-                }),
-            },
+            Some("measure") if argv.len() == 4 && argv[2] == "hold" => {
+                self.measure_hold_for(&argv[3])
+            }
+            Some("measure") if argv.len() == 3 => self.measure_at(&argv[2]),
             Some("seal") => self.seal_command(&argv[2..], false),
             Some("universe") => self.seal_command(&argv[2..], true),
             Some("seal-diff") => self.seal_diff_command(&argv[2..]),
@@ -335,6 +325,9 @@ impl WorldEntrypoint {
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("release-why") if argv.len() == 4 => release::why(&argv[2], &argv[3])
+                .map(Outcome::Value)
+                .map_err(eval_error),
+            Some("release-install") if argv.len() == 2 => release::observe_compiled()
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("deliver") if matches!(argv.len(), 3 | 4) => deliver::command(&argv[2..])
@@ -414,7 +407,7 @@ impl WorldEntrypoint {
             Some("effects") if argv.len() == 3 => effects::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
-            Some("journal") if argv.len() == 3 => journal::run(&argv[2])
+            Some("journal") if argv.len() == 3 => journal::command(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
             Some("operate") if argv.len() == 3 => operate::run(&argv[2])
@@ -443,6 +436,14 @@ impl WorldEntrypoint {
             Some("transfer") if argv.len() == 3 => transfer::run(&argv[2])
                 .map(Outcome::Value)
                 .map_err(eval_error),
+            Some("transfer") if argv.len() == 5 && argv[2] == "retain" => {
+                crate::stage_one::installed_transfer::retain(
+                    &argv[3],
+                    std::path::Path::new(&argv[4]),
+                )
+                .map(Outcome::Value)
+                .map_err(eval_error)
+            }
             Some("produce") if matches!(argv.len(), 3 | 4) => crate::product::protected::command(
                 &self.product,
                 &argv[2],
@@ -487,64 +488,6 @@ impl WorldEntrypoint {
         })
     }
 
-    fn measure_status_outcome(&self) -> Result<Outcome> {
-        self.cached_outcome(query::measure_status(), "status")
-    }
-
-    fn measure_outcome(&self) -> Result<Outcome> {
-        self.cached_outcome(query::measure_why(), "why")
-    }
-
-    fn cached_outcome(
-        &self,
-        measured: Result<query::MeasuredQuery, crate::WorldError>,
-        command: &'static str,
-    ) -> Result<Outcome> {
-        let measured = measured.map_err(eval_error)?;
-        if measured.within_ceiling {
-            Ok(Outcome::Value(measured.record))
-        } else {
-            Ok(Outcome::OverCeiling {
-                value: measured.record,
-                command,
-            })
-        }
-    }
-
-    fn measure_stop_outcome(&self) -> Result<Outcome> {
-        let measured = crate::stop_ack::measure_stop().map_err(eval_error)?;
-        if measured.within_ceiling {
-            Ok(Outcome::Value(measured.record))
-        } else {
-            Ok(Outcome::OverCeiling {
-                value: measured.record,
-                command: "stop",
-            })
-        }
-    }
-
-    fn measure_cleanup_outcome(&self) -> Result<Outcome> {
-        crate::cleanup_beats::measure_cleanup()
-            .map(Outcome::Value)
-            .map_err(eval_error)
-    }
-
-    fn measure_missed_outcome(&self) -> Result<Outcome> {
-        let measured = crate::missed_beat::measure_missed().map_err(eval_error)?;
-        if measured.within_ceiling {
-            Ok(Outcome::Value(measured.record))
-        } else {
-            Ok(Outcome::OverCeiling {
-                value: measured.record,
-                command: "missed",
-            })
-        }
-    }
-
-    fn measure_seal_outcome(&self) -> Result<Outcome> {
-        seal_compile::run().map(Outcome::Value).map_err(eval_error)
-    }
-
     fn seal_command(&self, args: &[String], universe: bool) -> Result<Outcome> {
         let parsed = match args {
             [] => Some((None, None)),
@@ -583,18 +526,6 @@ impl WorldEntrypoint {
         seal::diff_admitted(before, after, target)
             .map(Outcome::Value)
             .map_err(eval_error)
-    }
-
-    fn measure_plan_outcome(&self) -> Result<Outcome> {
-        let measured = plan::measure().map_err(eval_error)?;
-        if measured.within_ceiling {
-            Ok(Outcome::Value(measured.record))
-        } else {
-            Ok(Outcome::OverCeiling {
-                value: measured.record,
-                command: "plan",
-            })
-        }
     }
 
     fn plan_outcome(&self, args: &[String]) -> Result<Outcome> {
@@ -686,7 +617,10 @@ impl WorldEntrypoint {
     }
 }
 
-const USAGE: &str = "usage: sim world project KIND FACT VALUE | diff KIND FACT BEFORE AFTER | why CONCLUSION FACT | compose STEPS | read-only | replace | drop-owner | reopen | measure status | measure why | measure plan | measure seal | measure stop | measure cleanup | measure missed | assay | plan [text|card] [CONTINUATION] | snapshot DOCUMENT SELECTOR | snapshot-diff BEFORE AFTER SELECTOR | service REALIZATION SELECTOR | service-plan REALIZATION [SELECTOR DESIRED] | release-plan REALIZATION [SELECTOR DESIRED] | release-status REALIZATION | release-why REALIZATION SELECTOR | deliver REALIZATION [SELECTOR DESIRED] | deliver-status REALIZATION [VIEW] | deliver-why REALIZATION SELECTOR [VIEW] | canary REALIZATION SOURCE DESTINATION PURPOSE [issued|spent] | conduct CASE | qualify CASE | schedule CASE | converge CASE | fixed CASE | transact CASE | land CASE [ROOT] | recover CASE | manifest CASE | promote CASE | bind CASE | journal CASE | operate CASE | author CASE | work CASE | fresh EXPORT CHANGE | retain | succeed EXPORT CHANGE | transfer DOCUMENT | produce INPUT [DEFECT] | seal [DOCUMENT [TARGET]] | universe [DOCUMENT [TARGET]] | seal-diff BEFORE AFTER [TARGET]";
+const USAGE: &str = "usage: sim world project KIND FACT VALUE | diff KIND FACT BEFORE AFTER | why CONCLUSION FACT | compose STEPS | read-only | replace | drop-owner | reopen | measure status | measure why | measure plan | measure seal | measure stop | measure cleanup | measure hold [OCCURRENCE] | measure missed | measure replay | measure hot | measure proof | measure cold | assay | plan [text|card] [CONTINUATION] | snapshot DOCUMENT SELECTOR | snapshot-diff BEFORE AFTER SELECTOR | service REALIZATION SELECTOR | service-plan REALIZATION [SELECTOR DESIRED] | release-plan REALIZATION [SELECTOR DESIRED] | release-status REALIZATION | release-why REALIZATION SELECTOR | release-install | deliver REALIZATION [SELECTOR DESIRED] | deliver-status REALIZATION [VIEW] | deliver-why REALIZATION SELECTOR [VIEW] | canary REALIZATION SOURCE DESTINATION PURPOSE [issued|spent] | conduct CASE | qualify CASE | schedule CASE | converge CASE | fixed CASE | transact CASE | land CASE [ROOT] | recover CASE | manifest CASE | promote CASE | bind CASE | journal CASE | operate CASE | author CASE | work CASE | fresh EXPORT CHANGE | retain | succeed EXPORT CHANGE | transfer DOCUMENT | transfer retain OCCURRENCE CARGO | produce INPUT [DEFECT] | seal [DOCUMENT [TARGET]] | universe [DOCUMENT [TARGET]] | seal-diff BEFORE AFTER [TARGET]";
+#[path = "command_measure.rs"]
+mod measure;
+
 #[cfg(test)]
 #[path = "command_argv.rs"]
 mod argv_dispatch;

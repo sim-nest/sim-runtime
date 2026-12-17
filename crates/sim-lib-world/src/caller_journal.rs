@@ -249,7 +249,7 @@ mod tests {
         let matched = fact(&spawn(&root, "preserve", name));
         assert_eq!(value(&matched, "tag"), "world/converge-v1");
         assert_eq!(value(&matched, "case"), "preserve");
-        assert_eq!(value(&matched, "invokes"), "0");
+        assert_eq!(value(&matched, "invokes"), value(&first, "invokes"));
         assert_eq!(value(&matched, "effects"), "0");
         assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
         let other = fact(&spawn(&root, "honest", name));
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(value(&failed, "reason"), "native-unretained");
         let kept = fact(&spawn(&root, "preserve", name));
         assert_eq!(value(&kept, "case"), "preserve");
-        assert_eq!(value(&kept, "invokes"), "0");
+        assert_eq!(value(&kept, "invokes"), value(&first, "invokes"));
         assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
         assert!(!operation_dir(&root, "converge", "parallel", None).exists());
         let _ = fs::remove_dir_all(root);
@@ -304,7 +304,7 @@ mod tests {
         );
         assert_eq!(entry_count(&root, "converge", "preserve", None), 0);
         let matched = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
-        assert_eq!(value(&matched, "invokes"), "0");
+        assert_eq!(value(&matched, "invokes"), value(&first, "invokes"));
         assert_eq!(value(&matched, "effects"), "0");
         assert_eq!(
             entry_count(&root, "converge", "preserve", Some(CHANGE_A)),
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(value(&native, "effects"), "0");
         assert!(!operation_dir(&root, "converge", "native", Some(CHANGE_A)).exists());
         let again = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
-        assert_eq!(value(&again, "invokes"), "0");
+        assert_eq!(value(&again, "invokes"), value(&first, "invokes"));
         let _ = fs::remove_dir_all(root);
     }
 

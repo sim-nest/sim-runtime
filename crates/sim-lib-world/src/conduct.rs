@@ -19,8 +19,13 @@ use crate::query;
 
 #[path = "conduct_drive.rs"]
 mod drive;
+#[path = "conduct_hot.rs"]
+mod hot;
 #[path = "conduct_memory.rs"]
 mod memory;
+
+/// Twenty hot no-op samples of the shipped quiet conductor.
+pub(crate) use hot::measure_hot;
 
 const MARKERS: &[&str] = &[
     "bo-private",

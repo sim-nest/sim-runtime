@@ -20,20 +20,46 @@
 
 mod assemble;
 mod check;
+mod fresh_replay;
 mod fresh_set;
 mod guest_entries;
+mod installed_release;
+mod land_observed;
 mod linux_native;
 mod native_cleanup;
 mod native_join;
 mod owner_admit;
+mod registry_observe;
 mod seal;
 
+#[cfg(test)]
+pub(crate) use check::release_claim_gaps;
+pub(crate) use fresh_replay::{replay_accepted, replay_inputs};
 pub use guest_entries::{guest_derivation_entries, guest_derivation_returns};
+#[cfg(test)]
+pub(crate) use installed_release::installer_extract;
+#[cfg(test)]
+pub(crate) use installed_release::plant_binding;
+#[cfg(test)]
+pub(crate) use installed_release::retain_at;
+#[cfg(test)]
+pub(crate) use installed_release::verified_release;
+pub(crate) use installed_release::{
+    compile_extract, installed_from_exe, installed_releases, installer_publication,
+};
+pub(crate) use land_observed::is_head as is_checkout_head;
+pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
 };
+pub(crate) use native_cleanup::cleanup_for;
 pub use native_cleanup::{NativeCleanup, observe_for as observe_native_cleanup};
 pub use native_join::complete_native;
+pub(crate) use native_join::complete_retained;
+#[cfg(test)]
+pub(crate) use registry_observe::{
+    PUBLISHED_WORLD_FIXTURE, PublishedFixture, observe as observe_registry, published_fixtures,
+};
 
 pub(crate) use assemble::catalog_datum;
 pub(crate) use fresh_set::hold_notes;

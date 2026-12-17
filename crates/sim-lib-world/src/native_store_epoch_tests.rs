@@ -173,7 +173,10 @@ fn cold_relative_directories_retain_across_processes() {
     let again = super::fact(&super::spawn_rel(&dot, ".", "preserve", name));
     assert_eq!(super::value(&again, "tag"), "world/converge-v1");
     assert_eq!(super::value(&again, "case"), "preserve");
-    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(
+        super::value(&again, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn_rel(&dot, ".", "native", name));
     assert_eq!(super::value(&native, "tag"), "world/converge-v1");
@@ -195,7 +198,10 @@ fn cold_relative_directories_retain_across_processes() {
     let later = super::fact(&super::spawn_rel(&parent, "state", "preserve", name));
     assert_eq!(super::value(&later, "tag"), "world/converge-v1");
     assert_eq!(super::value(&later, "case"), "preserve");
-    assert_eq!(super::value(&later, "invokes"), "0");
+    assert_eq!(
+        super::value(&later, "invokes"),
+        super::value(&created, "invokes")
+    );
     assert_eq!(super::value(&later, "effects"), "0");
     let native = super::fact(&super::spawn_rel(&parent, "state", "native", name));
     assert_eq!(super::value(&native, "tag"), "world/converge-v1");
@@ -494,7 +500,10 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     let replayed = super::fact(&super::spawn(&dir, "replay", name));
     assert_eq!(super::value(&replayed, "tag"), "world/converge-v1");
     assert_eq!(super::value(&replayed, "case"), "preserve");
-    assert_eq!(super::value(&replayed, "invokes"), "0");
+    assert_eq!(
+        super::value(&replayed, "invokes"),
+        super::value(&committed, "invokes")
+    );
     assert_eq!(super::value(&replayed, "effects"), "0");
     let native = super::fact(&super::spawn(&dir, "native", name));
     assert_eq!(super::value(&native, "tag"), "world/converge-v1");
@@ -523,7 +532,10 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     assert_eq!(fs::read(&ledger).expect("kept"), mutated);
     let kept = super::fact(&super::spawn(&dir, "replay", name));
     assert_eq!(super::value(&kept, "case"), "preserve");
-    assert_eq!(super::value(&kept, "invokes"), "0");
+    assert_eq!(
+        super::value(&kept, "invokes"),
+        super::value(&committed, "invokes")
+    );
     assert_eq!(fs::read(&ledger).expect("kept"), mutated);
     let _ = fs::remove_dir_all(dir);
 }

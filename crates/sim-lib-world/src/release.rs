@@ -8,6 +8,14 @@
 //! Each remaining action copies the service plan's class and the original
 //! reading. A completed fact is omitted. Status and why read that plan.
 //! A private value is refused before it can appear in the plan.
+//! An installed registry extract is a separate observation. It records the
+//! crate checksum when the extracted files match the `.crate` archive and
+//! that archive's digest is the installer digest or the sparse-cache
+//! digest for the same extract. A sparse-index file beside the extract
+//! does not mark the crate published. A checksum file alone does not.
+//! A `registry-binding` file retained by the installer marks the crate
+//! published only when a fresh crates.io observation returns its checksum
+//! and that checksum is the verified archive.
 
 use std::collections::BTreeSet;
 
@@ -17,6 +25,19 @@ use crate::WorldError;
 use crate::product::DISCLOSURE_FACT;
 use crate::query;
 use crate::service;
+
+#[path = "release_install.rs"]
+mod install;
+
+#[cfg(test)]
+pub(crate) use install::archive_members;
+#[cfg(test)]
+pub(crate) use install::cksum_in_file;
+#[cfg(test)]
+pub(crate) use install::crate_pack;
+#[cfg(test)]
+pub(crate) use install::local_index_cksum;
+pub(crate) use install::{compile_inputs, observe_compiled, verified_package};
 
 const REASON_COMPLETED: &str = "completed";
 const REASON_DIFFERS: &str = "desired-differs";

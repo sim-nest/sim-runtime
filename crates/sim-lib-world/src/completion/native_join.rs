@@ -13,16 +13,19 @@ use std::time::Duration;
 
 use super::{
     AuthorityTransfer, CheckerCatalog, ColdStageObservation, CompletionGap, CompletionSeal,
-    EvidenceCatalog, NativeStageProof, RebuiltExecution, SelectedRoadmap, StageOneObservation,
-    derive_completion,
+    EvidenceCatalog, NativeCleanup, NativeStageProof, RebuiltExecution, SelectedRoadmap,
+    StageOneObservation, derive_completion,
 };
 use crate::WorldError;
 
-/// Attaches `stages` and the cleanup hold for the evidence subject, then derives.
+/// Attaches `stages` and a live cleanup hold for the evidence subject, then derives.
 ///
 /// A missing `stages` asks the stage owners to issue evidence for that
 /// subject. `pause` is silence after the in-hold sync and before release.
-/// The returned gaps or seal are the completion owner result.
+/// The returned gaps or seal are the completion owner result. This path
+/// measures the flock now. A commitment that is already kept stays in
+/// place, and that retained trace is credited after this healthy hold.
+/// `complete_retained` does not measure.
 pub fn complete_native(
     selected: &SelectedRoadmap,
     state: &RebuiltExecution,
@@ -32,27 +35,85 @@ pub fn complete_native(
     stages: Option<&NativeStageProof>,
     pause: Duration,
 ) -> Result<CompletionSeal, Vec<CompletionGap>> {
+    let issued = issued_stages(evidence, stages)?;
     let occurrence = evidence.final_world.value.clone();
+    let cleanup = attached_cleanup(&occurrence, pause);
+    derive_owned(
+        selected, state, evidence, checks, transfers, issued, cleanup,
+    )
+}
+
+/// Derives from the cleanup record already on `evidence`.
+///
+/// The caller reopened that record by occurrence. This path does not take
+/// a flock and does not replace an absent record with a live hold.
+pub(crate) fn complete_retained(
+    selected: &SelectedRoadmap,
+    state: &RebuiltExecution,
+    evidence: &EvidenceCatalog,
+    checks: &CheckerCatalog,
+) -> Result<CompletionSeal, Vec<CompletionGap>> {
+    check_stage_line(evidence)?;
+    let transfers = crate::stage_one::installed_transfer::recorded(
+        &evidence.final_world.value,
+        !state.artifacts.is_empty(),
+        evidence.stages.as_ref(),
+    );
+    derive_completion(selected, state, evidence, checks, &transfers)
+}
+
+fn check_stage_line(evidence: &EvidenceCatalog) -> Result<(), Vec<CompletionGap>> {
+    let occurrence = &evidence.final_world.value;
     if let Some(line) = &evidence.stage_evidence {
-        let recorded = crate::stage_one::owner_recorded(&occurrence);
-        if !recorded || !crate::stage_evidence::admitted_for(line, &occurrence) {
+        let recorded = crate::stage_one::owner_recorded(occurrence);
+        if !recorded || !crate::stage_evidence::admitted_for(line, occurrence) {
             return Err(vec![CompletionGap {
                 claim: 8,
                 reason: "support-missing".to_owned(),
             }]);
         }
     }
+    Ok(())
+}
+
+fn issued_stages(
+    evidence: &EvidenceCatalog,
+    stages: Option<&NativeStageProof>,
+) -> Result<Option<NativeStageProof>, Vec<CompletionGap>> {
+    check_stage_line(evidence)?;
+    let occurrence = &evidence.final_world.value;
     let issued = match stages {
         Some(proof) => Some(proof.clone()),
         // The admitted stage line is claim 8. It is not the support 6 bond.
         // Issuing a new assay here would hide that open support. The proof
         // is the stage-one and cold-stage commands the owner already ran.
         None if evidence.stage_evidence.is_some() => {
-            super::NativeStageProof::recorded_for(&occurrence)
+            super::NativeStageProof::recorded_for(occurrence)
         }
-        None => issue_for(&occurrence).ok(),
+        None => issue_for(occurrence).ok(),
     };
-    let cleanup = super::native_cleanup::observe_hold(&occurrence, pause).ok();
+    Ok(issued)
+}
+
+pub(super) fn attached_cleanup(occurrence: &str, pause: Duration) -> Option<NativeCleanup> {
+    match super::native_cleanup::observe_hold(occurrence, pause) {
+        Ok(measured) => Some(measured),
+        Err(error) if super::native_cleanup::hold_was_kept(&error) => {
+            super::native_cleanup::credit_retained(occurrence)
+        }
+        Err(_) => None,
+    }
+}
+
+fn derive_owned(
+    selected: &SelectedRoadmap,
+    state: &RebuiltExecution,
+    evidence: &EvidenceCatalog,
+    checks: &CheckerCatalog,
+    transfers: &[AuthorityTransfer],
+    issued: Option<NativeStageProof>,
+    cleanup: Option<NativeCleanup>,
+) -> Result<CompletionSeal, Vec<CompletionGap>> {
     let mut owned = evidence.clone();
     owned.stages = issued;
     owned.cleanup = cleanup;

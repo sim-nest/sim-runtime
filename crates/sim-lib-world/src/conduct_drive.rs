@@ -164,20 +164,42 @@ impl Session {
     }
 }
 
+/// One quiet conductor. The first no-change pass warms it. Later passes
+/// drive that same session.
+pub(crate) struct WarmedQuiet {
+    session: Session,
+}
+
+impl WarmedQuiet {
+    /// Opens one conductor and does not drive it.
+    pub(crate) fn open() -> Result<Self, ServiceError> {
+        Ok(Self {
+            session: Session::plain()?,
+        })
+    }
+
+    /// Drives one no-change pass on this conductor.
+    pub(crate) fn no_change(&self) -> Result<Law, ServiceError> {
+        let before = self.session.journal_len()?;
+        let outcome = class_of(
+            self.session
+                .drive(&InputBatch::no_change(), &CapabilityGrant::default()),
+        );
+        let after = self.session.journal_len()?;
+        let invokes = self.session.invokes();
+        let state = self.session.state()?;
+        Ok(Law {
+            detail: format!(
+                "{outcome} invokes {invokes} journal {} state {state}",
+                journal_mark(before, after),
+            ),
+            invokes,
+        })
+    }
+}
+
 pub(crate) fn quiet() -> Result<Law, ServiceError> {
-    let session = Session::plain()?;
-    let before = session.journal_len()?;
-    let outcome = class_of(session.drive(&InputBatch::no_change(), &CapabilityGrant::default()));
-    let after = session.journal_len()?;
-    let invokes = session.invokes();
-    let state = session.state()?;
-    Ok(Law {
-        detail: format!(
-            "{outcome} invokes {invokes} journal {} state {state}",
-            journal_mark(before, after),
-        ),
-        invokes,
-    })
+    WarmedQuiet::open()?.no_change()
 }
 
 pub(crate) fn one() -> Result<Law, ServiceError> {

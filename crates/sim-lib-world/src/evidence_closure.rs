@@ -14,7 +14,7 @@ use sim_conformance_evidence::CheckInputClosureId;
 use sim_kernel::ContentId;
 use sim_lib_roadmap_runner::{DiscoveredDefinition, EvidenceClaim, ProofError, ProofLeaf};
 
-pub(super) fn input_closure(
+pub(crate) fn input_closure(
     leaf: &ProofLeaf,
     claim: &EvidenceClaim,
     selected: &[&DiscoveredDefinition],

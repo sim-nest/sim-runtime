@@ -40,10 +40,13 @@ const POLICY: &str = "policy/no-v3-disclosure";
 /// missing or malformed, or when a second world version header appears.
 pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut fresh = Vec::new();
+    let mut journal = Vec::new();
     let mut land = Vec::new();
     let mut converge = Vec::new();
     let mut deliver = Vec::new();
+    let mut protected = Vec::new();
     let mut recover = Vec::new();
+    let mut replay = Vec::new();
     let specimen = Vec::new();
     let mut succession = Vec::new();
     let mut stage_rows = Vec::new();
@@ -78,6 +81,7 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
         let tag = record_tag(&record);
         match tag.as_str() {
             "world/fresh-v1" | "world/fresh-gap-v1" => fresh.push(record),
+            "world/journal-export-v1" => journal.push(record),
             "world/land-checkout-v1" => land.push(record),
             "world/land-checkout-gap-v1" => {
                 if !provisioned(&record) {
@@ -86,7 +90,9 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             }
             "world/converge-v1" | "world/converge-gap-v1" => converge.push(record),
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
+            "world/protected-use-v1" => protected.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
+            "world/journal-replay-v1" => replay.push(record),
             "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
             "world/stage-one-v1" => stage_rows.push(record),
             "world/cold-stage-v1" => cold_rows.push(record),
@@ -103,8 +109,11 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
             ("converge", Datum::Vector(converge)),
             ("deliver", Datum::Vector(deliver)),
             ("fresh", Datum::Vector(fresh)),
+            ("journal", Datum::Vector(journal)),
             ("land", Datum::Vector(land)),
+            ("protected", Datum::Vector(protected)),
             ("recover", Datum::Vector(recover)),
+            ("replay", Datum::Vector(replay)),
             ("specimen", Datum::Vector(specimen)),
             ("stage-one", Datum::Vector(stage_rows)),
             ("succession", Datum::Vector(succession)),

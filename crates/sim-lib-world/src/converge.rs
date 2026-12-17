@@ -76,7 +76,8 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
         memory::Reservation::Mine(claim) => claim,
     };
     if case != "native" && caller_journal::owns("converge", canonical_case(case), change) {
-        let rendered = retained_zero(canonical_case(case));
+        // The journal head already names this law, so this process does not publish.
+        let rendered = receive(canonical_case(case));
         claim.commit(&rendered);
         return Ok(rendered);
     }
@@ -173,16 +174,6 @@ fn receive(case: &str) -> Datum {
 /// It does not call a revision law and it does not publish its own key.
 /// A Ready slot left by an earlier call is not that commit. An early
 /// native case, before any other law is committed, is a gap.
-fn retained_zero(case: &str) -> Datum {
-    success(
-        case,
-        &drive::Law {
-            detail: "retained".to_owned(),
-            invokes: 0,
-        },
-    )
-}
-
 fn native_record(ready: bool) -> Datum {
     if !ready {
         return gap("native", "native-uncommitted", "");

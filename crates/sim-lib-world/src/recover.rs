@@ -84,7 +84,8 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     if case != "native"
         && crate::converge::caller_journal::owns("recover", canonical_case(case), change)
     {
-        let rendered = retained_zero(canonical_case(case));
+        // The journal head already names this recovery, so this process does not publish.
+        let rendered = receive(canonical_case(case));
         claim.commit(&rendered);
         return Ok(rendered);
     }
@@ -180,16 +181,6 @@ fn receive(case: &str) -> Datum {
 ///
 /// It does not call a recovery law. Another recovery is a different
 /// operation. An early native case is a gap and is not retained.
-fn retained_zero(case: &str) -> Datum {
-    success(
-        case,
-        &drive::Law {
-            detail: "retained".to_owned(),
-            invokes: 0,
-        },
-    )
-}
-
 fn native_record(ready: bool) -> Datum {
     if !ready {
         return gap("native", "native-uncommitted", "");

@@ -87,7 +87,13 @@ fn subject(
     if selected.final_world != evidence.final_world || selected.final_world != state.final_world {
         gaps.push(gap(11, "final-subject-mismatch"));
     }
-    if evidence.replay_digest.trim().is_empty() || evidence.replay_digest != state.replay_digest {
+    if !super::replay_accepted(
+        evidence.linux,
+        &state.replay_digest,
+        &evidence.replay_digest,
+        &evidence.fresh,
+        &selected.human_selection,
+    ) {
         gaps.push(gap(17, "replay-digest"));
     }
 }
@@ -132,6 +138,40 @@ fn leases(state: &RebuiltExecution, gaps: &mut Vec<CompletionGap>) {
     if !state.uncertain_effects.is_empty() {
         gaps.push(gap(15, "unresolved-effect"));
     }
+}
+
+/// Claim 21 gaps for obligations `verified_release` already produced.
+///
+/// This is the release checker `sim prove complete` runs. It does not
+/// stamp `registry_published`.
+#[cfg(test)]
+pub(crate) fn release_claim_gaps(obligations: &[super::ReleaseObligation]) -> Vec<CompletionGap> {
+    let world = super::WorldSealId {
+        value: "installer-release".to_owned(),
+    };
+    let evidence = super::EvidenceCatalog {
+        id: super::EvidenceSetId {
+            value: "installer-release".to_owned(),
+        },
+        roadmap: super::SelectedRoadmapId {
+            value: "LINUX_CAPSULE_3".to_owned(),
+        },
+        final_world: world.clone(),
+        source_digest: String::new(),
+        replay_digest: String::new(),
+        admissions: Vec::new(),
+        fresh: Datum::Nil,
+        releases: obligations.to_vec(),
+        linux: super::LinuxBoundary::Unselected,
+        model_provider_credential: false,
+        stages: None,
+        cleanup: None,
+        stage_evidence: None,
+    };
+    let checks = super::CheckerCatalog::without_evidence();
+    let mut gaps = Vec::new();
+    releases(&evidence, &checks, &world, &mut gaps);
+    gaps
 }
 
 fn releases(

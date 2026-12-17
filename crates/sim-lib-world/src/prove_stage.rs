@@ -36,25 +36,55 @@ pub(super) fn stage_one_for(occurrence: &str) -> Result<Datum, WorldError> {
     crate::stage_one::unreviewed_freeze_is_refused()?;
     crate::stage_one::short_bound_is_refused(10_000, 9_499, 7_000)?;
     crate::stage_one::swapped_set_is_refused()?;
-    Ok(node(
+    Ok(stage_one_record(occurrence, &stage))
+}
+
+const REFUSED: &str = "refused";
+
+/// Stage-one node this command returns after the one execution and its mutants.
+///
+/// The five refusal fields are the compiled refusal law. Occurrence, author,
+/// reviewer, subject, and the basis counts stay on the node and are not that
+/// law. This function does not execute the assay again.
+pub(super) fn stage_one_record(occurrence: &str, stage: &crate::stage_one::StageOne) -> Datum {
+    node(
         "stage-one-v1",
         vec![
             ("author", text(&stage.author)),
-            ("copied", text("refused")),
+            ("copied", text(REFUSED)),
             ("d1", count(stage.d1)),
             ("d2", count(stage.d2)),
             ("d4", count(stage.d4)),
             ("denominator", count(stage.denominator)),
-            ("freeze", text("refused")),
+            ("freeze", text(REFUSED)),
             ("frozen", Datum::Bool(stage.frozen)),
             ("occurrence", text(occurrence)),
             ("reviewer", text(&stage.reviewer)),
-            ("roles", text("refused")),
-            ("short-bound", text("refused")),
+            ("roles", text(REFUSED)),
+            ("short-bound", text(REFUSED)),
             ("subject", text(&stage.subject)),
-            ("swapped", text("refused")),
+            ("swapped", text(REFUSED)),
         ],
-    ))
+    )
+}
+
+/// Refusal fields alone, for a succession row that must not carry the occurrence.
+///
+/// The succession block is the occurrence, so a row placed in that block cannot
+/// also quote the occurrence. These five fields are the same literals
+/// [`stage_one_record`] writes.
+#[cfg(test)]
+pub(super) fn refusal_row() -> Datum {
+    node(
+        "stage-one-v1",
+        vec![
+            ("copied", text(REFUSED)),
+            ("freeze", text(REFUSED)),
+            ("roles", text(REFUSED)),
+            ("short-bound", text(REFUSED)),
+            ("swapped", text(REFUSED)),
+        ],
+    )
 }
 
 /// Runs the loaded cold comparison and its mutant refusals.
@@ -68,10 +98,19 @@ pub(super) fn cold_stage_for(occurrence: &str) -> Result<Datum, WorldError> {
     let stage = crate::cold_stage::execute_for(occurrence)?;
     crate::cold_stage::scripted_receipt_is_refused("conclusion/01")?;
     crate::cold_stage::contradictory_basis_is_false_reuse()?;
-    Ok(node(
+    Ok(cold_stage_record(occurrence, &stage))
+}
+
+/// Cold-stage node this command returns after the one execution and its mutants.
+///
+/// The basis token, the scripted token, and the reuse-disabled flag are the
+/// compiled cold law. Occurrence and the basis counts stay on the node and
+/// are not that law. This function does not execute the comparison again.
+pub(crate) fn cold_stage_record(occurrence: &str, stage: &crate::cold_stage::ColdStage) -> Datum {
+    node(
         "cold-stage-v1",
         vec![
-            ("basis", text("refused")),
+            ("basis", text(REFUSED)),
             ("d1", count(stage.d1)),
             ("d2", count(stage.d2)),
             ("d4", count(stage.d4)),
@@ -79,10 +118,51 @@ pub(super) fn cold_stage_for(occurrence: &str) -> Result<Datum, WorldError> {
             ("false-reuse", count(stage.false_reuse)),
             ("occurrence", text(occurrence)),
             ("reuse-disabled", Datum::Bool(stage.reuse_disabled)),
-            ("scripted", text("refused")),
+            ("scripted", text(REFUSED)),
         ],
-    ))
+    )
 }
+
+/// Cold refusal fields alone, for a succession row that must not carry the occurrence.
+///
+/// The succession block is the occurrence. These fields are the same literals
+/// [`cold_stage_record`] writes, with reuse disabled.
+#[cfg(test)]
+pub(super) fn cold_row() -> Datum {
+    node(
+        "cold-stage-v1",
+        vec![
+            ("basis", text(REFUSED)),
+            ("reuse-disabled", Datum::Bool(true)),
+            ("scripted", text(REFUSED)),
+        ],
+    )
+}
+
+/// Refusal fields plus the review digests, without the occurrence.
+///
+/// The succession block is the occurrence. These digests are the literals
+/// the stage command writes for the oracle table and the review document.
+#[cfg(test)]
+pub(super) fn review_row() -> Datum {
+    node(
+        "stage-one-v1",
+        vec![
+            ("author", text(REVIEW_AUTHOR)),
+            ("copied", text(REFUSED)),
+            ("freeze", text(REFUSED)),
+            ("reviewer", text(REVIEW_REVIEWER)),
+            ("roles", text(REFUSED)),
+            ("short-bound", text(REFUSED)),
+            ("swapped", text(REFUSED)),
+        ],
+    )
+}
+
+#[cfg(test)]
+const REVIEW_AUTHOR: &str = "77c3cfd480db29a1e3bdca9952f004d9e6c7de805481f164c5ef21d3b56d1ed2";
+#[cfg(test)]
+const REVIEW_REVIEWER: &str = "2c406c6b0efc6b7ebc39f233b67ffdfa9b7533fe5ade2106f03bf86efeb2f2df";
 
 fn node(name: &str, fields: Vec<(&str, Datum)>) -> Datum {
     Datum::Node {

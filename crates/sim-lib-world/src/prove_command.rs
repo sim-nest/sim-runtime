@@ -17,15 +17,99 @@ use crate::command::{self, ModelDomainLoad};
 use crate::grant::ModelDomainGrant;
 use crate::prove::{self, Measured};
 
+#[path = "prove_change.rs"]
+mod prove_change;
+#[path = "prove_closure.rs"]
+mod prove_closure;
+#[path = "prove_cold.rs"]
+mod prove_cold;
 #[path = "prove_complete.rs"]
 mod prove_complete;
+#[path = "prove_custody.rs"]
+mod prove_custody;
+#[path = "prove_delivery.rs"]
+mod prove_delivery;
+#[path = "prove_fresh.rs"]
+mod prove_fresh;
+#[path = "prove_host.rs"]
+mod prove_host;
+#[path = "prove_image.rs"]
+mod prove_image;
+#[path = "prove_journal.rs"]
+mod prove_journal;
+#[path = "prove_observation.rs"]
+mod prove_observation;
+#[path = "prove_preserve.rs"]
+mod prove_preserve;
+#[path = "prove_profile.rs"]
+mod prove_profile;
+#[path = "prove_protected.rs"]
+mod prove_protected;
+#[path = "prove_quiet.rs"]
+mod prove_quiet;
+#[path = "prove_recover.rs"]
+mod prove_recover;
+#[path = "prove_refusal.rs"]
+mod prove_refusal;
+#[path = "prove_replay.rs"]
+mod prove_replay;
+#[path = "prove_review.rs"]
+mod prove_review;
+#[path = "prove_seal.rs"]
+mod prove_seal;
+#[path = "prove_second.rs"]
+mod prove_second;
+#[path = "prove_selection.rs"]
+mod prove_selection;
 #[path = "prove_stage.rs"]
 mod prove_stage;
+pub(crate) use prove_stage::cold_stage_record;
+#[path = "prove_stop.rs"]
+mod prove_stop;
+#[path = "prove_subject.rs"]
+mod prove_subject;
+#[path = "prove_warm.rs"]
+mod prove_warm;
 #[path = "stage_evidence.rs"]
 pub mod stage_evidence;
 
 /// CLI verb contributed by this loaded library.
 pub const PROVE_VERB: &str = "prove";
+
+/// Check every claim in a partial specimen, including the ones whose owners
+/// were never run. The protected-use labels in these fixtures carry no grant.
+#[cfg(test)]
+#[track_caller]
+fn assert_claim_gaps(missing: &str, claims: std::ops::RangeInclusive<u8>, expected: &[u8]) {
+    for claim in claims {
+        let label = format!("claim {claim} claim-unproved");
+        assert_eq!(
+            missing.lines().any(|line| line == label),
+            expected.contains(&claim),
+            "{missing}"
+        );
+    }
+}
+
+/// Render a partial succession observation for claim-isolation tests.
+#[cfg(test)]
+fn render_succession_without_counts(mut record: Datum, omitted: &[&str]) -> String {
+    let Datum::Node { tag, fields } = &mut record else {
+        panic!("expected a succession record");
+    };
+    assert_eq!(tag.as_qualified_str(), "world/succession-v1");
+    for &count in omitted {
+        let index = fields
+            .iter()
+            .position(|(name, _)| name.as_qualified_str() == count)
+            .unwrap_or_else(|| panic!("missing succession count {count}"));
+        assert!(
+            matches!(fields.remove(index).1, Datum::Number(_)),
+            "{count}"
+        );
+    }
+    crate::command::render(&record)
+}
 
 /// Loadable proof command library.
 #[derive(Clone)]

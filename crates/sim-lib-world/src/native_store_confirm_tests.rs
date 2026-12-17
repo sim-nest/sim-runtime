@@ -233,7 +233,10 @@ fn a_backup_marker_is_not_zero_work() {
     assert_eq!(super::value(&before, "invokes"), "0");
     assert_eq!(super::value(&before, "effects"), "0");
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("converge-preserve").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let failed = super::fact(&super::spawn(&dir, "preserve", name));
@@ -306,7 +309,10 @@ fn a_failed_second_view_removes_the_new_marker() {
     fs::remove_file(dir.join("seal")).expect("seal");
     fs::remove_file(dir.join("converge-preserve")).expect("marker");
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("converge-preserve").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let failed = super::fact(&super::spawn_env(
@@ -353,7 +359,10 @@ fn a_failed_marker_classify_is_not_zero_work() {
     fs::remove_file(dir.join("seal")).expect("seal");
     fs::remove_file(dir.join("converge-preserve")).expect("marker");
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("converge-preserve").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let failed = super::fact(&super::spawn_env(

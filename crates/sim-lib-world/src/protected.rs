@@ -26,6 +26,8 @@ pub(crate) const PREVIOUS_OBSERVATION: &str = "retained-baseline";
 pub(crate) const MODEL_CANARY: &str = "world/model-canary";
 pub(crate) const MODEL_DOMAIN: &str = "world/model-domain-use-v1";
 pub(crate) const PURPOSE_AUTHORITY: &str = "issuer/product-purpose";
+pub(crate) const PROTECTED_PRODUCER: &str = "performer/protected-producer";
+pub(crate) use issue::AUTHORITY as PRIVATE_ISSUER;
 pub(crate) const DIAGNOSTIC_AUTHORITY: &str = "issuer/diagnostic";
 
 #[path = "protected_close.rs"]
@@ -40,6 +42,8 @@ mod grant;
 mod issue;
 #[path = "protected_project.rs"]
 mod project;
+#[path = "protected_use.rs"]
+mod retained_use;
 
 pub(crate) use codegen::component_image;
 pub(crate) use grant::ProductPurposeGrant;
@@ -85,15 +89,19 @@ pub(crate) fn command(
     }
     let purpose = ProductPurposeGrant::issue(&request)?;
     let grant_id = Datum::String(hex(&purpose.id.bytes));
-    if let Err(WorldError::Qualification(reason)) = purpose.authorize() {
-        return Ok(refusal(
-            &reason,
-            &conclusions,
-            facts,
-            Datum::Nil,
-            grant_id,
-            false,
-        ));
+    match purpose.authorize() {
+        Ok(()) => {}
+        Err(WorldError::Qualification(reason)) => {
+            return Ok(refusal(
+                &reason,
+                &conclusions,
+                facts,
+                Datum::Nil,
+                grant_id,
+                false,
+            ));
+        }
+        Err(error) => return Err(error),
     }
     let image = match component_image(input) {
         Ok(image) => image,
@@ -156,6 +164,7 @@ pub(crate) fn command(
         ));
     }
     let closed = close::close_m5(product, &issued, &installed)?;
+    retained_use::observe(&used, &purpose, &installed, &closed)?;
     Ok(production(ProductionFace {
         facts,
         conclusions,
@@ -294,10 +303,7 @@ fn production(face: ProductionFace) -> Datum {
                 "checker",
                 Datum::String("observer/protected-checker".to_owned()),
             ),
-            (
-                "child",
-                Datum::String("performer/protected-producer".to_owned()),
-            ),
+            ("child", Datum::String(PROTECTED_PRODUCER.to_owned())),
             ("closure", Datum::String(closed.class.to_owned())),
             ("component", Datum::String(hex(&component.bytes))),
             ("conclusions", strings(&conclusions)),
