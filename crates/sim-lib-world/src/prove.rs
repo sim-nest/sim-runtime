@@ -5,12 +5,10 @@
 
 //! Pure proof execution for the sealed portable subject.
 //!
-//! The public cold record enumerates the portable phase gates. A gate with a
-//! reachable owner result is one catalog leaf. A gate without one stays a
-//! named gap, and the frontier stays open. The forty conclusions remain the
-//! sensitivity assay. A scripted command receipt is not a member of either
-//! denominator. Opening an admitted view reruns its grounded leaves. A missing
-//! or stale view asks for a refresh and does not execute.
+//! The public cold record enumerates the portable phase gates. One reachable
+//! owner result is a catalog leaf. A gate without one stays a named gap.
+//! The forty conclusions remain the sensitivity assay. A scripted command
+//! receipt is not a member of either denominator. Repeated opens reuse the current body.
 
 use sim_incremental_core::projection::{
     FactId, FederatedClosure, PackageIdentity, ProjectionRegistry, install_semantic_text_provider,
@@ -40,6 +38,7 @@ pub(crate) mod scratch;
 #[path = "portable_union.rs"]
 mod union;
 
+pub(crate) use union::retire_union_admission;
 pub(crate) use union::{PhaseUnionAdmission, admitted_phase_union, admitted_subject};
 
 /// Final-world catalog for the admitted phase union and one release input.
@@ -420,9 +419,9 @@ pub(crate) fn why(delta: &str, leaf: &str, view: Option<&str>) -> Result<Datum, 
 
 /// Failure frontier of a retained phase-union run.
 ///
-/// Opening the view reruns each grounded leaf. The request count is the
-/// retained cold reads plus those admission reads. A named gap keeps the
-/// frontier open.
+/// A repeated open of the current body reuses that admission. The request
+/// count is the retained cold reads plus the admission reads. A named gap
+/// keeps the frontier open.
 pub(crate) fn frontier(view: Option<&str>) -> Result<Datum, WorldError> {
     if is_proof_view(view) {
         return proof::frontier(view);

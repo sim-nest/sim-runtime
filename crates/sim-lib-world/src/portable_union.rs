@@ -374,7 +374,20 @@ fn classify(leaf: &str) -> Result<Class, WorldError> {
 }
 
 fn execute() -> Result<UnionProof, WorldError> {
-    compare::execute_union()
+    let epoch = view::epoch();
+    let proof = compare::execute_union()?;
+    #[cfg(test)]
+    view::retire_if_armed();
+    view::publish(epoch, &proof)?;
+    Ok(proof)
+}
+
+/// Drops the remembered phase-union admission.
+///
+/// The next open reruns the grounded leaves and refuses a body that
+/// disagrees with that run.
+pub(crate) fn retire_union_admission() {
+    view::retire_admission();
 }
 
 fn grounded_names() -> Result<Vec<&'static str>, WorldError> {
