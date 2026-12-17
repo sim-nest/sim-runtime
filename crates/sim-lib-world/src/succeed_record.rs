@@ -7,7 +7,8 @@
 //!
 //! `selection` is the change text. `begin` is one line of the export's
 //! project, native token, and registry package lines. `closure` is the
-//! caller's semantic closure when the export retains one. The record prose
+//! caller's semantic closure when the export retains one, and this
+//! binary's compiled closure when the caller retained no rows. The record prose
 //! stays the canonical sentence. Completion reads these fields back.
 
 use sim_kernel::{Datum, Symbol};

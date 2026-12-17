@@ -17,8 +17,9 @@
 //! compiled name and version. A second counted component, a missing
 //! field, a disagreement, a different byte, or a different version binds
 //! nothing. A closure field that matches the compiled semantic closure
-//! also admits claim 2. A missing or different closure leaves claim 2
-//! unproved and does not change claim 1. Two land records admit claim 3
+//! also admits claim 2. Succeed retains that compiled closure when the
+//! caller supplies no closure rows. A different closure, or a succession
+//! with no closure field, leaves claim 2 unproved and does not change claim 1. Two land records admit claim 3
 //! when the second observed the first postimage with no further write
 //! and the land owner retained both heads. Any other land pair leaves
 //! claim 3 unproved. A second delivery admits
@@ -347,13 +348,31 @@ input provider/widget observed widget-body
     }
 
     #[test]
-    fn installed_package_line_clears_claim_1_and_leaves_claim_2() {
+    fn a_package_line_retains_the_compiled_closure_and_clears_claim_2() {
         let version = env!("CARGO_PKG_VERSION");
-        let carried = with_bond(&log_with(version, &succession_line(version)));
+        let rendered = succession_line(version);
+        assert!(rendered.contains("(closure \""), "{}", rendered.len());
+        let carried = with_bond(&log_with(version, &rendered));
         let missing = field(&carried, "missing");
         assert!(!missing.contains("claim 1 claim-unproved"), "{missing}");
         assert!(!missing.contains("claim 1 selection-begin"), "{missing}");
         assert!(!missing.contains("claim 1 source-digest"), "{missing}");
+        assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert!(missing.contains("claim 3 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+    }
+
+    #[test]
+    fn a_succession_without_a_closure_field_leaves_claim_2() {
+        let version = env!("CARGO_PKG_VERSION");
+        let rendered = succession_line(version);
+        let start = rendered.find("(closure \"").expect("closure");
+        let end = rendered[start..].find(") ").expect("field end");
+        let stripped = format!("{}{}", &rendered[..start], &rendered[start + end + 2..]);
+        assert!(!stripped.contains("(closure \""), "{stripped}");
+        let carried = with_bond(&log_with(version, &stripped));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 1 claim-unproved"), "{missing}");
         assert!(missing.contains("claim 2 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }

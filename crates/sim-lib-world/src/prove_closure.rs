@@ -7,8 +7,9 @@
 //!
 //! The compiled identity is read from this binary's captured inputs. A
 //! member counts only when the compiling domain marked it inside the
-//! closure. The retained identity is the caller's closure field. Both
-//! sides are `package name version origin` rows, sorted and joined by
+//! closure. The retained identity is the succession closure field. Succeed
+//! writes the compiled closure there when the caller retains no rows.
+//! Both sides are `package name version origin` rows, sorted and joined by
 //! `; `. Checksums, source urls, and paths are not part of either side.
 //! A missing field, a disagreement, or a different byte leaves claim 2
 //! unproved and leaves claim 1 as it was.
