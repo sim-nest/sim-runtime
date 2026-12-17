@@ -304,7 +304,8 @@ pub(super) const SUCCESSION_LIMIT: u64 = 65_536;
 mod succession_log;
 pub(crate) use succession_log::note_selected;
 pub(super) use succession_log::{
-    begin_succession, note_if_open, note_records_if_open, note_with_log, publish_succession,
+    begin_succession, is_open, note_if_open, note_records_if_open, note_with_log,
+    publish_succession,
 };
 
 thread_local! {

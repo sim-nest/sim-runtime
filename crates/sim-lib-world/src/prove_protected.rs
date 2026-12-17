@@ -291,4 +291,81 @@ WORLD_VERSION {version}
         assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
         assert_eq!(field(&carried, "domain"), "");
     }
+
+    fn hex_identity(line: &str, name: &str) -> bool {
+        let key = format!("({name} \"");
+        let Some(start) = line.find(&key) else {
+            return false;
+        };
+        let rest = &line[start + key.len()..];
+        let Some(end) = rest.find('"') else {
+            return false;
+        };
+        let id = &rest[..end];
+        id.len() == 64
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+
+    fn succeed_twice(export: &str, change: &str) {
+        let world = crate::WorldCommandLib::new().expect("world");
+        for _ in 0..2 {
+            world
+                .run(&argv(&["sim", "succeed", export, change]))
+                .expect("succeed");
+        }
+    }
+
+    #[test]
+    fn an_open_succession_retains_one_compiled_protected_use() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        stage_one::set_stage_observation_root(Some(root.clone()));
+        assert!(stage_one::begin_succession());
+        let export = export_at(env!("CARGO_PKG_VERSION"));
+        succeed_twice(&export, change_line());
+        let log = stage_one::read_succession().expect("log");
+        let uses = log
+            .lines()
+            .filter(|line| line.starts_with("#(world/protected-use-v1"))
+            .collect::<Vec<_>>();
+        assert_eq!(uses.len(), 1, "{log}");
+        assert_eq!(log.matches("#(world/succession-v1 ").count(), 2, "{log}");
+        for name in ["credential", "qualification", "artifact", "grant-id"] {
+            assert!(hex_identity(uses[0], name), "{name} in {}", uses[0]);
+        }
+        let occurrence = crate::succeed::occurrence_of(&log);
+        stage_one::execute_for(&occurrence).expect("stage");
+        let carried = complete(&document(&log));
+        let missing = field(&carried, "missing");
+        assert!(!missing.contains("claim 2 claim-unproved"), "{missing}");
+        assert!(!missing.contains("claim 5 claim-unproved"), "{missing}");
+        assert_eq!(field(&carried, "domain"), "");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_supplied_protected_use_row_is_not_replaced() {
+        let root = crate::converge::native_store::private_hold_dir();
+        let _clear = ClearRoot;
+        stage_one::set_stage_observation_root(Some(root.clone()));
+        assert!(stage_one::begin_succession());
+        let supplied = use_record(PROJECT, CHANGE, "world/model-canary");
+        let row = crate::deliver::parse_datum(&supplied).expect("supplied row");
+        stage_one::note_if_open(row).expect("note");
+        let export = export_at(env!("CARGO_PKG_VERSION"));
+        succeed_twice(&export, change_line());
+        let log = stage_one::read_succession().expect("log");
+        let uses = log
+            .lines()
+            .filter(|line| line.starts_with("#(world/protected-use-v1"))
+            .count();
+        assert_eq!(uses, 1, "{log}");
+        assert!(log.contains("world/model-canary"), "{log}");
+        assert!(!log.contains("(credential \""), "{log}");
+        let missing = field(&complete(&document(&log)), "missing");
+        assert!(missing.contains("claim 5 claim-unproved"), "{missing}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

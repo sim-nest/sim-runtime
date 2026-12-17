@@ -13,8 +13,11 @@
 //! process. The change is observed, sealed, proved, converged, landed,
 //! delivered, and recovered. The repeated convergence and delivery do no
 //! further work. A warm marker, a construction-fixture change, or an
-//! unresolved hold stays open. Host reboot, power loss, and protected
-//! production stay outside this record.
+//! unresolved hold stays open. Host reboot and power loss stay outside
+//! this record. When the succession log is open and it holds no
+//! protected-use row, this command runs protected production and the log
+//! keeps that one observation. A row the caller already retained stays
+//! unchanged.
 
 use sim_kernel::{Datum, Symbol};
 

@@ -35,8 +35,31 @@ pub(crate) fn retain_and_bind(export: &str, change: &str) -> Result<Datum, World
     let Some(text) = crate::stage_one::publish_succession(&record) else {
         return Err(WorldError::Qualification("succession-record".to_owned()));
     };
-    crate::stage_one::execute_for(&occurrence_of(&text))?;
+    retain_compiled_use(change, &text);
+    let bound = crate::stage_one::read_succession().unwrap_or(text);
+    crate::stage_one::execute_for(&occurrence_of(&bound))?;
     Ok(record)
+}
+
+/// Run installed production when the open log has no protected-use row.
+///
+/// The observation is the row production appends. A refusal or a fault
+/// leaves the row absent, so claim 5 stays unproved. A row already in the
+/// log is the caller's record and is not replaced.
+fn retain_compiled_use(change: &str, published: &str) {
+    if !crate::stage_one::succession_is_open() {
+        return;
+    }
+    if published
+        .lines()
+        .any(|line| line.starts_with("#(world/protected-use-v1"))
+    {
+        return;
+    }
+    let Ok(product) = crate::product::WorldProduct::bundled() else {
+        return;
+    };
+    let _ = crate::product::protected::command(&product, change, "");
 }
 
 pub(crate) fn occurrence_of(text: &str) -> String {

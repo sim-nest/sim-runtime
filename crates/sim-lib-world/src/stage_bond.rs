@@ -128,6 +128,10 @@ pub(crate) fn begin_succession() -> bool {
     observation::begin_succession()
 }
 
+pub(crate) fn succession_is_open() -> bool {
+    observation::is_open()
+}
+
 pub(crate) fn note_if_open(
     record: sim_kernel::Datum,
 ) -> Result<sim_kernel::Datum, crate::WorldError> {
