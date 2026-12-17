@@ -7,7 +7,8 @@
 //!
 //! The caller supplies the export and one later change. Both are text.
 //! The export names registry packages, one project, declared inputs, and
-//! any semantic closure rows the caller retains.
+//! any semantic closure rows the caller retains. When the caller retains
+//! no rows, the succession carries this binary's compiled closure.
 //! It does not name a checkout, a cache, a transcript, or a
 //! process. The change is observed, sealed, proved, converged, landed,
 //! delivered, and recovered. The repeated convergence and delivery do no
@@ -74,8 +75,9 @@ struct Export {
     inputs: Vec<Row>,
     /// Sorted `package name version origin` rows, joined by `; `.
     ///
-    /// Empty when the caller retained no closure. Path origins are allowed
-    /// here. They stay refused on `packages`.
+    /// The compiled closure when the caller retained no rows. Otherwise
+    /// the caller's rows. Path origins are allowed here. They stay refused
+    /// on `packages`.
     closure: String,
 }
 
@@ -456,12 +458,17 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
         return Err(Stop::Gap("bad-record"));
     }
     closure_rows.sort();
+    let closure = if closure_rows.is_empty() {
+        crate::evidence::release_claim::closure_claim::compiled_closure().unwrap_or_default()
+    } else {
+        closure_rows.join("; ")
+    };
     Ok(Export {
         linux,
         packages,
         project,
         inputs,
-        closure: closure_rows.join("; "),
+        closure,
     })
 }
 

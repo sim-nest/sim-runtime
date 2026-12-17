@@ -228,16 +228,40 @@ fn fresh_child() {
 }
 
 fn spawn(exe: &Path, stage: &Path, document: &Path, mode: &str) -> std::process::Output {
-    Command::new(exe)
-        .env("LC11_INSTALL_CHILD", "1")
-        .env("LC11_STAGE_ROOT", stage)
-        .env("LC11_STAGE_DOC", document)
-        .env("LC11_INSTALL_MODE", mode)
-        .arg("--exact")
-        .arg(TEST)
-        .arg("--nocapture")
-        .output()
-        .expect("fresh process")
+    // A hosted runner can return ETXTBSY while this binary is busy.
+    let mut attempt = 0u32;
+    loop {
+        match Command::new(exe)
+            .env("LC11_INSTALL_CHILD", "1")
+            .env("LC11_STAGE_ROOT", stage)
+            .env("LC11_STAGE_DOC", document)
+            .env("LC11_INSTALL_MODE", mode)
+            .arg("--exact")
+            .arg(TEST)
+            .arg("--nocapture")
+            .output()
+        {
+            Ok(output) => return output,
+            Err(err) if executable_busy(&err) && attempt < 7 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt)));
+            }
+            Err(err) => panic!("fresh process: {err}"),
+        }
+    }
+}
+
+fn executable_busy(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::ExecutableFileBusy
+}
+
+#[test]
+fn a_busy_executable_is_retryable_and_a_missing_file_is_not() {
+    let busy = std::io::Error::from_raw_os_error(26);
+    assert_eq!(busy.kind(), std::io::ErrorKind::ExecutableFileBusy);
+    assert!(executable_busy(&busy));
+    let missing = std::io::Error::from_raw_os_error(2);
+    assert!(!executable_busy(&missing));
 }
 
 #[derive(Clone, Copy, PartialEq)]
