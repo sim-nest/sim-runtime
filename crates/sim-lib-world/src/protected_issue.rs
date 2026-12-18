@@ -16,7 +16,7 @@ use sim_kernel::{ContentId, Datum};
 
 use super::{ProductPurposeGrant, Receiver, WorldError};
 
-const AUTHORITY: &str = "issuer/private-component";
+pub(crate) const AUTHORITY: &str = "issuer/private-component";
 
 static STORE: Mutex<BTreeMap<String, Record>> = Mutex::new(BTreeMap::new());
 

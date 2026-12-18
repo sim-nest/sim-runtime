@@ -3,17 +3,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The one decision that authorizes zero work.
+//! Durable witnesses for native delivery settlement.
 //!
-//! That decision is the synced head matching the synced ledger and the
-//! current lock. Finish compares the head and seal inodes noted at that
-//! commit. It does not read their bytes again. A failed attempt removes
-//! an open record only when those receipt names are unchanged, one look
-//! confirms the primary seal is absent, and the law is in the backup.
-//! An unreadable primary seal keeps the open record. A failed read of
-//! the primary ledger does not hide that backup.
+//! A writer retains the head and seal handles from preparation. Finish
+//! verifies their identities and the lock generation, checks the sealed
+//! ledger or its witnessed backup, then qualifies the selected journal
+//! binding and committed marker before settling the repair.
+//!
+//! Cleanup classifies the primary seal from one ledger read. A matching or
+//! unreadable seal keeps the open record. Verified absence can remove it
+//! when the backup names the law. If reading the ledger fails, removal also
+//! requires the primary head to name the backup and a readable primary seal.
 
-use std::cell::RefCell;
 use std::fs::File;
 
 use rustix::fs::{AtFlags, Mode, OFlags, fstat, openat, statat};
@@ -40,21 +41,13 @@ pub(super) struct Snap {
     marker: Option<Id>,
 }
 
-#[derive(Clone)]
-struct Note {
-    head: Id,
-    seal: Id,
+pub(super) struct Note {
+    head_file: File,
+    seal_file: File,
+    backup: bool,
     lock_dev: u64,
     lock_ino: u64,
     generation: String,
-}
-
-thread_local! {
-    static NOTED: RefCell<Option<Note>> = const { RefCell::new(None) };
-}
-
-pub(super) fn clear() {
-    NOTED.with(|cell| *cell.borrow_mut() = None);
 }
 
 pub(super) fn snap(dir: &File, marker: &str) -> Option<Snap> {
@@ -79,6 +72,41 @@ pub(super) fn drop_unsynced_open(dir: &File, kind: &str, case: &str, id: u64, be
     unlink_open(dir, kind, case, id);
 }
 
+enum Look {
+    Committed,
+    Absent,
+    Unreadable,
+    Miss,
+}
+
+fn primary_look(dir: &File, lock: &File) -> Look {
+    let Some(bytes) = super::super::stage::entry_bytes(dir) else {
+        return Look::Miss;
+    };
+    match super::super::stage::seal_known(dir, lock, super::super::stage::PRIMARY, &bytes) {
+        super::super::stage::Seal::Match(_) => Look::Committed,
+        super::super::stage::Seal::Absent => Look::Absent,
+        super::super::stage::Seal::Unreadable => Look::Unreadable,
+    }
+}
+
+fn primary_seal_unreadable(dir: &File) -> bool {
+    matches!(
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        Err(super::super::stage::Seal::Unreadable)
+    )
+}
+
+fn primary_head_names_backup(dir: &File) -> bool {
+    matches!(
+        (
+            super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+            super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+        ),
+        (Ok(primary), Ok(backup)) if primary == backup
+    )
+}
+
 pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64, before: &Snap) {
     let line = format!("{kind}-{case}");
     let Some(after) = snap(dir, &line) else {
@@ -87,10 +115,14 @@ pub(super) fn undo_open(dir: &File, lock: &File, kind: &str, case: &str, id: u64
     if !same_snap(before, &after) {
         return;
     }
-    // One observation. A match or an unreadable seal keeps this open.
-    let primary = super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY);
-    if !matches!(primary, super::super::stage::Seal::Absent) {
-        return;
+    match primary_look(dir, lock) {
+        Look::Committed | Look::Unreadable => return,
+        Look::Absent => {}
+        Look::Miss => {
+            if !primary_head_names_backup(dir) || primary_seal_unreadable(dir) {
+                return;
+            }
+        }
     }
     let super::super::stage::Seal::Match(bytes) =
         super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
@@ -137,47 +169,130 @@ fn unlink_open(dir: &File, kind: &str, case: &str, id: u64) {
     }
 }
 
-pub(super) fn remember(dir: &File, lock: &File) -> bool {
-    let Some(head) = receipt(dir, "head") else {
-        return false;
-    };
-    let Some(seal) = receipt(dir, "seal") else {
-        return false;
-    };
-    let Ok(locked) = fstat(lock) else {
-        return false;
-    };
-    let Some(generation) = super::super::head::generation(lock) else {
-        return false;
-    };
-    NOTED.with(|cell| {
-        *cell.borrow_mut() = Some(Note {
-            head,
-            seal,
-            lock_dev: locked.st_dev,
-            lock_ino: locked.st_ino,
-            generation,
-        });
-    });
-    true
+pub(super) fn remember(dir: &File, lock: &File) -> Option<Note> {
+    let (head_file, seal_file, backup) =
+        match (open_receipt(dir, "head"), open_receipt(dir, "seal")) {
+            (Some(head), Some(seal)) => (head, seal, false),
+            _ if primary_seal_absent(dir) => (
+                open_receipt(dir, "head.bak")?,
+                open_receipt(dir, "seal.bak")?,
+                true,
+            ),
+            _ => return None,
+        };
+    let locked = fstat(lock).ok()?;
+    Some(Note {
+        head_file,
+        seal_file,
+        backup,
+        lock_dev: locked.st_dev,
+        lock_ino: locked.st_ino,
+        generation: super::super::head::generation(lock)?,
+    })
 }
 
-pub(super) fn same(dir: &File, lock: &File) -> bool {
+fn open_receipt(dir: &File, name: &str) -> Option<File> {
+    let fd = openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = File::from(fd);
+    let stat = fstat(&file).ok()?;
+    if !super::super::private_file(&stat) || stat.st_size != 72 {
+        return None;
+    }
+    let named = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    (named.st_dev == stat.st_dev && named.st_ino == stat.st_ino).then_some(file)
+}
+
+fn primary_seal_absent(dir: &File) -> bool {
+    matches!(
+        statat(dir, "seal", AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
+impl Note {
+    pub(super) fn qualifies(
+        &self,
+        dir: &File,
+        lock: &File,
+        kind: &str,
+        case: &str,
+        publication: &crate::converge::caller_journal::Observation,
+    ) -> bool {
+        use crate::converge::caller_journal::Observation;
+        let Observation::Owned(_, binding) = publication else {
+            return false;
+        };
+        if !same(dir, lock, self) {
+            return false;
+        }
+        use super::super::stage::HeldView;
+        let held = if self.backup {
+            HeldView::Missing
+        } else {
+            super::super::stage::held_view(
+                dir,
+                lock,
+                &self.head_file,
+                &self.seal_file,
+                Some(&self.generation),
+            )
+        };
+        let entries = match held {
+            HeldView::Sealed(entries, _) => entries,
+            HeldView::Missing => {
+                let Some((entries, _)) = super::super::committed_laws(dir, lock) else {
+                    return false;
+                };
+                entries
+            }
+            HeldView::Unreadable | HeldView::GenerationChanged => return false,
+        };
+        super::staged::store_matches(dir, lock, kind, case, &entries, binding.as_ref())
+            && matches!(
+                super::super::classify(dir, &format!("{kind}-{case}")),
+                super::super::MarkerKind::Committed
+            )
+            && super::super::lock_bound(dir, lock)
+    }
+}
+
+fn same(dir: &File, lock: &File, note: &Note) -> bool {
     #[cfg(test)]
     super::super::stage::arm_receipt_reopen_fail();
-    let Some(note) = NOTED.with(|cell| cell.borrow().clone()) else {
+    if note.backup && receipt(dir, "head").is_none() {
+        return false;
+    }
+    let (head_name, seal_name) = if note.backup {
+        ("head.bak", "seal.bak")
+    } else {
+        ("head", "seal")
+    };
+    let Some(head) = receipt(dir, head_name) else {
         return false;
     };
-    let Some(head) = receipt(dir, "head") else {
+    let Some(seal) = receipt(dir, seal_name) else {
         return false;
     };
-    let Some(seal) = receipt(dir, "seal") else {
+    let Ok(held_head) = fstat(&note.head_file) else {
         return false;
     };
-    if head.dev != note.head.dev
-        || head.ino != note.head.ino
-        || seal.dev != note.seal.dev
-        || seal.ino != note.seal.ino
+    let Ok(held_seal) = fstat(&note.seal_file) else {
+        return false;
+    };
+    if head.dev != held_head.st_dev
+        || head.ino != held_head.st_ino
+        || seal.dev != held_seal.st_dev
+        || seal.ino != held_seal.st_ino
+        || !super::super::private_file(&held_head)
+        || !super::super::private_file(&held_seal)
+        || held_head.st_size != 72
+        || held_seal.st_size != 72
     {
         return false;
     }
@@ -187,6 +302,33 @@ pub(super) fn same(dir: &File, lock: &File) -> bool {
     locked.st_dev == note.lock_dev
         && locked.st_ino == note.lock_ino
         && super::super::head::generation(lock).as_deref() == Some(note.generation.as_str())
+}
+
+#[cfg(test)]
+pub(super) fn hold_finish() {
+    if std::env::var_os("SIM_WORLD_NATIVE_HOLD_FINISH").is_none() {
+        return;
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Ok(root) = std::env::var("SIM_WORLD_NATIVE_DIR") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let _ = std::fs::write(root.join("hold-finish-arrived"), b"1\n");
+    let started = std::time::Instant::now();
+    loop {
+        if root.join("hold-finish-release").exists() {
+            break;
+        }
+        if started.elapsed() > std::time::Duration::from_secs(20) {
+            panic!("hold finish timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 fn one(dir: &File, name: &str) -> Option<Option<Id>> {

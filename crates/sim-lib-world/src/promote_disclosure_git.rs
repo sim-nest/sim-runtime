@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Git and package reads for one disclosure decision.
+//!
+//! History and archive bytes are inspected before any start file is written.
+
+use std::io::{BufRead, Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use flate2::read::GzDecoder;
+
+use super::Binding;
+
+pub(super) fn match_git(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
+    if rev(repo, "HEAD")? != binding.candidate {
+        return Err("changed-head");
+    }
+    if rev(repo, "HEAD^1")? != binding.base {
+        return Err("changed-base");
+    }
+    if rev(repo, &binding.destination)? != binding.candidate {
+        return Err("changed-destination");
+    }
+    Ok(())
+}
+
+pub(super) fn history_clear(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
+    let ids = object_ids(repo)?;
+    let mut child = batch(repo)?;
+    let mut stdin = child.stdin.take().ok_or("unchecked-disclosure")?;
+    let stdout = child.stdout.take().ok_or("unchecked-disclosure")?;
+    let writer = std::thread::spawn(move || {
+        for id in ids {
+            if writeln!(stdin, "{id}").is_err() {
+                break;
+            }
+        }
+    });
+    let scanned = scan_reader(std::io::BufReader::new(stdout), binding);
+    let _ = writer.join();
+    let status = child.wait().map_err(|_| "unchecked-disclosure")?;
+    match scanned {
+        Err(reason) => Err(reason),
+        Ok(()) if status.success() => Ok(()),
+        Ok(()) => Err("unchecked-disclosure"),
+    }
+}
+
+pub(super) fn package_clear(package: &[u8], binding: &Binding) -> Result<(), &'static str> {
+    if binding.exposed("", package) {
+        return Err("forbidden-package");
+    }
+    if package.len() >= 2 && package[0] == 0x1f && package[1] == 0x8b {
+        let inflated = inflate(package)?;
+        if binding.exposed("", &inflated) {
+            return Err("forbidden-package");
+        }
+    }
+    Ok(())
+}
+
+fn object_ids(repo: &Path) -> Result<Vec<String>, &'static str> {
+    let output = git(repo)
+        .ok_or("unchecked-disclosure")?
+        .args(["rev-list", "--objects", "HEAD"])
+        .output()
+        .map_err(|_| "unchecked-disclosure")?;
+    if !output.status.success() {
+        return Err("unchecked-disclosure");
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| "unchecked-disclosure")?;
+    let mut ids = Vec::new();
+    for line in text.lines() {
+        let Some(id) = line.split_whitespace().next() else {
+            continue;
+        };
+        if super::is_hex(id, 40) && !ids.iter().any(|seen| seen == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.is_empty() {
+        Err("unchecked-disclosure")
+    } else {
+        Ok(ids)
+    }
+}
+
+fn batch(repo: &Path) -> Result<std::process::Child, &'static str> {
+    git(repo)
+        .ok_or("unchecked-disclosure")?
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "unchecked-disclosure")
+}
+
+fn scan_reader(mut reader: impl BufRead, binding: &Binding) -> Result<(), &'static str> {
+    let mut seen = 0usize;
+    loop {
+        let mut header = Vec::new();
+        let read = reader
+            .read_until(b'\n', &mut header)
+            .map_err(|_| "unchecked-disclosure")?;
+        if read == 0 {
+            break;
+        }
+        if header.last() != Some(&b'\n') {
+            return Err("unchecked-disclosure");
+        }
+        header.pop();
+        let header = std::str::from_utf8(&header).map_err(|_| "unchecked-disclosure")?;
+        if header.ends_with(" missing") {
+            return Err("unchecked-disclosure");
+        }
+        let mut parts = header.split(' ');
+        let oid = parts.next().ok_or("unchecked-disclosure")?;
+        let _kind = parts.next().ok_or("unchecked-disclosure")?;
+        let size: usize = parts
+            .next()
+            .ok_or("unchecked-disclosure")?
+            .parse()
+            .map_err(|_| "unchecked-disclosure")?;
+        if parts.next().is_some() || !super::is_hex(oid, 40) {
+            return Err("unchecked-disclosure");
+        }
+        if size > super::OBJECT_LIMIT {
+            return Err("unchecked-disclosure");
+        }
+        let mut body = vec![0u8; size];
+        reader
+            .read_exact(&mut body)
+            .map_err(|_| "unchecked-disclosure")?;
+        let mut newline = [0u8; 1];
+        reader
+            .read_exact(&mut newline)
+            .map_err(|_| "unchecked-disclosure")?;
+        if newline[0] != b'\n' {
+            return Err("unchecked-disclosure");
+        }
+        if binding.exposed(oid, &body) {
+            return Err("forbidden-history");
+        }
+        seen += 1;
+    }
+    if seen == 0 {
+        Err("unchecked-disclosure")
+    } else {
+        Ok(())
+    }
+}
+
+fn inflate(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut decoder = GzDecoder::new(bytes);
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = decoder.read(&mut buf).map_err(|_| "unchecked-disclosure")?;
+        if read == 0 {
+            break;
+        }
+        if out.len().saturating_add(read) > super::OBJECT_LIMIT {
+            return Err("unchecked-disclosure");
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+    Ok(out)
+}
+
+fn rev(repo: &Path, spec: &str) -> Result<String, &'static str> {
+    let output = git(repo)
+        .ok_or("unchecked-disclosure")?
+        .args(["rev-parse", "--verify", "--end-of-options", spec])
+        .output()
+        .map_err(|_| "unchecked-disclosure")?;
+    if !output.status.success() {
+        return Err("unchecked-disclosure");
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| "unchecked-disclosure")?;
+    let text = text.trim_end_matches(['\n', '\r']);
+    if super::is_hex(text, 40) {
+        Ok(text.to_ascii_lowercase())
+    } else {
+        Err("unchecked-disclosure")
+    }
+}
+
+fn git(repo: &Path) -> Option<Command> {
+    let path = std::env::var_os("PATH")?;
+    let directory = repo.to_str()?;
+    if directory.contains('\n') {
+        return None;
+    }
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", repo)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .arg("-c")
+        .arg(format!("safe.directory={directory}"))
+        .arg("-C")
+        .arg(repo);
+    Some(command)
+}

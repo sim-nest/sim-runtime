@@ -14,6 +14,10 @@ use sim_kernel::Datum;
 #[path = "native_store_authority_tests.rs"]
 mod authority;
 
+#[path = "native_store_retained.rs"]
+mod retained;
+use retained::assert_matching_retained;
+
 #[path = "native_store_caller_tests.rs"]
 mod caller;
 
@@ -43,6 +47,18 @@ mod repair_more;
 
 #[path = "native_store_decision_tests.rs"]
 mod decision;
+
+#[path = "native_store_switch_tests.rs"]
+mod switch_tests;
+
+#[path = "native_store_probe_tests.rs"]
+mod probe_tests;
+
+#[path = "native_store_reject_tests.rs"]
+mod reject_tests;
+
+#[path = "native_store_generation_tests.rs"]
+mod generation_tests;
 
 #[test]
 fn an_empty_home_does_not_report_retention() {
@@ -581,15 +597,37 @@ fn spawn_env(dir: &Path, role: &str, test: &str, extra: &[(&str, &str)]) -> Stri
     stdout
 }
 
-fn assert_matching_retained(dir: &Path, case: &str, family: &str, test: &str) {
-    let again = fact(&spawn(dir, case, test));
-    assert_eq!(value(&again, "tag"), format!("world/{family}-v1"));
-    assert_eq!(value(&again, "case"), case);
-    assert_eq!(value(&again, "invokes"), "0");
+fn primary_bytes(dir: &Path) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    (
+        fs::read(dir.join("ledger")).expect("ledger"),
+        fs::read(dir.join("head")).expect("head"),
+        fs::read(dir.join("seal")).expect("seal"),
+    )
+}
+
+fn assert_staged_generation(
+    dir: &Path,
+    prior: &(Vec<u8>, Vec<u8>, Vec<u8>),
+    wrote: &str,
+    role: &str,
+    test: &str,
+) {
+    assert_eq!(value(wrote, "tag"), "world/converge-v1");
+    assert_ne!(value(wrote, "invokes"), "0");
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior.0);
+    assert_eq!(fs::read(dir.join("head")).expect("head"), prior.1);
+    assert_eq!(fs::read(dir.join("seal")).expect("seal"), prior.2);
+    let staged = fs::read_dir(dir).expect("dir").flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(".n."))
+    });
+    assert!(staged, "staged generation missing");
+    let again = fact(&spawn(dir, role, test));
+    assert_eq!(value(&again, "tag"), "world/converge-v1");
+    assert_eq!(value(&again, "invokes"), value(wrote, "invokes"));
     assert_eq!(value(&again, "effects"), "0");
-    let native = fact(&spawn(dir, "native", test));
-    assert_eq!(value(&native, "tag"), format!("world/{family}-gap-v1"));
-    assert_eq!(value(&native, "reason"), "native-uncommitted");
 }
 
 fn fact(stdout: &str) -> String {

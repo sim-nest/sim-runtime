@@ -351,7 +351,8 @@ fn a_replaced_recover_stays_when_later_stats_fail() {
     let dir = super::scratch("recover-later-stat");
     let first = super::fact(&super::spawn(&dir, "honest", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "preserve",
         name,
@@ -362,13 +363,8 @@ fn a_replaced_recover_stays_when_later_stats_fail() {
             ("SIM_WORLD_NATIVE_FAIL_LOCK_STAT_AFTER_REPLACE", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "preserve", name);
     assert!(dir.join("converge-preserve").is_file(), "marker removed");
-    assert_ne!(
-        fs::read(dir.join("ledger")).expect("ledger"),
-        fs::read(dir.join("ledger.bak")).expect("backup")
-    );
-    assert!(!dir.join("head").exists(), "head remained");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -394,8 +390,11 @@ fn a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail() {
     let seal = dir.join("seal");
     let mut bytes = fs::read(&seal).expect("seal");
     bytes[7] ^= 1;
-    fs::write(&seal, bytes).expect("plant");
+    fs::write(&seal, &bytes).expect("plant");
     fs::set_permissions(&seal, fs::Permissions::from_mode(0o600)).expect("mode");
+    let ledger = fs::read(dir.join("ledger")).expect("ledger");
+    let head = fs::read(dir.join("head")).expect("head");
+    let backup = fs::read(dir.join("seal.bak")).expect("backup");
     let failed = super::fact(&super::spawn_env(
         &dir,
         "honest",
@@ -407,7 +406,14 @@ fn a_replaced_receipt_copy_keeps_the_marker_when_later_stats_fail() {
         ],
     ));
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(dir.join("converge-honest").is_file(), "marker removed");
+    assert!(
+        !dir.join("converge-honest").exists(),
+        "a backup witness kept the refused marker"
+    );
+    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), ledger);
+    assert_eq!(fs::read(dir.join("head")).expect("head"), head);
+    assert_eq!(fs::read(&seal).expect("seal"), bytes);
+    assert_eq!(fs::read(dir.join("seal.bak")).expect("backup"), backup);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -472,8 +478,8 @@ fn a_missing_head_syncs_before_rollback() {
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
     super::write_private(&dir.join("converge-honest"));
-    let prior = fs::read(dir.join("ledger")).expect("ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -482,12 +488,11 @@ fn a_missing_head_syncs_before_rollback() {
             ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     assert!(
-        dir.join("withdraw-synced").is_file(),
-        "the directory sync did not run before rollback"
+        !dir.join("withdraw-synced").exists(),
+        "staging ran the old withdrawal"
     );
-    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior);
     assert!(
         dir.join("converge-honest").is_file(),
         "marker cleanup removed the committed marker"
@@ -506,8 +511,8 @@ fn an_unreadable_head_does_not_sync_or_roll_back() {
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
     super::write_private(&dir.join("converge-honest"));
-    let prior = fs::read(dir.join("ledger")).expect("ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -517,15 +522,10 @@ fn an_unreadable_head_does_not_sync_or_roll_back() {
             ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     assert!(
         !dir.join("withdraw-synced").exists(),
         "an unreadable head stat synced the removal"
-    );
-    assert_ne!(
-        fs::read(dir.join("ledger")).expect("ledger"),
-        prior,
-        "an unreadable head stat rolled the ledger back"
     );
     let _ = fs::remove_dir_all(dir);
 }
@@ -541,8 +541,8 @@ fn a_released_absent_head_syncs_before_rollback() {
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
     super::write_private(&dir.join("converge-honest"));
-    let prior = fs::read(dir.join("ledger")).expect("ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -552,12 +552,11 @@ fn a_released_absent_head_syncs_before_rollback() {
             ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     assert!(
-        dir.join("withdraw-synced").is_file(),
-        "release skipped the directory sync"
+        !dir.join("withdraw-synced").exists(),
+        "staging ran the old withdrawal"
     );
-    assert_eq!(fs::read(dir.join("ledger")).expect("ledger"), prior);
     assert!(
         dir.join("converge-honest").is_file(),
         "marker cleanup removed the committed marker"
@@ -576,8 +575,8 @@ fn an_unreadable_released_head_does_not_roll_back() {
     let first = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&first, "tag"), "world/converge-v1");
     super::write_private(&dir.join("converge-honest"));
-    let prior = fs::read(dir.join("ledger")).expect("ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -588,15 +587,10 @@ fn an_unreadable_released_head_does_not_roll_back() {
             ("SIM_WORLD_NATIVE_MARK_WITHDRAW_SYNC", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     assert!(
         !dir.join("withdraw-synced").exists(),
         "an unreadable head stat synced the removal"
-    );
-    assert_ne!(
-        fs::read(dir.join("ledger")).expect("ledger"),
-        prior,
-        "an unreadable head stat rolled the ledger back"
     );
     assert!(
         dir.join("converge-honest").is_file(),

@@ -14,10 +14,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sim_kernel::Symbol;
-use sim_lib_journal::{
-    BackendCapabilities, HostDirJournalBackend, Journal, JournalEntry, JournalObject,
-};
+use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal};
 use sim_table_fs::UbuntuHostDirPort;
 
 const BOUND: usize = 64;
@@ -40,9 +37,12 @@ pub(crate) fn owns(kind: &str, case: &str, change: Option<&str>) -> bool {
 ///
 /// A missing native directory in a test is process memory and publishes
 /// nothing. A production process with no home directory does not report a
-/// commit. When publication returns an error, the original head is read
-/// before the failure is accepted. A change id selects a different commit
-/// from the same law with another change, and from the law with no change.
+/// commit. When publication returns an error, success requires the head to
+/// name the exact intended generation and digest. A previous identity is
+/// not that commit. A lost acknowledgement after the head switches still
+/// counts. A refusal before the switch does not. A change id selects a
+/// different commit from the same law with another change, and from the
+/// law with no change.
 pub(crate) fn publish(kind: &str, case: &str, change: Option<&str>) -> bool {
     if !operation_name(kind, case, change) {
         return false;
@@ -62,70 +62,22 @@ fn owns_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
         return false;
     }
     let dir = operation_dir(root, kind, case, change);
-    dir.is_dir() && open(&dir).is_some_and(|journal| one_match(&journal, kind, case, change))
+    matches!(
+        bind::observe_directory(&dir, kind, case, change),
+        bind::Observation::Owned(..)
+    )
 }
 
 fn publish_in(root: &Path, kind: &str, case: &str, change: Option<&str>) -> bool {
+    let _owner_write = mask::OwnerWrite::hold();
     if !super::native_store::ensure_private_root(root) {
         return false;
     }
-    #[cfg(test)]
-    if std::env::var_os("SIM_WORLD_NATIVE_WIDEN_AFTER_ENSURE").is_some() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
-    }
-    let dir = operation_dir(root, kind, case, change);
-    if owns_in(root, kind, case, change) {
-        return true;
-    }
-    if super::native_store::open_state(root, false).is_none() {
-        return false;
-    }
-    let Some(journal) = open(&dir) else {
-        return false;
-    };
-    let Ok(head) = journal.head() else {
-        return false;
-    };
-    if head.is_some() {
-        return one_match(&journal, kind, case, change);
-    }
-    let Ok(lease) = journal.acquire_lease() else {
-        return false;
-    };
-    let object = JournalObject::from_bytes(identity(kind, case, change));
-    let entry = JournalEntry::new(
-        0,
-        None,
-        Symbol::qualified("world", "caller"),
-        vec![object.id.clone()],
-    );
-    let published = journal.publish(&lease, None, vec![object], vec![entry]);
-    if published.is_ok() {
-        return true;
-    }
-    open(&dir).is_some_and(|reopened| one_match(&reopened, kind, case, change))
-}
-
-fn one_match(
-    journal: &Journal<HostDirJournalBackend>,
-    kind: &str,
-    case: &str,
-    change: Option<&str>,
-) -> bool {
-    let Ok(snapshot) = journal.verified_snapshot() else {
-        return false;
-    };
-    let entries = snapshot.entries();
-    if entries.len() != 1 {
-        return false;
-    }
-    let entry = &entries[0];
-    if entry.kind.as_qualified_str() != "world/caller" || entry.payloads.len() != 1 {
-        return false;
-    }
-    let expected = JournalObject::from_bytes(identity(kind, case, change));
-    snapshot.datum(&entry.payloads[0]) == Some(expected.datum())
+    operation::Operation::open(root, kind, case, change, false).is_some_and(|call| {
+        let stage = take_stage(kind, case);
+        call.publish(&mut PreparedWrite::new(call.observe(), stage))
+            .is_some()
+    })
 }
 
 fn identity(kind: &str, case: &str, change: Option<&str>) -> Vec<u8> {
@@ -144,7 +96,7 @@ fn entry_count(root: &Path, kind: &str, case: &str, change: Option<&str>) -> usi
         .unwrap_or(0)
 }
 
-fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
+pub(super) fn open(dir: &Path) -> Option<Journal<HostDirJournalBackend>> {
     let port = UbuntuHostDirPort::open(dir.to_path_buf()).ok()?;
     let backend = HostDirJournalBackend::open(
         Arc::new(port),
@@ -205,9 +157,27 @@ fn named(kind: &str, case: &str) -> bool {
     })
 }
 
+#[path = "caller_journal_mask.rs"]
+mod mask;
+
+#[path = "caller_journal_bind.rs"]
+mod bind;
+#[cfg(test)]
+pub(crate) use bind::{Bound, bound_in};
+pub(crate) use bind::{Observation, clear_staged, remember, take_stage};
+
+#[path = "caller_journal_operation.rs"]
+mod operation;
+pub(crate) use operation::{Delivery, Operation, PreparedWrite};
+
+#[path = "caller_journal_payload.rs"]
+mod payload;
+pub(crate) use payload::{load_payload, store_payload};
+
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
-pub(crate) use journal_claim::{JournalState, journal_state};
+#[cfg(test)]
+pub(crate) use journal_claim::pause_publication;
 
 #[cfg(test)]
 mod tests {
@@ -219,9 +189,7 @@ mod tests {
     use sim_kernel::{Datum, Symbol};
     use sim_lib_journal::{JournalEntry, JournalError, JournalObject};
 
-    use super::{
-        change_id, entry_count, named, one_match, open, operation_dir, owns_in, publish_in,
-    };
+    use super::{bind, change_id, entry_count, named, open, operation_dir, owns_in, publish_in};
 
     #[test]
     fn a_retry_reads_the_original_and_a_rival_does_not_replace_it() {
@@ -246,7 +214,10 @@ mod tests {
         let refused = journal.publish(&lease, None, vec![object], vec![entry]);
         assert!(matches!(refused, Err(JournalError::ConflictingDelivery)));
         let reopened = open(&dir).expect("reopen");
-        assert!(one_match(&reopened, "converge", "preserve", None));
+        assert!(matches!(
+            bind::observe(&reopened, "converge", "preserve", None),
+            bind::Observation::Owned(..)
+        ));
         assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
         assert!(publish_in(&root, "converge", "honest", None));
         assert!(owns_in(&root, "converge", "honest", None));
@@ -282,7 +253,7 @@ mod tests {
         let matched = fact(&spawn(&root, "preserve", name));
         assert_eq!(value(&matched, "tag"), "world/converge-v1");
         assert_eq!(value(&matched, "case"), "preserve");
-        assert_eq!(value(&matched, "invokes"), "0");
+        assert_eq!(value(&matched, "invokes"), value(&first, "invokes"));
         assert_eq!(value(&matched, "effects"), "0");
         assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
         let other = fact(&spawn(&root, "honest", name));
@@ -290,8 +261,10 @@ mod tests {
         assert_eq!(value(&other, "case"), "honest");
         assert_ne!(value(&other, "invokes"), "0");
         let native = fact(&spawn(&root, "native", name));
-        assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
-        assert_eq!(value(&native, "reason"), "native-uncommitted");
+        assert_eq!(value(&native, "tag"), "world/converge-v1");
+        assert_eq!(value(&native, "case"), "native");
+        assert_eq!(value(&native, "invokes"), "0");
+        assert_eq!(value(&native, "effects"), "0");
         let failed = fact(&spawn_env(
             &root,
             "parallel",
@@ -301,7 +274,7 @@ mod tests {
         assert_eq!(value(&failed, "reason"), "native-unretained");
         let kept = fact(&spawn(&root, "preserve", name));
         assert_eq!(value(&kept, "case"), "preserve");
-        assert_eq!(value(&kept, "invokes"), "0");
+        assert_eq!(value(&kept, "invokes"), value(&first, "invokes"));
         assert_eq!(entry_count(&root, "converge", "preserve", None), 1);
         assert!(!operation_dir(&root, "converge", "parallel", None).exists());
         let _ = fs::remove_dir_all(root);
@@ -335,7 +308,7 @@ mod tests {
         );
         assert_eq!(entry_count(&root, "converge", "preserve", None), 0);
         let matched = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
-        assert_eq!(value(&matched, "invokes"), "0");
+        assert_eq!(value(&matched, "invokes"), value(&first, "invokes"));
         assert_eq!(value(&matched, "effects"), "0");
         assert_eq!(
             entry_count(&root, "converge", "preserve", Some(CHANGE_A)),
@@ -359,11 +332,13 @@ mod tests {
         assert_eq!(value(&honest, "case"), "honest");
         assert_ne!(value(&honest, "invokes"), "0");
         let native = fact(&spawn_change(&root, "native", CHANGE_A, name));
-        assert_eq!(value(&native, "tag"), "world/converge-gap-v1");
-        assert_eq!(value(&native, "reason"), "native-uncommitted");
+        assert_eq!(value(&native, "tag"), "world/converge-v1");
+        assert_eq!(value(&native, "case"), "native");
+        assert_eq!(value(&native, "invokes"), "0");
+        assert_eq!(value(&native, "effects"), "0");
         assert!(!operation_dir(&root, "converge", "native", Some(CHANGE_A)).exists());
         let again = fact(&spawn_change(&root, "preserve", CHANGE_A, name));
-        assert_eq!(value(&again, "invokes"), "0");
+        assert_eq!(value(&again, "invokes"), value(&first, "invokes"));
         let _ = fs::remove_dir_all(root);
     }
 
@@ -697,4 +672,6 @@ mod tests {
             .find(|(symbol, _)| symbol.as_qualified_str() == name)
             .map(|(_, value)| value)
     }
+
+    include!("caller_journal_rival_tests.rs");
 }

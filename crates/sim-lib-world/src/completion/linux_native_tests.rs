@@ -8,9 +8,10 @@ use super::proved;
 
 const POSTIMAGE: &str = "627ab6a6aac99d0c41db06576428a6855fba130dd8398c48bd1473141ae293e5";
 const HEAD: &str = "e178aeacff702e626af81f3e92f9bd7facd17b2a";
+const NATIVE_SELECTION: &str = "drift9a bramble provider/marker observed marker-next";
 const CHANGE_ID: &str = "e6fd7b2628f1ec1fdc643e42ce0b43cfa29426a3debfdf67aa4222c46f8d02ce";
 
-fn succession_log(native: bool) -> String {
+pub(super) fn succession_log(native: bool) -> String {
     let (linux, succession, closed) = if native {
         ("native", "native", "linux")
     } else {
@@ -27,27 +28,29 @@ fn succession_log(native: bool) -> String {
         "#(world/fresh-gap-v1 (effects 0) (reason \"construction-specimen\") (resident true) (seal \"unclaimed\") (subprocesses 0))\n".to_owned()
     };
     let (recover_case, recover_second) = if native { ("native", 0) } else { ("stop", 8) };
+    let replay_change = CHANGE_ID;
     format!(
         "\
 WORLD_VERSION 0.1.32
-#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1))
-#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
-#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0))
-#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
-#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\"))
+#(world/land-checkout-gap-v1 (case \"checkout\") (evidence \"\") (head \"\") (reason \"provisioned\") (writes 0))
+#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"landed\") (writes 1) (change \"{CHANGE_ID}\"))
+#(world/land-checkout-v1 (head \"{HEAD}\") (postimage-sha256 \"{POSTIMAGE}\") (reason \"already-landed\") (writes 0) (change \"{CHANGE_ID}\"))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0) (selection \"{NATIVE_SELECTION}\"))
+#(world/succession-v1 (change \"drift9a\") (change-id \"{CHANGE_ID}\") (closed \"{closed}\") (converge-second 0) (deliver-second 0) (effects 0) (holds 0) (linux \"{linux}\") (origin \"registry\") (recovery \"match\") (resident true) (subprocesses 0) (selection \"{NATIVE_SELECTION}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\") (recovered \"drift9a\") (compared \"{NATIVE_SELECTION}\"))
+#(world/fresh-v1 (change \"drift9a\") (effects 0) (linux \"{linux}\") (project \"bramble\") (resident true) (seal \"unclaimed\") (subprocesses 0) (succession \"{succession}\") (recovered \"drift9a\") (compared \"{NATIVE_SELECTION}\"))
 {specimen}\
-#(world/converge-v1 (case \"preserve\") (effects 0) (invokes 5) (resident true) (subprocesses 0))
-#(world/converge-v1 (case \"{second_case}\") (effects 0) (invokes {second_invokes}) (resident true) (subprocesses 0))
+#(world/converge-v1 (case \"preserve\") (effects 0) (invokes 5) (resident true) (subprocesses 0) (change \"{CHANGE_ID}\"))
+#(world/converge-v1 (case \"{second_case}\") (effects 0) (invokes {second_invokes}) (resident true) (subprocesses 0) (change \"{CHANGE_ID}\"))
 #(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop false) (realization \"native\") (resident true) (subprocesses 0))
-#(world/deliver-v1 (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop {noop}) (realization \"{realization}\") (resident true) (subprocesses 0))
+#(world/deliver-v1 (change \"{replay_change}\") (disclosure \"policy/no-v3-disclosure\") (effects 0) (noop {noop}) (publication \"deliver/native/{replay_change}\") (realization \"{realization}\") (resident true) (subprocesses 0))
 #(world/recover-v1 (case \"stop\") (effects 0) (invokes 8) (resident true) (subprocesses 0))
 #(world/recover-v1 (case \"{recover_case}\") (effects 0) (invokes {recover_second}) (resident true) (subprocesses 0))
 "
     )
 }
 
-fn native_inputs(
+pub(super) fn native_inputs(
     log: &str,
 ) -> (
     super::super::SelectedRoadmap,
@@ -58,6 +61,9 @@ fn native_inputs(
 ) {
     let mut inputs = proved();
     inputs.2.fresh = native_bundle_from_log(log).expect("bundle");
+    inputs.0.human_selection = NATIVE_SELECTION.to_owned();
+    (inputs.1.replay_digest, inputs.2.replay_digest) =
+        super::super::replay_inputs(&inputs.2.fresh).unwrap_or_default();
     inputs.2.linux = LinuxBoundary::Native;
     inputs.1.artifacts[0].postimage = POSTIMAGE.to_owned();
     inputs.4[0].scope = "linux".to_owned();
@@ -98,11 +104,11 @@ fn the_retained_guest_log_is_not_a_native_seal() {
 
 #[test]
 fn the_qualified_native_log_derives_only_the_linux_domain() {
-    let inputs = native_inputs(&succession_log(true));
+    let inputs = super::linux_stage_lines::qualified_inputs();
     let seal = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect("qualified native log");
+        .expect("qualified native observation");
     let again = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect("qualified native log");
+        .expect("qualified native observation");
     assert_eq!(seal, again);
     assert_eq!(seal.domain, SealDomain::LinuxNative);
     assert_eq!(seal.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
@@ -114,9 +120,9 @@ fn the_qualified_native_log_derives_only_the_linux_domain() {
 
 #[test]
 fn a_changed_evidence_identity_changes_the_native_digest() {
-    let inputs = native_inputs(&succession_log(true));
+    let inputs = super::linux_stage_lines::qualified_inputs();
     let sealed = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
-        .expect("qualified native log");
+        .expect("qualified native observation");
     let mut changed = inputs;
     changed.2.id.value = "evidence-set-2".to_owned();
     let next = derive_completion(&changed.0, &changed.1, &changed.2, &changed.3, &changed.4)
@@ -661,4 +667,30 @@ fn linux_absent_is_not_portable_success_for_a_native_bundle() {
             .any(|gap| gap.reason == "fresh-record-unreadable")
     );
     assert!(gaps.iter().all(|gap| gap.reason != "linux-absent"));
+}
+
+#[test]
+fn the_public_absent_specimen_is_refused_until_ten_supports_qualify() {
+    let log = succession_log(false);
+    assert!(
+        log.starts_with("WORLD_VERSION ") && log.contains("#(world/"),
+        "{log}"
+    );
+    assert!(log.contains("(linux \"absent\")") && log.contains("(realization \"model\")"));
+    assert!(!log.contains("/home/") && !log.contains("bo-private"));
+    let mut inputs = proved();
+    inputs.2.fresh = native_bundle_from_log(&log).expect("public specimen");
+    inputs.2.linux = LinuxBoundary::Native;
+    let gaps = derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
+        .expect_err("absent model specimen is not a seal");
+    let reasons: Vec<_> = gaps.iter().map(|gap| gap.reason.as_str()).collect();
+    assert!(
+        reasons.contains(&"linux-absent") && reasons.contains(&"model-seal"),
+        "{reasons:?}"
+    );
+    let q = super::linux_stage_lines::qualified_inputs();
+    let seal = derive_completion(&q.0, &q.1, &q.2, &q.3, &q.4).expect("ten supports");
+    assert_eq!(seal.domain, SealDomain::LinuxNative);
+    assert_eq!(seal.linux_supports(), Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+    assert_ne!(seal.domain, SealDomain::PortableClosed);
 }

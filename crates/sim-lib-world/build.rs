@@ -24,6 +24,8 @@ mod activate;
 mod closure_flag;
 #[path = "build/content.rs"]
 mod content;
+#[path = "src/package_fingerprint.rs"]
+mod package_fingerprint;
 #[path = "build/parse.rs"]
 mod parse;
 #[path = "build/proof_bin.rs"]
@@ -36,6 +38,7 @@ mod tree;
 const ROOT_PACKAGE: &str = "sim-lib-world";
 
 fn main() {
+    capture_cargo();
     let empty = sha256::sha256(b"");
     let abc = sha256::sha256(b"abc");
     assert_eq!(
@@ -55,6 +58,11 @@ fn main() {
     let workspace_toml = compiling.manifest;
     let resolver = compiling.resolver;
     let members = compiling.members;
+    if members == ["."] {
+        capture_package_source(&root);
+    } else {
+        println!("cargo:rustc-env=SIM_WORLD_PACKAGED_SOURCE=");
+    }
     assert!(!members.is_empty(), "workspace members");
     assert!(
         members
@@ -321,6 +329,20 @@ fn main() {
     proof_bin::compile();
 }
 
+/// Bind the normalized package (including its own lock) when Cargo compiles
+/// the registry layout. Cargo's installer stamps are outside that archive.
+fn capture_package_source(root: &Path) {
+    let tree = tree::read_tree(root).expect("package source");
+    let files: Vec<_> = tree
+        .files
+        .iter()
+        .filter(|(name, _)| !matches!(name.as_str(), ".cargo-ok" | ".cargo-checksum.json"))
+        .map(|(name, path)| (name, fs::read(path).expect("read packaged source")))
+        .collect();
+    let digest = package_fingerprint::digest(files.iter().map(|(n, b)| (n.as_str(), b.as_slice())));
+    println!("cargo:rustc-env=SIM_WORLD_PACKAGED_SOURCE={digest}");
+}
+
 struct Domain {
     id: String,
     canonical: String,
@@ -537,6 +559,24 @@ fn origin_of(source: &str) -> &'static str {
     } else {
         "path"
     }
+}
+
+/// The installed transfer observer can identify this executable by content
+/// after installation. Its build-machine path is not a runtime input.
+fn capture_cargo() {
+    use sha2::{Digest, Sha256};
+
+    let path = PathBuf::from(env_var("CARGO"));
+    let mut cargo = fs::File::open(&path).expect("open the Cargo running this build");
+    let mut hash = Sha256::new();
+    let length = std::io::copy(&mut cargo, &mut hash).expect("read the Cargo executable");
+    println!("cargo:rerun-if-env-changed=CARGO");
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rustc-env=SIM_WORLD_CARGO_LENGTH={length}");
+    println!(
+        "cargo:rustc-env=SIM_WORLD_CARGO_SHA256={:x}",
+        hash.finalize()
+    );
 }
 
 fn toolchain() -> (String, String, String) {

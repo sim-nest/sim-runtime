@@ -22,6 +22,78 @@ pub(super) fn generation_blocked() -> bool {
     }
 }
 
+pub(super) fn open_view(
+    dir: &std::fs::File,
+    lock: &std::fs::File,
+    kind: &str,
+    case: &str,
+    parent: &crate::converge::caller_journal::Observation,
+) -> super::WriterView {
+    if !super::super::repair::absent_seal_keeps_staged(dir, lock, kind, case, parent)
+        && !backup_lists(dir, lock, kind, case)
+    {
+        return super::WriterView::Missing;
+    }
+    let name = format!("{kind}-{case}");
+    match super::super::classify(dir, &name) {
+        super::super::MarkerKind::Committed => {}
+        super::super::MarkerKind::Unreadable => {
+            return match super::super::dir::view_hold(dir, lock) {
+                super::super::LockHold::Replaced => super::WriterView::Replaced,
+                _ => super::WriterView::Unreadable,
+            };
+        }
+        _ => return super::WriterView::Missing,
+    }
+    match super::super::dir::view_hold(dir, lock) {
+        super::super::LockHold::Same => super::WriterView::Held,
+        super::super::LockHold::Replaced => super::WriterView::Replaced,
+        super::super::LockHold::Unreadable => super::WriterView::Unreadable,
+    }
+}
+
+pub(super) fn kept(dir: &std::fs::File, lock: &std::fs::File, kind: &str, case: &str) -> bool {
+    super::super::sync_directory(dir)
+        && super::super::lock_bound(dir, lock)
+        && (super::super::stage::primary_sealed(dir, lock) || backup_lists(dir, lock, kind, case))
+}
+
+fn backup_lists(dir: &std::fs::File, lock: &std::fs::File, kind: &str, case: &str) -> bool {
+    if !matches!(
+        super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY),
+        super::super::stage::Seal::Absent
+    ) {
+        return false;
+    }
+    let (Ok(primary), Ok(backup)) = (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.1),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.1),
+    ) else {
+        return false;
+    };
+    let super::super::stage::Seal::Match(bytes) =
+        super::super::stage::seal_of(dir, lock, super::super::stage::BAK)
+    else {
+        return false;
+    };
+    let line = format!("{kind}-{case}");
+    if !super::super::head::parse(&bytes)
+        .is_some_and(|parsed| parsed.laws.iter().any(|law| law == &line))
+    {
+        return false;
+    }
+    if primary == backup {
+        return true;
+    }
+    let (Ok(primary_seal), Ok(backup_seal)) = (
+        super::super::stage::receipt_hex(dir, super::super::stage::PRIMARY.2),
+        super::super::stage::receipt_hex(dir, super::super::stage::BAK.2),
+    ) else {
+        return false;
+    };
+    primary_seal == backup_seal
+}
+
 pub(super) fn lock_view_blocked() -> bool {
     #[cfg(test)]
     {
@@ -32,6 +104,18 @@ pub(super) fn lock_view_blocked() -> bool {
     }
     #[cfg(not(test))]
     {
+        false
+    }
+}
+
+pub(super) fn detach_prior_guard(dir: &std::fs::File) -> bool {
+    #[cfg(test)]
+    {
+        super::super::hooks::detach_prior_guard(dir)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = dir;
         false
     }
 }

@@ -17,6 +17,10 @@ use crate::provider::{self, WorldConfigShape};
 use crate::query::count_datum;
 use crate::{WorldError, product::explanation_value};
 
+#[path = "assay_review.rs"]
+mod review;
+pub(crate) use review::reviewed_subject;
+
 const DELTAS: [&str; 6] = ["D1", "D2", "D3", "D4", "D5", "D6"];
 const CHANGE_FACTS: [&str; 8] = [
     "change/private-implementation",
@@ -97,15 +101,7 @@ pub(crate) fn observe() -> Result<AssayObservation, WorldError> {
 
 pub(crate) fn read_semantics() -> Result<SemanticBatch, WorldError> {
     let facts = universe()?;
-    let shape_id = provider::content_id(Datum::String("shape/world-config-v1".to_owned()))?;
-    let requested = PackageIdentity {
-        name: env!("CARGO_PKG_NAME").to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        code: provider::content_id(Datum::String("world/semantic-text-caller".to_owned()))?,
-    };
-    let mut registry = ProjectionRegistry::new();
-    let package = install_semantic_text_provider(&mut registry, shape_id.clone(), requested)?;
-    let shape = WorldConfigShape { id: shape_id };
+    let (registry, package, shape) = semantic_provider()?;
     let closure = seal_subject(None)?;
     let engine = ProjectionEngine::new(&registry, &shape, &closure);
     let mut requests = 0u64;
@@ -251,9 +247,8 @@ pub(crate) fn judge(
     })
 }
 
-/// Assay subject stored on a cold proof and checked when its view is opened.
-pub(crate) fn frozen_subject() -> Result<String, WorldError> {
-    let facts = universe()?;
+fn semantic_provider() -> Result<(ProjectionRegistry, PackageIdentity, WorldConfigShape), WorldError>
+{
     let shape_id = provider::content_id(Datum::String("shape/world-config-v1".to_owned()))?;
     let requested = PackageIdentity {
         name: env!("CARGO_PKG_NAME").to_owned(),
@@ -263,6 +258,13 @@ pub(crate) fn frozen_subject() -> Result<String, WorldError> {
     let mut registry = ProjectionRegistry::new();
     let package = install_semantic_text_provider(&mut registry, shape_id.clone(), requested)?;
     let shape = WorldConfigShape { id: shape_id };
+    Ok((registry, package, shape))
+}
+
+/// Assay subject stored on a cold proof and checked when its view is opened.
+pub(crate) fn frozen_subject() -> Result<String, WorldError> {
+    let facts = universe()?;
+    let (_, package, shape) = semantic_provider()?;
     let closure = seal_subject(None)?;
     Ok(hex(&subject_datum(&facts, &closure, &package, &shape)?
         .content_id()
@@ -596,16 +598,7 @@ fn subject_datum(
 pub(crate) fn subject_rows() -> Result<Vec<String>, WorldError> {
     let facts = universe()?;
     let closure = seal_subject(None)?;
-    let shape_id = provider::content_id(Datum::String("shape/world-config-v1".to_owned()))?;
-    let requested = PackageIdentity {
-        name: env!("CARGO_PKG_NAME").to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        code: provider::content_id(Datum::String("world/semantic-text-caller".to_owned()))?,
-    };
-    let mut registry = ProjectionRegistry::new();
-    let package = install_semantic_text_provider(&mut registry, shape_id.clone(), requested)
-        .map_err(|error| WorldError::Qualification(error.to_string()))?;
-    let shape = WorldConfigShape { id: shape_id };
+    let (_, package, shape) = semantic_provider()?;
     let datum = subject_datum(&facts, &closure, &package, &shape)?;
     let mut rows = Vec::new();
     flatten(&datum, &mut rows);

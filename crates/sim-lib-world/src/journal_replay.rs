@@ -21,6 +21,12 @@ use sim_lib_journal::{
 
 use crate::WorldError;
 
+#[path = "replay_scale.rs"]
+mod scale;
+
+/// Cold replay of one hundred thousand semantic records.
+pub(crate) use scale::measure_cold_replay;
+
 const TELEMETRY: &str = "side-channel";
 
 pub(crate) struct Reopened {

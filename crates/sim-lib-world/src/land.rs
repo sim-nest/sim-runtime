@@ -37,13 +37,63 @@ const MARKERS: &[&str] = &[
 /// # Errors
 /// Returns an error when the landing record cannot be represented.
 pub(crate) fn run_args(args: &[String]) -> Result<Datum, WorldError> {
-    match args {
+    let record = match args {
         [case] => run(case),
         [case, root] if case == "provision" => checkout::provision_record(root),
         [case, root] if case == "checkout" => checkout::perform(root),
+        [case, root, change] if case == "checkout" => named_checkout(root, change),
         [case, _] => Ok(gap(case, "unknown-case", "")),
         _ => Ok(gap("", "unknown-case", "")),
+    };
+    let (record, written) = match record {
+        Ok(record) => crate::stage_one::note_with_log(record)?,
+        Err(error) => return Err(error),
+    };
+    retain_checkout_read(&record, written.as_deref());
+    Ok(record)
+}
+
+/// A checkout names its committed original, or refuses a change that cannot.
+///
+/// The two-argument checkout stays the historical record. An invalid third
+/// argument is a gap and does not land.
+fn named_checkout(root: &str, change: &str) -> Result<Datum, WorldError> {
+    if !crate::converge::caller_journal::change_id(change) {
+        return Ok(gap("checkout", "native-unretained", ""));
     }
+    checkout::perform_for(root, Some(change))
+}
+
+fn retain_checkout_read(record: &Datum, written: Option<&str>) {
+    let Datum::Node { tag, fields } = record else {
+        return;
+    };
+    if tag.as_qualified_str() != "world/land-checkout-v1" {
+        return;
+    }
+    let Some(head) = field_text(fields, "head") else {
+        return;
+    };
+    let Some(observed) = field_text(fields, "observed-sha256") else {
+        return;
+    };
+    crate::completion::retain_land_read(head, observed, written);
+}
+
+fn field_text<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a str> {
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != name {
+            continue;
+        }
+        let Datum::String(text) = value else {
+            return None;
+        };
+        if found.replace(text.as_str()).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// Runs one named model landing case.

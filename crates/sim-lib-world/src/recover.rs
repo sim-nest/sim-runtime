@@ -46,12 +46,13 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
 /// Returns an error when the recovery record cannot be represented.
 pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
     let Some(case) = argv.first() else {
-        return Ok(gap("", "unknown-case", ""));
+        return crate::stage_one::note_if_open(gap("", "unknown-case", ""));
     };
-    match argv.get(1).map(String::as_str) {
+    let record = match argv.get(1).map(String::as_str) {
         None => run(case),
         Some(id) => run_for(case, Some(id)),
-    }
+    };
+    record.and_then(crate::stage_one::note_if_open)
 }
 
 fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
@@ -63,6 +64,17 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     }
     if change.is_some_and(|id| !crate::converge::caller_journal::change_id(id)) {
         return Ok(gap(case, "native-unretained", ""));
+    }
+    if case == "native" && change.is_some() {
+        if !crate::converge::caller_journal::owns("deliver", "native", change) {
+            return Ok(native_record(false));
+        }
+        let Some(bytes) =
+            crate::converge::caller_journal::load_payload("deliver", "native", change)
+        else {
+            return Ok(gap("native", "payload-absent", ""));
+        };
+        return Ok(reopened(&bytes));
     }
     if case == "native" && !memory::has_ready_other("native") {
         return Ok(native_record(false));
@@ -78,7 +90,8 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     if case != "native"
         && crate::converge::caller_journal::owns("recover", canonical_case(case), change)
     {
-        let rendered = retained_zero(canonical_case(case));
+        // The journal head already names this recovery, so this process does not publish.
+        let rendered = receive(canonical_case(case));
         claim.commit(&rendered);
         return Ok(rendered);
     }
@@ -100,12 +113,38 @@ fn durable_commit(case: &str, change: Option<&str>, rendered: &Datum) -> bool {
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/recover-v1" => {
-            crate::converge::native_store::note_committed("recover", canonical_case(case))
-                && crate::converge::caller_journal::publish("recover", canonical_case(case), change)
+            let case = canonical_case(case);
+            if !crate::converge::native_store::note_committed("recover", case) {
+                return false;
+            }
+            stop_before_switch();
+            let published = crate::converge::caller_journal::publish("recover", case, change);
+            stop_after_switch(published);
+            published
         }
         _ => true,
     }
 }
+
+#[cfg(test)]
+fn stop_before_switch() {
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_before_switch() {}
+
+#[cfg(test)]
+fn stop_after_switch(published: bool) {
+    if published && std::env::var_os("SIM_WORLD_NATIVE_EXIT_AFTER_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_after_switch(_: bool) {}
 
 fn known(case: &str) -> bool {
     matches!(
@@ -148,14 +187,23 @@ fn receive(case: &str) -> Datum {
 ///
 /// It does not call a recovery law. Another recovery is a different
 /// operation. An early native case is a gap and is not retained.
-fn retained_zero(case: &str) -> Datum {
-    success(
-        case,
-        &drive::Law {
-            detail: "retained".to_owned(),
-            invokes: 0,
-        },
-    )
+fn reopened(bytes: &[u8]) -> Datum {
+    let body = match std::str::from_utf8(bytes) {
+        Ok(text) => shown(text),
+        Err(_) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+    };
+    Datum::Node {
+        tag: Symbol::qualified("world", "recover-v1"),
+        fields: vec![
+            (Symbol::new("case"), string("native")),
+            (Symbol::new("detail"), string("fixed")),
+            (Symbol::new("effects"), query::count_datum(0)),
+            (Symbol::new("invokes"), query::count_datum(0)),
+            (Symbol::new("payload"), string(body)),
+            (Symbol::new("resident"), Datum::Bool(true)),
+            (Symbol::new("subprocesses"), query::count_datum(0)),
+        ],
+    }
 }
 
 fn native_record(ready: bool) -> Datum {

@@ -14,10 +14,20 @@ use sim_kernel::{Datum, Symbol};
 use crate::WorldError;
 use crate::query;
 
+#[path = "promote_disclosure.rs"]
+mod disclosure;
 #[path = "promote_admit.rs"]
 pub(crate) mod law;
 
 pub(crate) use law::REGISTRY;
+
+/// Decides one disclosure-bound promote from the files under `root`.
+///
+/// # Errors
+/// Returns an error when the decision record cannot be represented.
+pub(crate) fn disclose(root: &str) -> Result<Datum, WorldError> {
+    Ok(disclosure::decide(root))
+}
 
 const MARKERS: &[&str] = &[
     "bo-private",

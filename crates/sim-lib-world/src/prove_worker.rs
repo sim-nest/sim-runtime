@@ -10,6 +10,7 @@
 //! also sends one changed program and requires that receipt to fail.
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
@@ -28,6 +29,7 @@ pub(super) struct LeafReceipt {
 /// Launches `code` over this leaf's texts. The returned detail is the receipt
 /// the cold denominator hashes.
 pub(super) fn launch_leaf(
+    session: &mut Session,
     name: &str,
     code: &str,
     facts: &[String],
@@ -41,11 +43,7 @@ pub(super) fn launch_leaf(
     if projected_back != projected || canonical_back != canonical {
         return Err("proof body did not round-trip".to_owned());
     }
-    let receipt = {
-        let mut slot = session()?;
-        let session = slot.as_mut().ok_or("worker session")?;
-        session.call(code, &sealed, &body)?
-    };
+    let receipt = session.call(code, &sealed, &body)?;
     if receipt.launcher_id != WORKER {
         return Err(format!("launcher {}", receipt.launcher_id));
     }
@@ -55,11 +53,7 @@ pub(super) fn launch_leaf(
     }
     if name == CONCLUSION_23 {
         let changed = format!("{code}\nchanged");
-        let altered = {
-            let mut slot = session()?;
-            let session = slot.as_mut().ok_or("worker session")?;
-            session.call(&changed, &sealed, &body)?
-        };
+        let altered = session.call(&changed, &sealed, &body)?;
         if altered.launcher_id != WORKER
             || altered.exit_code != 9
             || !altered.stdout.contains("changed program")
@@ -82,30 +76,53 @@ struct ProofReceipt {
     stdout: String,
 }
 
-struct Session {
+pub(super) struct Session {
     stdin: ChildStdin,
     stdout: BufReader<std::process::ChildStdout>,
     child: Child,
+    _root: tempfile::TempDir,
+    _slot: std::sync::MutexGuard<'static, ()>,
 }
 
-fn session() -> Result<std::sync::MutexGuard<'static, Option<Session>>, String> {
-    static SLOT: Mutex<Option<Session>> = Mutex::new(None);
-    let mut guard = SLOT.lock().map_err(|_| "worker session lock".to_owned())?;
-    if guard.is_none() {
-        *guard = Some(Session::start()?);
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
-    Ok(guard)
 }
 
 impl Session {
-    fn start() -> Result<Self, String> {
-        let proof = existing_file(PathBuf::from(env!("SIM_WORLD_PROOF_BIN")))?;
-        let worker = worker_program()?;
-        let root = work_root(proof.parent().ok_or("proof program has no directory")?)?;
+    pub(super) fn start() -> Result<Self, String> {
+        static SLOT: Mutex<()> = Mutex::new(());
+        let slot = SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let root =
+            crate::prove::scratch::directory("sim-world-proof-").map_err(|e| e.to_string())?;
+        let proof = root.path().join("sim-world-proof");
+        let external_worker = std::env::var("SIM_UBUNTU_CATALOG_WORKER")
+            .ok()
+            .map(PathBuf::from);
+        if external_worker.as_ref().is_some_and(|path| !path.is_file()) {
+            return Err("worker program is not a file".into());
+        }
+        let bundled_worker = root.path().join("sim-world-ubuntu-worker");
+        write_program_images(|| {
+            install(
+                &proof,
+                include_bytes!(concat!(env!("OUT_DIR"), "/sim-world-proof")),
+            )?;
+            if external_worker.is_none() {
+                install(
+                    &bundled_worker,
+                    include_bytes!(concat!(env!("OUT_DIR"), "/sim-world-ubuntu-worker")),
+                )?;
+            }
+            Ok(())
+        })?;
+        let worker = external_worker.unwrap_or(bundled_worker);
         let mut child = Command::new(&worker)
             .arg("--serve")
             .arg(&proof)
-            .arg(&root)
+            .arg(root.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -117,6 +134,8 @@ impl Session {
             stdin,
             stdout: BufReader::new(stdout),
             child,
+            _root: root,
+            _slot: slot,
         })
     }
 
@@ -183,41 +202,77 @@ fn read_blob(input: &mut impl BufRead) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|error| format!("worker utf8: {error}"))
 }
 
-fn worker_program() -> Result<PathBuf, String> {
-    if let Ok(path) = std::env::var("SIM_UBUNTU_CATALOG_WORKER") {
-        return existing_file(PathBuf::from(path));
-    }
-    existing_file(PathBuf::from(env!("SIM_WORLD_UBUNTU_WORKER")))
+// A concurrent fork inherits even close-on-exec writers until its own exec.
+// Open both images in a separate file descriptor table so unrelated children
+// cannot keep them writable. Only paths and bytes enter the writer. It opens
+// and closes its own files and returns no descriptors.
+fn write_program_images(write: impl FnOnce() -> Result<(), String> + Send) -> Result<(), String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("proof-image-writer".into())
+            .spawn_scoped(scope, || {
+                nix::sched::unshare(nix::sched::CloneFlags::CLONE_FILES)
+                    .map_err(|error| format!("isolate proof image writers: {error}"))?;
+                write()
+            })
+            .map_err(|error| format!("start proof image writer: {error}"))?
+            .join()
+            .map_err(|_| "proof image writer panicked".to_owned())?
+    })
 }
 
-fn existing_file(path: PathBuf) -> Result<PathBuf, String> {
-    if path.is_file() {
-        Ok(path)
-    } else {
-        Err(format!("program is not a file: {}", path.display()))
-    }
-}
-
-fn work_root(parent: &Path) -> Result<PathBuf, String> {
-    let text = parent.to_string_lossy();
-    if text.starts_with("/tmp") || text.starts_with("/dev/shm") || text.starts_with("/run/") {
-        return Err("proof work is not on a retained disk".to_owned());
-    }
-    let dir = parent.join(format!("catalog-session-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir)
+fn install(path: &Path, image: &[u8]) -> Result<(), String> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o500)
+        .open(path)
+        .and_then(|mut file| file.write_all(image))
+        .map_err(|error| format!("install proof program: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::eval::PROOF_ALPHA;
+    use std::os::fd::AsRawFd;
+
+    #[test]
+    fn image_writers_are_invisible_to_the_process_file_table() {
+        let root = crate::prove::scratch::directory("sim-proof-writer-test-").unwrap();
+        let path = root.path().join("image");
+        super::write_program_images(|| {
+            let file = std::fs::File::create_new(&path).unwrap();
+            let fd = file.as_raw_fd();
+            assert_eq!(
+                std::fs::read_link(format!("/proc/thread-self/fd/{fd}")).unwrap(),
+                path
+            );
+            assert_ne!(
+                std::fs::read_link(format!("/proc/self/fd/{fd}"))
+                    .ok()
+                    .as_ref(),
+                Some(&path)
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn a_pure_leaf_launches_through_the_ubuntu_worker() {
         let facts = ["stable/23".to_owned(), "change/proof-code-alpha".to_owned()];
         let texts = ["stable line".to_owned()];
-        let receipt = super::launch_leaf("conclusion/23", PROOF_ALPHA, &facts, &texts, &texts)
-            .expect("ubuntu worker");
+        let mut session = super::Session::start().expect("installed programs");
+        let directory = session._root.path().to_owned();
+        let receipt = super::launch_leaf(
+            &mut session,
+            "conclusion/23",
+            PROOF_ALPHA,
+            &facts,
+            &texts,
+            &texts,
+        )
+        .expect("ubuntu worker");
         assert!(receipt.passed);
         assert!(
             receipt
@@ -226,5 +281,7 @@ mod tests {
         );
         assert!(receipt.detail.contains("alpha binds"));
         assert!(receipt.detail.contains("stable line"));
+        drop(session);
+        assert!(!directory.exists());
     }
 }

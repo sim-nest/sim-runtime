@@ -25,6 +25,9 @@ mod memory;
 #[path = "journal_replay.rs"]
 mod replay;
 
+/// Cold replay of one hundred thousand semantic records.
+pub(crate) use replay::measure_cold_replay;
+
 const MARKERS: &[&str] = &[
     "bo-private",
     "docs/private",
@@ -41,6 +44,7 @@ thread_local! {
 /// Drops the journal export captured on this thread.
 pub(crate) fn clear_export() {
     EXPORT.with(|slot| *slot.borrow_mut() = None);
+    crate::prove::retire_union_admission();
 }
 
 /// Takes the journal export captured by the loaded replay command.
@@ -60,26 +64,63 @@ fn note_export(export: &str) {
 /// # Errors
 /// Returns an error when the journal record cannot be represented.
 pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
+    observed(case).map(|(record, _)| record)
+}
+
+/// The native succession retains the replay and its own export in one append.
+/// The loaded command returns the same replay value as the portable caller.
+pub(crate) fn command(case: &str) -> Result<Datum, WorldError> {
+    let (record, export) = observed(case)?;
+    if !export.is_empty() {
+        let rows = export_record(&export)
+            .ok_or_else(|| WorldError::Qualification("journal-export".into()))?;
+        crate::stage_one::note_records_if_open(&[&record, &rows])?;
+    }
+    Ok(record)
+}
+
+fn observed(case: &str) -> Result<(Datum, String), WorldError> {
     note_call();
     if leaked(case) {
-        return Ok(gap("", "private-leakage", 0, 0));
+        return Ok((gap("", "private-leakage", 0, 0), String::new()));
     }
     if !known(case) {
-        return Ok(gap(case, "unknown-case", 0, 0));
+        return Ok((gap(case, "unknown-case", 0, 0), String::new()));
     }
-    let (rendered, export) = match memory::claim(case) {
-        memory::Reservation::Ready { record, export } => {
-            note_export(&export);
-            return Ok(record);
-        }
+    let (record, export) = match memory::claim(case) {
+        memory::Reservation::Ready { record, export } => (record, export),
         memory::Reservation::Mine(claim) => {
-            let (rendered, export) = receive(canonical_case(case))?;
-            claim.commit(&rendered, &export);
-            (rendered, export)
+            let (record, export) = receive(canonical_case(case))?;
+            claim.commit(&record, &export);
+            (record, export)
         }
     };
     note_export(&export);
-    Ok(rendered)
+    Ok((record, export))
+}
+
+fn export_record(export: &str) -> Option<Datum> {
+    let mut lines = export.lines();
+    let header = lines.next().filter(|line| *line == "journal-export-v1")?;
+    let subject = lines.next()?.strip_prefix("subject ")?;
+    let object = lines.next()?.strip_prefix("object ")?;
+    let telemetry = lines.next_back()?.strip_prefix("telemetry ")?;
+    let entries: Vec<_> = lines
+        .map(|line| line.starts_with("entry ").then(|| string(line)))
+        .collect::<Option<_>>()?;
+    if entries.is_empty() {
+        return None;
+    }
+    Some(Datum::Node {
+        tag: Symbol::qualified("world", "journal-export-v1"),
+        fields: vec![
+            (Symbol::new("entries"), Datum::Vector(entries)),
+            (Symbol::new("header"), string(header)),
+            (Symbol::new("object"), string(object)),
+            (Symbol::new("subject"), string(subject)),
+            (Symbol::new("telemetry"), string(telemetry)),
+        ],
+    })
 }
 
 /// Journal-command entries on this thread, including a retained record.

@@ -11,6 +11,15 @@ use super::{
 };
 
 #[test]
+fn wall_silence_is_strictly_under_five_seconds() {
+    use super::cleanup_wall::{CEILING_NS, within_wall_silence};
+    assert!(!within_wall_silence(0));
+    assert!(within_wall_silence(1));
+    assert!(within_wall_silence(CEILING_NS - 1));
+    assert!(!within_wall_silence(CEILING_NS));
+}
+
+#[test]
 fn cleanup_gap_of_four_is_a_beat_and_five_is_silence() {
     assert!(within_cleanup_gap(SILENCE - 1));
     assert!(!within_cleanup_gap(SILENCE));
@@ -84,6 +93,9 @@ fn measure_cleanup_uses_the_shipped_command() {
         opened.len()
     );
     assert!(max_gap > 0 && within_cleanup_gap(max_gap));
+    let wall = count("wall-ns");
+    assert!(wall > 0 && wall < 5_000_000_000, "{wall}");
+    eprintln!("cleanup wall-ns {wall}");
     let mut corrupted = opened[0].clone();
     let beats = corrupted
         .chunks

@@ -11,6 +11,7 @@
 //! seal. A changed lock moves that seal. Timing a captured string stays
 //! a measurement and opens no compiler.
 
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -232,22 +233,49 @@ fn flip_registry_checksum(line: &str) -> Option<String> {
 
 /// The nested check uses its own target directory. The caller may already
 /// be a cargo process holding the workspace target lock, and a second
-/// cargo on that same directory would wait forever. The directory stays
-/// under the workspace `target` tree.
+/// cargo on that same directory would wait forever. For installed callers
+/// the admitted archive supplies the source and scratch owns all outputs.
 fn spawn_check() -> Result<i32, ()> {
-    run_locked_check(&seal::workspace_root())
+    let fingerprint = env!("SIM_WORLD_PACKAGED_SOURCE");
+    if fingerprint.is_empty() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = manifest.ancestors().nth(2).ok_or(())?;
+        return run_locked_check(root, &root.join("target/seal-measure"), None);
+    }
+    let extract = crate::completion::compile_extract().ok_or(())?;
+    let files = crate::release::compile_inputs(&extract, fingerprint).ok_or(())?;
+    let scratch = crate::prove::scratch::directory("sim-world-compile-").map_err(|_| ())?;
+    let root = scratch.path().join(extract.file_name().ok_or(())?);
+    for (name, bytes) in files {
+        let dest = root.join(name);
+        std::fs::create_dir_all(dest.parent().ok_or(())?).map_err(|_| ())?;
+        std::fs::write(dest, bytes).map_err(|_| ())?;
+    }
+    // registry/src/INDEX/PACKAGE is the source that verify accepted.
+    let cargo_home = extract.ancestors().nth(4).ok_or(())?;
+    run_locked_check(&root, &scratch.path().join("target"), Some(cargo_home))
 }
 
 /// Runs one offline locked check in `root`.
 ///
 /// A directory without a manifest is a refusal, not a cargo diagnostic.
 /// Cargo's own stderr stays in the captured output.
-pub(crate) fn run_locked_check(root: &std::path::Path) -> Result<i32, ()> {
+pub(crate) fn run_locked_check(
+    root: &Path,
+    target: &Path,
+    cargo_home: Option<&Path>,
+) -> Result<i32, ()> {
     if !root.join("Cargo.toml").is_file() {
         return Err(());
     }
-    let target = root.join("target").join("seal-measure");
-    let mut command = Command::new("cargo");
+    let home = admitted_home(cargo_home);
+    let mut command = Command::new(compiler(home.as_deref()));
+    if let Some(home) = home.as_deref() {
+        command.env("CARGO_HOME", home);
+    }
+    if let Some(home) = toolchain_home(home.as_deref()) {
+        command.env("RUSTUP_HOME", home);
+    }
     command
         .args([
             "check",
@@ -258,11 +286,74 @@ pub(crate) fn run_locked_check(root: &std::path::Path) -> Result<i32, ()> {
             "--quiet",
         ])
         .current_dir(root)
-        .env("CARGO_TARGET_DIR", &target);
+        .env("CARGO_TARGET_DIR", target);
     match command.output() {
         Ok(output) => Ok(output.status.code().unwrap_or(1)),
         Err(_) => Err(()),
     }
+}
+
+/// Absolute form of an admitted cargo home.
+///
+/// The child runs with the package as its working directory. A relative
+/// home would make that directory select the compiler and the toolchain.
+fn admitted_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let home = cargo_home?;
+    Some(std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()))
+}
+
+/// The compiler that belongs to an admitted cargo home.
+///
+/// A packaged install keeps `bin/cargo` in that home. The succession path
+/// does not include it, so a present `bin/cargo` is the compiler, including
+/// when that path is not a regular file or the directory cannot be searched.
+/// The final component stays `cargo`. A rustup proxy is a symlink of that
+/// name, and resolving the symlink selects `rustup` instead. Only a
+/// confirmed absence uses the `cargo` on the path. The returned path is
+/// absolute when its parent can be resolved.
+fn compiler(cargo_home: Option<&Path>) -> std::path::PathBuf {
+    if let Some(home) = cargo_home {
+        let program = home.join("bin").join("cargo");
+        let absent = matches!(
+            program.symlink_metadata(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if !absent {
+            return named_compiler(&program);
+        }
+    }
+    std::path::PathBuf::from("cargo")
+}
+
+/// Absolute path that keeps `program`'s final component.
+///
+/// Resolving `bin/cargo` when it points at `bin/rustup` makes rustup
+/// dispatch on `rustup`. The parent is resolved so a relative home still
+/// becomes absolute. An unsearchable parent keeps the original path.
+fn named_compiler(program: &Path) -> std::path::PathBuf {
+    let Some(name) = program.file_name() else {
+        return program.to_path_buf();
+    };
+    let Some(parent) = program.parent() else {
+        return program.to_path_buf();
+    };
+    match std::fs::canonicalize(parent) {
+        Ok(parent) => parent.join(name),
+        Err(_) => program.to_path_buf(),
+    }
+}
+
+/// Toolchain home beside an admitted cargo home.
+///
+/// The install keeps `rustup/toolchains` next to `cargo-home`. The rustup
+/// proxy selects a compiler only when that directory is `RUSTUP_HOME`.
+fn toolchain_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let home = cargo_home?;
+    let rustup = home.parent()?.join("rustup");
+    if !rustup.join("toolchains").is_dir() {
+        return None;
+    }
+    Some(std::fs::canonicalize(&rustup).unwrap_or(rustup))
 }
 
 fn record() -> Datum {
@@ -348,3 +439,7 @@ fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
         .find(|(field, _)| field.to_string() == name)
         .map(|(_, value)| value)
 }
+
+#[cfg(test)]
+#[path = "seal_compile_cargo.rs"]
+mod cargo_probe;

@@ -257,6 +257,6 @@ mod tests {
         let scratch = Scratch::new();
         let empty = scratch.path("no-manifest");
         fs::create_dir_all(&empty).expect("empty");
-        assert!(run_locked_check(&empty).is_err());
+        assert!(run_locked_check(&empty, &scratch.path("target"), None).is_err());
     }
 }
