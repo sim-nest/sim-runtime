@@ -268,9 +268,12 @@ pub(crate) fn run_locked_check(
     if !root.join("Cargo.toml").is_file() {
         return Err(());
     }
-    let mut command = Command::new("cargo");
+    let mut command = Command::new(compiler(cargo_home));
     if let Some(home) = cargo_home {
         command.env("CARGO_HOME", home);
+    }
+    if let Some(home) = toolchain_home(cargo_home) {
+        command.env("RUSTUP_HOME", home);
     }
     command
         .args([
@@ -287,6 +290,31 @@ pub(crate) fn run_locked_check(
         Ok(output) => Ok(output.status.code().unwrap_or(1)),
         Err(_) => Err(()),
     }
+}
+
+/// The compiler that belongs to an admitted cargo home.
+///
+/// A packaged install keeps `bin/cargo` in that home. The succession path
+/// does not include it, so the locked check runs that file when it exists.
+/// A home without its own compiler still uses the `cargo` on the path.
+fn compiler(cargo_home: Option<&Path>) -> std::path::PathBuf {
+    if let Some(home) = cargo_home {
+        let program = home.join("bin").join("cargo");
+        if program.is_file() {
+            return program;
+        }
+    }
+    std::path::PathBuf::from("cargo")
+}
+
+/// Toolchain home beside an admitted cargo home.
+///
+/// The install keeps `rustup/toolchains` next to `cargo-home`. The rustup
+/// proxy selects a compiler only when that directory is `RUSTUP_HOME`.
+fn toolchain_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let home = cargo_home?;
+    let rustup = home.parent()?.join("rustup");
+    rustup.join("toolchains").is_dir().then_some(rustup)
 }
 
 fn record() -> Datum {
@@ -372,3 +400,7 @@ fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
         .find(|(field, _)| field.to_string() == name)
         .map(|(_, value)| value)
 }
+
+#[cfg(test)]
+#[path = "seal_compile_cargo.rs"]
+mod cargo_probe;
