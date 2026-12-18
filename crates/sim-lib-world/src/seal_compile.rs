@@ -268,11 +268,12 @@ pub(crate) fn run_locked_check(
     if !root.join("Cargo.toml").is_file() {
         return Err(());
     }
-    let mut command = Command::new(compiler(cargo_home));
-    if let Some(home) = cargo_home {
+    let home = admitted_home(cargo_home);
+    let mut command = Command::new(compiler(home.as_deref()));
+    if let Some(home) = home.as_deref() {
         command.env("CARGO_HOME", home);
     }
-    if let Some(home) = toolchain_home(cargo_home) {
+    if let Some(home) = toolchain_home(home.as_deref()) {
         command.env("RUSTUP_HOME", home);
     }
     command
@@ -292,16 +293,27 @@ pub(crate) fn run_locked_check(
     }
 }
 
+/// Absolute form of an admitted cargo home.
+///
+/// The child runs with the package as its working directory. A relative
+/// home would make that directory select the compiler and the toolchain.
+fn admitted_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let home = cargo_home?;
+    Some(std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()))
+}
+
 /// The compiler that belongs to an admitted cargo home.
 ///
 /// A packaged install keeps `bin/cargo` in that home. The succession path
-/// does not include it, so the locked check runs that file when it exists.
-/// A home without its own compiler still uses the `cargo` on the path.
+/// does not include it, so a present `bin/cargo` is the compiler, including
+/// when that path is not a regular file. The returned path is absolute when
+/// the home can be resolved. A home without `bin/cargo` still uses the
+/// `cargo` on the path.
 fn compiler(cargo_home: Option<&Path>) -> std::path::PathBuf {
     if let Some(home) = cargo_home {
         let program = home.join("bin").join("cargo");
-        if program.is_file() {
-            return program;
+        if program.symlink_metadata().is_ok() {
+            return std::fs::canonicalize(&program).unwrap_or(program);
         }
     }
     std::path::PathBuf::from("cargo")
@@ -314,7 +326,10 @@ fn compiler(cargo_home: Option<&Path>) -> std::path::PathBuf {
 fn toolchain_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
     let home = cargo_home?;
     let rustup = home.parent()?.join("rustup");
-    rustup.join("toolchains").is_dir().then_some(rustup)
+    if !rustup.join("toolchains").is_dir() {
+        return None;
+    }
+    Some(std::fs::canonicalize(&rustup).unwrap_or(rustup))
 }
 
 fn record() -> Datum {
