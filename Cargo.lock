@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "sim-lib-world"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "flate2",
  "nix",
