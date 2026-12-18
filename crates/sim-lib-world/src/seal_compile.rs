@@ -268,9 +268,13 @@ pub(crate) fn run_locked_check(
     if !root.join("Cargo.toml").is_file() {
         return Err(());
     }
-    let mut command = Command::new("cargo");
-    if let Some(home) = cargo_home {
+    let home = admitted_home(cargo_home);
+    let mut command = Command::new(compiler(home.as_deref()));
+    if let Some(home) = home.as_deref() {
         command.env("CARGO_HOME", home);
+    }
+    if let Some(home) = toolchain_home(home.as_deref()) {
+        command.env("RUSTUP_HOME", home);
     }
     command
         .args([
@@ -287,6 +291,49 @@ pub(crate) fn run_locked_check(
         Ok(output) => Ok(output.status.code().unwrap_or(1)),
         Err(_) => Err(()),
     }
+}
+
+/// Absolute form of an admitted cargo home.
+///
+/// The child runs with the package as its working directory. A relative
+/// home would make that directory select the compiler and the toolchain.
+fn admitted_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let home = cargo_home?;
+    Some(std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()))
+}
+
+/// The compiler that belongs to an admitted cargo home.
+///
+/// A packaged install keeps `bin/cargo` in that home. The succession path
+/// does not include it, so a present `bin/cargo` is the compiler, including
+/// when that path is not a regular file or the directory cannot be searched.
+/// Only a confirmed absence uses the `cargo` on the path. The returned path
+/// is absolute when the home can be resolved.
+fn compiler(cargo_home: Option<&Path>) -> std::path::PathBuf {
+    if let Some(home) = cargo_home {
+        let program = home.join("bin").join("cargo");
+        let absent = matches!(
+            program.symlink_metadata(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if !absent {
+            return std::fs::canonicalize(&program).unwrap_or(program);
+        }
+    }
+    std::path::PathBuf::from("cargo")
+}
+
+/// Toolchain home beside an admitted cargo home.
+///
+/// The install keeps `rustup/toolchains` next to `cargo-home`. The rustup
+/// proxy selects a compiler only when that directory is `RUSTUP_HOME`.
+fn toolchain_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let home = cargo_home?;
+    let rustup = home.parent()?.join("rustup");
+    if !rustup.join("toolchains").is_dir() {
+        return None;
+    }
+    Some(std::fs::canonicalize(&rustup).unwrap_or(rustup))
 }
 
 fn record() -> Datum {
@@ -372,3 +419,7 @@ fn field<'a>(fields: &'a [(Symbol, Datum)], name: &str) -> Option<&'a Datum> {
         .find(|(field, _)| field.to_string() == name)
         .map(|(_, value)| value)
 }
+
+#[cfg(test)]
+#[path = "seal_compile_cargo.rs"]
+mod cargo_probe;
