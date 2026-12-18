@@ -22,6 +22,17 @@ use super::{SUCCESSION_FILE, SUCCESSION_LIMIT};
 
 const OPEN: &str = "succession-open";
 
+/// The guest opened this log. A closed log keeps one succession record.
+pub(crate) fn is_open() -> bool {
+    let Some(root) = super::root_path() else {
+        return false;
+    };
+    let Some(dir) = super::open_private_dir(&root) else {
+        return false;
+    };
+    matches!(opened(&dir), Some(true))
+}
+
 pub(crate) fn begin_succession() -> bool {
     let Some(root) = super::root_path() else {
         return false;

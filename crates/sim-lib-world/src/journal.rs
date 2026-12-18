@@ -44,6 +44,7 @@ thread_local! {
 /// Drops the journal export captured on this thread.
 pub(crate) fn clear_export() {
     EXPORT.with(|slot| *slot.borrow_mut() = None);
+    crate::prove::retire_union_admission();
 }
 
 /// Takes the journal export captured by the loaded replay command.

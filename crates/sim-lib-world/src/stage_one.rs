@@ -62,7 +62,7 @@ pub use stage_bond::ExecutionBond;
 pub(crate) use stage_bond::{
     CleanupCommit, PublicationHold, begin_succession, cleanup_matches, note_if_open,
     note_records_if_open, note_selected, note_with_log, observation_root, publication_is_nested,
-    publish_succession, read_succession, record_cleanup, recorded_pairs,
+    publish_succession, read_succession, record_cleanup, recorded_pairs, succession_is_open,
 };
 
 /// Points stage recording at one private native directory for this thread.

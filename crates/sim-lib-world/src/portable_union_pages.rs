@@ -6,8 +6,8 @@
 //! Plan pages for the phase-union denominator.
 //!
 //! A call with no view lists the live gates and does not run a leaf.
-//! A phase-union view is admitted before that page is returned. Admission
-//! reruns each grounded leaf. A missing or stale view is a refresh gap.
+//! A phase-union view is admitted before that page is returned. A repeated
+//! open reuses the current body. A missing or stale view is a refresh gap.
 //! A continuation token resumes the next page. The frontier token opens
 //! the frontier of that same view.
 
