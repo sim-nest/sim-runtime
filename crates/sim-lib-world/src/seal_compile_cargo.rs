@@ -220,3 +220,50 @@ fn a_home_without_bin_cargo_keeps_the_path_name() {
     fs::create_dir_all(&cargo_home).expect("home");
     assert_eq!(super::compiler(Some(&cargo_home)), PathBuf::from("cargo"));
 }
+
+struct SearchRestore {
+    path: PathBuf,
+}
+
+impl Drop for SearchRestore {
+    fn drop(&mut self) {
+        let Ok(meta) = fs::metadata(&self.path) else {
+            return;
+        };
+        let mut permissions = meta.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o755);
+        }
+        let _ = fs::set_permissions(&self.path, permissions);
+    }
+}
+
+#[test]
+fn an_unsearchable_bin_keeps_its_compiler() {
+    let scratch = Scratch::new();
+    let (cargo_home, _, marker) = plant_compiler(&scratch, 0);
+    let bin = cargo_home.join("bin");
+    let program = bin.join("cargo");
+    let mut permissions = fs::metadata(&bin).expect("bin").permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.set_mode(0o000);
+    }
+    fs::set_permissions(&bin, permissions).expect("seal");
+    let _restore = SearchRestore { path: bin };
+    let lookup = program.symlink_metadata().expect_err("sealed");
+    assert_eq!(lookup.kind(), std::io::ErrorKind::PermissionDenied);
+    let selected = super::compiler(Some(&cargo_home));
+    assert_ne!(selected, PathBuf::from("cargo"));
+    assert!(selected.ends_with(Path::new("bin").join("cargo")));
+    let status = run_locked_check(
+        &scratch.path("package"),
+        &scratch.path("target"),
+        Some(&cargo_home),
+    );
+    assert!(status.is_err());
+    assert!(!marker.is_file());
+}

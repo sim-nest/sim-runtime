@@ -306,13 +306,17 @@ fn admitted_home(cargo_home: Option<&Path>) -> Option<std::path::PathBuf> {
 ///
 /// A packaged install keeps `bin/cargo` in that home. The succession path
 /// does not include it, so a present `bin/cargo` is the compiler, including
-/// when that path is not a regular file. The returned path is absolute when
-/// the home can be resolved. A home without `bin/cargo` still uses the
-/// `cargo` on the path.
+/// when that path is not a regular file or the directory cannot be searched.
+/// Only a confirmed absence uses the `cargo` on the path. The returned path
+/// is absolute when the home can be resolved.
 fn compiler(cargo_home: Option<&Path>) -> std::path::PathBuf {
     if let Some(home) = cargo_home {
         let program = home.join("bin").join("cargo");
-        if program.symlink_metadata().is_ok() {
+        let absent = matches!(
+            program.symlink_metadata(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if !absent {
             return std::fs::canonicalize(&program).unwrap_or(program);
         }
     }
