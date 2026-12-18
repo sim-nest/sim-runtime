@@ -167,6 +167,14 @@ fn a_rejected_last_line_does_not_start() {
 }
 
 #[test]
+fn a_rejected_review_wins_over_a_changed_audit() {
+    let fix = Fixture::clean("reject-audit");
+    fs::write(fix.root.join("observed/review"), "note\nVERDICT: REJECT\n").unwrap();
+    fs::write(fix.root.join("observed/audit"), "AUDIT_OTHER\n").unwrap();
+    refuse(&fix, "rejected-review");
+}
+
+#[test]
 fn a_stale_review_does_not_start() {
     let fix = Fixture::clean("stale");
     rewrite(
@@ -249,6 +257,13 @@ fn unchecked_audit_does_not_start() {
         "audit AUDIT_FAIL",
     );
     fs::write(fix.root.join("observed/audit"), "AUDIT_FAIL\n").unwrap();
+    refuse(&fix, "unchecked-audit");
+}
+
+#[test]
+fn an_observed_audit_that_differs_from_the_seal_does_not_start() {
+    let fix = Fixture::clean("audit-mismatch");
+    fs::write(fix.root.join("observed/audit"), "AUDIT_OTHER\n").unwrap();
     refuse(&fix, "unchecked-audit");
 }
 

@@ -6,7 +6,7 @@
 //! Zero-work native delivery after one native catalog qualification.
 //!
 //! The fixed record does not read a service batch. It is a gap until
-//! `deliver native` has produced a delivery record.
+//! `deliver native` produces a delivery record.
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};

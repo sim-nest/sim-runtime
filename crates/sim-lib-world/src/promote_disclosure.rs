@@ -207,9 +207,6 @@ fn compare(binding: &Binding, observed: &Observed) -> Result<(), &'static str> {
     if observed.validation != binding.validation {
         return Err("unchecked-validation");
     }
-    if observed.audit != binding.audit {
-        return Err("unchecked-audit");
-    }
     Ok(())
 }
 
@@ -223,6 +220,9 @@ fn require_evidence(binding: &Binding, observed: &Observed) -> Result<(), &'stat
     }
     if binding.review != verdict {
         return Err("stale-review");
+    }
+    if observed.audit != binding.audit {
+        return Err("unchecked-audit");
     }
     if binding.audit != "AUDIT_PASS" {
         return Err("unchecked-audit");

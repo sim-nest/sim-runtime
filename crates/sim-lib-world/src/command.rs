@@ -35,7 +35,7 @@ use crate::{
 /// CLI verb contributed by this loaded library.
 pub const WORLD_VERB: &str = "world";
 
-/// Model-domain load that realized this command library.
+/// Model-domain load that realizes this command library.
 ///
 /// The provider, loader, and artifact identify the typed installation of
 /// this trusted compiled library. They are recorded on the command receipt.
@@ -44,7 +44,7 @@ pub const WORLD_VERB: &str = "world";
 pub struct ModelDomainLoad {
     /// Model provider site that owned the load.
     pub provider: String,
-    /// Loader kind that realized the trusted artifact.
+    /// Loader kind that realizes the trusted artifact.
     pub loader: String,
     /// Artifact symbol registered with that loader.
     pub artifact: String,
@@ -70,7 +70,7 @@ impl WorldCommandLib {
         })
     }
 
-    /// Constructs the command library after a model-domain loader realized it.
+    /// Constructs the command library after a model-domain loader realizes it.
     ///
     /// # Errors
     /// Returns an error when the bundled providers fail to qualify, or when

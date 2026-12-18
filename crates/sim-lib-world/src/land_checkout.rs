@@ -370,7 +370,7 @@ fn real_dir(root: &Path) -> Result<PathBuf, Stop> {
 
 /// Removes a trailing slash and a trailing `/.` before `lstat`.
 ///
-/// Linux follows a symlink when the caller wrote `root/`. The probe keeps
+/// Linux follows a symlink when the caller writes `root/`. The probe keeps
 /// every earlier component, including `..`, and does not follow the final name.
 fn directory_probe(root: &Path) -> PathBuf {
     let mut bytes = root.as_os_str().as_bytes().to_vec();
