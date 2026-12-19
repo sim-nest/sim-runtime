@@ -10,7 +10,7 @@
 //! not identify which committed original this submission is. When no
 //! succession change is selected, a landing names the change bound to the
 //! foreign postimage. A succession that names a project admits that change
-//! only when the project's observed edit authorizes the postimage. A
+//! only when its selector and observed edit authorize the postimage. A
 //! succession that names no project does not claim an edit, so the change id
 //! remains the original. The named checkout still refuses before writing
 //! unless the live succession authorizes the postimage. An empty native replay
@@ -112,6 +112,7 @@ enum EditAuthorization {
 fn edit_authorization(succession: &[&Datum]) -> EditAuthorization {
     let mut saw_bare = false;
     let mut project = None;
+    let mut selector = None;
     let mut edit = None;
     for record in succession {
         let Datum::Node { tag, fields } = record else {
@@ -133,21 +134,25 @@ fn edit_authorization(succession: &[&Datum]) -> EditAuthorization {
         let Some(sentence) = super::string_field(fields, "selection") else {
             return EditAuthorization::Refused;
         };
-        let Some(found_edit) = observed_edit(&sentence, &found_project) else {
+        let Some((found_selector, found_edit)) = observed_edit(&sentence, &found_project) else {
             return EditAuthorization::Refused;
         };
         if project.as_ref().is_some_and(|have| have != &found_project)
+            || selector
+                .as_ref()
+                .is_some_and(|have| have != &found_selector)
             || edit.as_ref().is_some_and(|have| have != &found_edit)
         {
             return EditAuthorization::Refused;
         }
         project = Some(found_project);
+        selector = Some(found_selector);
         edit = Some(found_edit);
     }
-    let (Some(project), Some(edit)) = (project, edit) else {
+    let (Some(project), Some(selector), Some(edit)) = (project, selector, edit) else {
         return EditAuthorization::Unclaimed;
     };
-    match crate::land::authorized_postimage(&project, &edit) {
+    match crate::land::authorized_postimage(&project, &selector, &edit) {
         Some(bytes) => EditAuthorization::Bytes(bytes),
         None => EditAuthorization::Refused,
     }
@@ -166,17 +171,34 @@ fn postimage_authorized(
         && super::string_field(second, "postimage-sha256").as_deref() == Some(digest.as_str())
 }
 
-fn observed_edit(sentence: &str, project: &str) -> Option<String> {
+fn observed_edit(sentence: &str, project: &str) -> Option<(String, String)> {
     let mut tokens = sentence.split_whitespace();
     let _id = tokens.next()?;
     let named = tokens.next()?;
-    let _selector = tokens.next()?;
+    let selector = tokens.next()?;
     let status = tokens.next()?;
     let value = tokens.next()?;
-    if tokens.next().is_some() || status != "observed" || named != project {
+    if tokens.next().is_some() || status != "observed" || named != project || !port_rest(selector) {
         return None;
     }
-    Some(value.to_owned())
+    Some((selector.to_owned(), value.to_owned()))
+}
+
+fn port_rest(selector: &str) -> bool {
+    let Some((port, rest)) = selector.split_once('/') else {
+        return false;
+    };
+    token_part(port) && token_part(rest) && !rest.contains('/')
+}
+
+fn token_part(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && !value.starts_with('-')
+        && !value.starts_with('.')
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '.' || ch == '_')
 }
 
 /// An empty native replay does not fulfill the succession's required delivery.

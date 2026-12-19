@@ -116,9 +116,9 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 /// Lands `root` and, when `change` is set, records that committed original.
 ///
-/// An open succession admits the named id only when that succession's project
-/// and observed edit authorize this postimage. A different id, a different
-/// edit, or an unreadable succession returns before the checkout is observed.
+/// An open succession admits the named id only when that succession's
+/// project, selector, and observed edit authorize this postimage. A different
+/// id, selector, edit, or an unreadable succession returns before observation.
 /// With no succession, the admitted original is [`bound_change`] of this
 /// postimage. A disputed succession also returns before observation.
 ///

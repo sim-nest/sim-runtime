@@ -38,6 +38,7 @@ impl Fault {
 struct Merged {
     law: Law,
     project: String,
+    selector: String,
     edit: String,
     postimage: Vec<u8>,
 }
@@ -50,29 +51,28 @@ pub(crate) fn foreign_postimage() -> Result<Vec<u8>, Fault> {
     foreign_merged().map(|merged| merged.postimage)
 }
 
-/// The postimage this landing writes when `project` and `edit` are the
-/// selection that produced it. Any other selection is refused.
-pub(crate) fn authorized_postimage(project: &str, edit: &str) -> Result<Vec<u8>, Fault> {
+/// The postimage this landing writes when `project`, `selector`, and `edit`
+/// are the selection that produced it. Any other selection is refused.
+pub(crate) fn authorized_postimage(
+    project: &str,
+    selector: &str,
+    edit: &str,
+) -> Result<Vec<u8>, Fault> {
     let merged = foreign_merged()?;
-    if merged.project != project || merged.edit != edit {
+    if merged.project != project || merged.selector != selector || merged.edit != edit {
         return Err(Fault::Refused);
     }
     Ok(merged.postimage)
 }
 
-/// Project and intended-edit token of the foreign landing.
-#[cfg(test)]
-pub(crate) fn foreign_authorization() -> Result<(String, String), Fault> {
-    let merged = foreign_merged()?;
-    Ok((merged.project, merged.edit))
-}
-
 fn foreign_merged() -> Result<Merged, Fault> {
     let project = "alpha";
+    let selector = "provider/edit";
+    let original = "a\nb\nc\n";
     let intended = "a\nb\nC\n";
-    let edit = intent_token(intended);
+    let edit = intent_token(original, intended);
     let actor = model::owner("owner/src")?;
-    let (mut store, base) = model::seed(project, &[("src/a.txt", "a\nb\nc\n")])?;
+    let (mut store, base) = model::seed(project, &[("src/a.txt", original)])?;
     let mut invokes = 0;
     let mut prep = LandCache::new();
     let tip = apply_exact(
@@ -81,11 +81,11 @@ fn foreign_merged() -> Result<Merged, Fault> {
         &base,
         &actor,
         "src/a.txt",
-        "a\nb\nc\n",
+        original,
         "A\nb\nc\n",
     )?;
     invokes += 1;
-    if store.image_at(project, &base.head, "src/a.txt") != model::file("a\nb\nc\n")? {
+    if store.image_at(project, &base.head, "src/a.txt") != model::file(original)? {
         return Err(Fault::Bound);
     }
     let mut cache = LandCache::new();
@@ -95,12 +95,7 @@ fn foreign_merged() -> Result<Merged, Fault> {
         &tip,
         &base.head,
         model::public_disclosure()?,
-        vec![model::line_change(
-            &actor,
-            "src/a.txt",
-            "a\nb\nc\n",
-            intended,
-        )?],
+        vec![model::line_change(&actor, "src/a.txt", original, intended)?],
     );
     let planned = land_plan(&store, &mut cache, &asked).map_err(model::refused)?;
     invokes += 1;
@@ -137,14 +132,23 @@ fn foreign_merged() -> Result<Merged, Fault> {
             invokes,
         },
         project: project.to_owned(),
+        selector: selector.to_owned(),
         edit,
         postimage,
     })
 }
 
-fn intent_token(intended: &str) -> String {
+/// SHA-256 of the preimage and the predicted edit.
+///
+/// The lengths travel with the bytes, so one string cannot pose as the other.
+pub(crate) fn intent_token(original: &str, intended: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"sim-world-land-intent-v1\n");
+    hasher.update(original.len().to_string().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(original.as_bytes());
+    hasher.update(intended.len().to_string().as_bytes());
+    hasher.update(b"\n");
     hasher.update(intended.as_bytes());
     hasher
         .finalize()

@@ -42,9 +42,9 @@ pub(crate) fn postimage_digest(bytes: &[u8]) -> String {
     checkout::postimage_digest(bytes)
 }
 
-/// Postimage bytes authorized by this project and intended-edit token.
-pub(crate) fn authorized_postimage(project: &str, edit: &str) -> Option<Vec<u8>> {
-    drive::authorized_postimage(project, edit).ok()
+/// Postimage bytes authorized by this project, selector, and edit token.
+pub(crate) fn authorized_postimage(project: &str, selector: &str, edit: &str) -> Option<Vec<u8>> {
+    drive::authorized_postimage(project, selector, edit).ok()
 }
 
 const MARKERS: &[&str] = &[

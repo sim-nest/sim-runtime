@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use sim_kernel::Datum;
+use sim_kernel::{Datum, Symbol};
 
 #[test]
 fn an_unrelated_change_does_not_land() {
@@ -163,14 +163,8 @@ fn a_selected_succession_records_its_change_and_refuses_another() {
 
 #[test]
 fn a_matching_selection_writes_once() {
-    let (project, edit) =
-        super::super::drive::foreign_authorization().unwrap_or_else(|_| panic!("authorization"));
-    let postimage =
-        super::super::drive::foreign_postimage().unwrap_or_else(|_| panic!("postimage"));
-    let export = alpha_export();
-    let sentence = format!("file-1 {project} provider/edit observed {edit}");
     let _hold = Hold::open();
-    let selected = crate::succeed::run(&export, &sentence).expect("succession");
+    let selected = crate::succeed::run(&alpha_export(), &genuine_sentence()).expect("succession");
     let semantic = change_id(&selected);
     crate::stage_one::publish_succession(&selected).expect("publish");
 
@@ -182,10 +176,13 @@ fn a_matching_selection_writes_once() {
     assert_eq!(super::text(&first, "reason"), "landed");
     assert_eq!(super::text(&first, "change"), semantic);
     assert_eq!(super::number(&first, "writes"), 1);
-    assert_eq!(fs::read(healthy.join("src/a.txt")).unwrap(), postimage);
+    assert_eq!(
+        fs::read(healthy.join("src/a.txt")).unwrap(),
+        CHOICE_POSTIMAGE
+    );
     assert_eq!(
         super::text(&first, "postimage-sha256"),
-        crate::land::postimage_digest(&postimage)
+        crate::land::postimage_digest(CHOICE_POSTIMAGE)
     );
     let second = super::dispatch(&["sim", "land", "checkout", &path, &semantic]);
     assert_eq!(super::text(&second, "reason"), "already-landed");
@@ -203,48 +200,45 @@ fn a_matching_selection_writes_once() {
 }
 
 #[test]
+fn a_different_selector_writes_nothing_and_earns_no_credit() {
+    let edit = choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED);
+    let sentence = format!("file-1 {CHOICE_PROJECT} provider/widget observed {edit}");
+    let _hold = Hold::open();
+    let selected = crate::succeed::run(&alpha_export(), &sentence).expect("succession");
+    refuse_checkout(&selected, "adverse-selector");
+    assert_no_credit(&selected);
+}
+
+#[test]
+fn a_different_original_writes_nothing_and_earns_no_credit() {
+    let edit = choice_token("a\nb\nx\n", CHOICE_INTENDED);
+    assert_ne!(edit, choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED));
+    let sentence = format!("file-1 {CHOICE_PROJECT} {CHOICE_SELECTOR} observed {edit}");
+    let _hold = Hold::open();
+    let selected = crate::succeed::run(&alpha_export(), &sentence).expect("succession");
+    refuse_checkout(&selected, "adverse-original");
+    assert_no_credit(&selected);
+}
+
+#[test]
 fn an_incompatible_edit_refuses_before_mutation() {
-    let (project, edit) =
-        super::super::drive::foreign_authorization().unwrap_or_else(|_| panic!("authorization"));
+    let edit = choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED);
     let flipped = flip_hex(&edit);
     assert_ne!(flipped, edit);
-    let export = alpha_export();
-    let sentence = format!("file-1 {project} provider/edit observed {flipped}");
+    let sentence = format!("file-1 {CHOICE_PROJECT} {CHOICE_SELECTOR} observed {flipped}");
     let _hold = Hold::open();
-    let selected = crate::succeed::run(&export, &sentence).expect("succession");
-    let semantic = change_id(&selected);
-    crate::stage_one::publish_succession(&selected).expect("publish");
-
-    let adverse = super::repo("incompatible-edit");
-    super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
-    let refused = super::dispatch(&[
-        "sim",
-        "land",
-        "checkout",
-        &adverse.display().to_string(),
-        &semantic,
-    ]);
-    assert_eq!(super::tag(&refused), "world/land-checkout-gap-v1");
-    assert_eq!(super::text(&refused, "reason"), "unauthorized-edit");
-    assert_eq!(super::text(&refused, "head"), "");
-    assert_eq!(super::number(&refused, "writes"), 0);
-    assert_eq!(fs::read(adverse.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
-    super::retire(&adverse);
+    let selected = crate::succeed::run(&alpha_export(), &sentence).expect("succession");
+    refuse_checkout(&selected, "incompatible-edit");
+    assert_no_credit(&selected);
 }
 
 #[test]
 fn an_unreadable_succession_refuses_before_mutation() {
     use std::os::unix::fs::PermissionsExt;
 
-    let (project, edit) =
-        super::super::drive::foreign_authorization().unwrap_or_else(|_| panic!("authorization"));
-    let postimage =
-        super::super::drive::foreign_postimage().unwrap_or_else(|_| panic!("postimage"));
-    let bound = super::super::bound_change(&postimage);
-    let export = alpha_export();
-    let sentence = format!("file-1 {project} provider/edit observed {edit}");
+    let bound = super::super::bound_change(CHOICE_POSTIMAGE);
     let hold = Hold::open();
-    let selected = crate::succeed::run(&export, &sentence).expect("succession");
+    let selected = crate::succeed::run(&alpha_export(), &genuine_sentence()).expect("succession");
     let semantic = change_id(&selected);
     crate::stage_one::publish_succession(&selected).expect("publish");
     let record = hold.root.join("succession-record");
@@ -271,6 +265,61 @@ fn an_unreadable_succession_refuses_before_mutation() {
         super::retire(&adverse);
     }
     assert!(record.is_file(), "an unreadable record was removed");
+}
+
+const CHOICE_PROJECT: &str = "alpha";
+const CHOICE_SELECTOR: &str = "provider/edit";
+const CHOICE_ORIGINAL: &str = "a\nb\nc\n";
+const CHOICE_INTENDED: &str = "a\nb\nC\n";
+const CHOICE_POSTIMAGE: &[u8] = b"A\nb\nC\n";
+
+fn choice_token(original: &str, intended: &str) -> String {
+    super::super::drive::intent_token(original, intended)
+}
+
+fn genuine_sentence() -> String {
+    let edit = choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED);
+    format!("file-1 {CHOICE_PROJECT} {CHOICE_SELECTOR} observed {edit}")
+}
+
+fn refuse_checkout(selected: &Datum, name: &str) {
+    let semantic = change_id(selected);
+    crate::stage_one::publish_succession(selected).expect("publish");
+    let adverse = super::repo(name);
+    super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
+    let refused = super::dispatch(&[
+        "sim",
+        "land",
+        "checkout",
+        &adverse.display().to_string(),
+        &semantic,
+    ]);
+    assert_eq!(super::tag(&refused), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&refused, "reason"), "unauthorized-edit");
+    assert_eq!(super::text(&refused, "head"), "");
+    assert_eq!(super::number(&refused, "writes"), 0);
+    assert_eq!(fs::read(adverse.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    super::retire(&adverse);
+}
+
+fn assert_no_credit(selected: &Datum) {
+    let semantic = change_id(selected);
+    let digest = crate::land::postimage_digest(CHOICE_POSTIMAGE);
+    let row = || Datum::Node {
+        tag: Symbol::qualified("world", "land-checkout-v1"),
+        fields: vec![
+            (Symbol::new("change"), Datum::String(semantic.clone())),
+            (
+                Symbol::new("postimage-sha256"),
+                Datum::String(digest.clone()),
+            ),
+        ],
+    };
+    let first = row();
+    let second = row();
+    let gap = crate::completion::landing_original_gap(&[selected], &[&first, &second])
+        .expect("matching postimage bytes do not credit a different selection");
+    assert_eq!(gap, format!("land-original:{semantic}"));
 }
 
 fn alpha_export() -> String {
