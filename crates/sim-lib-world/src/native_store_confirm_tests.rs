@@ -97,7 +97,8 @@ fn a_seal_stays_when_recover_loses_the_lock() {
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
     let seal = dir.join("seal");
     let inode = fs::metadata(&seal).expect("seal").ino();
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -107,10 +108,13 @@ fn a_seal_stays_when_recover_loses_the_lock() {
             ("SIM_WORLD_NATIVE_DETACH_BEFORE_RECOVER_SEAL", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     assert_eq!(fs::metadata(&seal).expect("seal").ino(), inode);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -224,9 +228,15 @@ fn a_backup_marker_is_not_zero_work() {
     fs::remove_file(dir.join("seal")).expect("seal");
     fs::remove_file(dir.join("converge-preserve")).expect("marker");
     let before = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&before, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&before, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&before, "case"), "native");
+    assert_eq!(super::value(&before, "invokes"), "0");
+    assert_eq!(super::value(&before, "effects"), "0");
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("converge-preserve").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let failed = super::fact(&super::spawn(&dir, "preserve", name));
@@ -254,7 +264,8 @@ fn a_lost_lock_does_not_replace_the_prior_ledger() {
     let dir = super::scratch("prior-guard");
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
@@ -263,11 +274,7 @@ fn a_lost_lock_does_not_replace_the_prior_ledger() {
             ("SIM_WORLD_NATIVE_DETACH_ON_PRIOR_GUARD", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert_eq!(
-        fs::read(dir.join("ledger")).expect("ledger"),
-        b"kept-ledger\n"
-    );
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -302,7 +309,10 @@ fn a_failed_second_view_removes_the_new_marker() {
     fs::remove_file(dir.join("seal")).expect("seal");
     fs::remove_file(dir.join("converge-preserve")).expect("marker");
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("converge-preserve").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let failed = super::fact(&super::spawn_env(
@@ -349,7 +359,10 @@ fn a_failed_marker_classify_is_not_zero_work() {
     fs::remove_file(dir.join("seal")).expect("seal");
     fs::remove_file(dir.join("converge-preserve")).expect("marker");
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("converge-preserve").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let failed = super::fact(&super::spawn_env(

@@ -23,10 +23,12 @@ const CONSTRUCTION_ID: &str = "shade-1";
 /// Returns an error when the succession record is not a node the
 /// command can read.
 pub(crate) fn run(export_text: &str, change_text: &str) -> Result<Datum, WorldError> {
-    admit(succeed::run(export_text, change_text)?)
+    let change_text = change_text.strip_suffix('\n').unwrap_or(change_text);
+    admit(succeed::run(export_text, change_text)?, change_text)
+        .and_then(crate::stage_one::note_if_open)
 }
 
-fn admit(record: Datum) -> Result<Datum, WorldError> {
+fn admit(record: Datum, change_text: &str) -> Result<Datum, WorldError> {
     let Datum::Node { tag, fields } = &record else {
         return Err(WorldError::Qualification(
             "fresh record is not a node".to_owned(),
@@ -40,8 +42,10 @@ fn admit(record: Datum) -> Result<Datum, WorldError> {
         "world/succession-v1" if construction_change(fields) => {
             Ok(gap_record("construction-specimen"))
         }
-        "world/succession-v1" if native_succession(fields) => Ok(admitted(fields, true)),
-        "world/succession-v1" if qualified(fields) => Ok(admitted(fields, false)),
+        "world/succession-v1" if native_succession(fields) => {
+            Ok(admitted(fields, true, change_text))
+        }
+        "world/succession-v1" if qualified(fields) => Ok(admitted(fields, false, change_text)),
         "world/succession-v1" => Ok(gap_record("succession-open")),
         other => Err(WorldError::Qualification(format!("fresh record {other}"))),
     }
@@ -73,16 +77,15 @@ fn quiet(fields: &[(Symbol, Datum)]) -> bool {
         && bool_field(fields, "resident") == Some(true)
 }
 
-fn admitted(fields: &[(Symbol, Datum)], native: bool) -> Datum {
+fn admitted(fields: &[(Symbol, Datum)], native: bool, change_text: &str) -> Datum {
     let linux = if native { "native" } else { "absent" };
     let succession = if native { "native" } else { "portable" };
+    let recovered = string_field(fields, "change").unwrap_or_default();
     node(
         "fresh-v1",
         vec![
-            (
-                "change",
-                Datum::String(string_field(fields, "change").unwrap_or_default()),
-            ),
+            ("change", Datum::String(recovered.clone())),
+            ("compared", Datum::String(change_text.to_owned())),
             ("converge-second", crate::query::count_datum(0)),
             ("deliver-second", crate::query::count_datum(0)),
             ("effects", crate::query::count_datum(0)),
@@ -91,6 +94,7 @@ fn admitted(fields: &[(Symbol, Datum)], native: bool) -> Datum {
                 "project",
                 Datum::String(string_field(fields, "project").unwrap_or_default()),
             ),
+            ("recovered", Datum::String(recovered)),
             ("resident", Datum::Bool(true)),
             ("seal", Datum::String("unclaimed".to_owned())),
             ("subprocesses", crate::query::count_datum(0)),
@@ -216,6 +220,25 @@ input remote/hostile unavailable -
         assert_eq!(number_field(fields, "converge-second"), Some(0));
         assert_eq!(number_field(fields, "deliver-second"), Some(0));
         assert_eq!(string_field(fields, "linux").as_deref(), Some("absent"));
+        assert_eq!(
+            string_field(fields, "recovered").as_deref(),
+            Some("independent")
+        );
+        assert_eq!(string_field(fields, "compared").as_deref(), Some(change));
+        assert_ne!(
+            string_field(fields, "recovered").as_deref(),
+            string_field(fields, "compared").as_deref()
+        );
+        let newline = run(&export, &format!("{change}\n")).expect("trailing newline");
+        let newline_fields = rows(&newline, "world/fresh-v1");
+        assert_eq!(
+            string_field(newline_fields, "recovered").as_deref(),
+            Some("independent")
+        );
+        assert_eq!(
+            string_field(newline_fields, "compared").as_deref(),
+            Some(change)
+        );
     }
 
     #[test]
@@ -270,5 +293,14 @@ input remote/hostile unavailable -
         assert_eq!(string_field(fields, "seal").as_deref(), Some("unclaimed"));
         assert_eq!(string_field(fields, "project").as_deref(), Some("bramble"));
         assert_eq!(string_field(fields, "change").as_deref(), Some("drift9a"));
+        assert_eq!(
+            string_field(fields, "recovered").as_deref(),
+            Some("drift9a")
+        );
+        assert_eq!(string_field(fields, "compared").as_deref(), Some(change));
+        assert_ne!(
+            string_field(fields, "recovered").as_deref(),
+            string_field(fields, "compared").as_deref()
+        );
     }
 }

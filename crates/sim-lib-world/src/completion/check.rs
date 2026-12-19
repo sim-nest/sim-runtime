@@ -40,7 +40,14 @@ pub(super) fn gaps(
     leases(state, &mut gaps);
     releases(evidence, checks, &selected.final_world, &mut gaps);
     transfer_gaps(evidence, transfers, evidence.linux, &mut gaps);
-    fresh(&evidence.fresh, evidence.linux, &mut gaps);
+    fresh(
+        &evidence.fresh,
+        evidence.linux,
+        &evidence.final_world.value,
+        evidence.stages.as_ref(),
+        evidence.cleanup.as_ref(),
+        &mut gaps,
+    );
     if evidence.linux == LinuxBoundary::Native {
         super::linux_native::bind_state(state, &evidence.fresh, &mut gaps);
     }
@@ -80,7 +87,13 @@ fn subject(
     if selected.final_world != evidence.final_world || selected.final_world != state.final_world {
         gaps.push(gap(11, "final-subject-mismatch"));
     }
-    if evidence.replay_digest.trim().is_empty() || evidence.replay_digest != state.replay_digest {
+    if !super::replay_accepted(
+        evidence.linux,
+        &state.replay_digest,
+        &evidence.replay_digest,
+        &evidence.fresh,
+        &selected.human_selection,
+    ) {
         gaps.push(gap(17, "replay-digest"));
     }
 }
@@ -125,6 +138,40 @@ fn leases(state: &RebuiltExecution, gaps: &mut Vec<CompletionGap>) {
     if !state.uncertain_effects.is_empty() {
         gaps.push(gap(15, "unresolved-effect"));
     }
+}
+
+/// Claim 21 gaps for obligations `verified_release` already produced.
+///
+/// This is the release checker `sim prove complete` runs. It does not
+/// stamp `registry_published`.
+#[cfg(test)]
+pub(crate) fn release_claim_gaps(obligations: &[super::ReleaseObligation]) -> Vec<CompletionGap> {
+    let world = super::WorldSealId {
+        value: "installer-release".to_owned(),
+    };
+    let evidence = super::EvidenceCatalog {
+        id: super::EvidenceSetId {
+            value: "installer-release".to_owned(),
+        },
+        roadmap: super::SelectedRoadmapId {
+            value: "LINUX_CAPSULE_3".to_owned(),
+        },
+        final_world: world.clone(),
+        source_digest: String::new(),
+        replay_digest: String::new(),
+        admissions: Vec::new(),
+        fresh: Datum::Nil,
+        releases: obligations.to_vec(),
+        linux: super::LinuxBoundary::Unselected,
+        model_provider_credential: false,
+        stages: None,
+        cleanup: None,
+        stage_evidence: None,
+    };
+    let checks = super::CheckerCatalog::without_evidence();
+    let mut gaps = Vec::new();
+    releases(&evidence, &checks, &world, &mut gaps);
+    gaps
 }
 
 fn releases(
@@ -322,6 +369,14 @@ fn prove_claim(
     world: &super::WorldSealId,
     gaps: &mut Vec<CompletionGap>,
 ) {
+    if claim == 8
+        && let Some(line) = &evidence.stage_evidence
+    {
+        if !crate::stage_evidence::admitted_for(line, &world.value) {
+            gaps.push(gap(8, "support-missing"));
+        }
+        return;
+    }
     let found: Vec<_> = evidence
         .admissions
         .iter()
@@ -405,9 +460,16 @@ pub(super) fn release_receipt(
     }
 }
 
-fn fresh(record: &Datum, boundary: LinuxBoundary, gaps: &mut Vec<CompletionGap>) {
+fn fresh(
+    record: &Datum,
+    boundary: LinuxBoundary,
+    occurrence: &str,
+    stages: Option<&super::NativeStageProof>,
+    cleanup: Option<&super::native_cleanup::NativeCleanup>,
+    gaps: &mut Vec<CompletionGap>,
+) {
     if boundary == LinuxBoundary::Native {
-        super::linux_native::qualify(record, gaps);
+        super::linux_native::qualify(record, occurrence, stages, cleanup, gaps);
         return;
     }
     if let Some(fields) = node_fields(record, "world/fresh-set-v1") {
@@ -422,7 +484,7 @@ fn fresh(record: &Datum, boundary: LinuxBoundary, gaps: &mut Vec<CompletionGap>)
         if gap_reason(specimen, "world/fresh-gap-v1").is_none() {
             gaps.push(gap(23, "fresh-specimen"));
         }
-        fresh(admitted, boundary, gaps);
+        fresh(admitted, boundary, occurrence, stages, cleanup, gaps);
         return;
     }
     if let Some(reason) = gap_reason(record, "world/fresh-gap-v1") {

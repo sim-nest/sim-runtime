@@ -3,7 +3,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Compiles the pure-leaf proof program next to this crate's build output.
+//! Builds the two fixed target programs embedded in the installed proof caller.
 
 use std::env;
 use std::path::PathBuf;
@@ -26,7 +26,6 @@ pub(super) fn compile() {
         false,
         "proof program compile failed",
     );
-    println!("cargo:rustc-env=SIM_WORLD_PROOF_BIN={}", dest.display());
     let worker_source = manifest.join("src/ubuntu_worker.rs");
     let worker = out.join("sim-world-ubuntu-worker");
     compile_bin(
@@ -36,15 +35,12 @@ pub(super) fn compile() {
         true,
         "ubuntu worker compile failed",
     );
-    println!(
-        "cargo:rustc-env=SIM_WORLD_UBUNTU_WORKER={}",
-        worker.display()
-    );
 }
 
 fn compile_bin(rustc: &str, source: &PathBuf, dest: &PathBuf, deny_warnings: bool, failure: &str) {
     let mut command = Command::new(rustc);
-    command.arg("--edition=2024");
+    command.args(["--edition=2024", "-C", "strip=symbols", "--target"]);
+    command.arg(env::var("TARGET").expect("Cargo target"));
     if deny_warnings {
         command.args(["-D", "warnings"]);
     }

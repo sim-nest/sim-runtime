@@ -49,9 +49,9 @@ pub(crate) fn run(case: &str) -> Result<Datum, WorldError> {
 /// Returns an error when the revision record cannot be represented.
 pub(crate) fn command(argv: &[String]) -> Result<Datum, WorldError> {
     let Some(case) = argv.first() else {
-        return Ok(gap("", "unknown-case", ""));
+        return crate::stage_one::note_if_open(gap("", "unknown-case", ""));
     };
-    run_for(case, argv.get(1).map(String::as_str))
+    run_for(case, argv.get(1).map(String::as_str)).and_then(crate::stage_one::note_if_open)
 }
 
 fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
@@ -64,8 +64,8 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     if change.is_some_and(|id| !caller_journal::change_id(id)) {
         return Ok(gap(case, "native-unretained", ""));
     }
-    if case == "native" && !memory::has_ready_other("native") {
-        return Ok(native_record(false));
+    if case == "native" && !native_original_owned(change) {
+        return Ok(native_record(false, change));
     }
     let reserved = match change {
         Some(id) => format!("{case}\n{id}"),
@@ -76,11 +76,12 @@ fn run_for(case: &str, change: Option<&str>) -> Result<Datum, WorldError> {
         memory::Reservation::Mine(claim) => claim,
     };
     if case != "native" && caller_journal::owns("converge", canonical_case(case), change) {
-        let rendered = retained_zero(canonical_case(case));
+        // The journal head already names this law, so this process does not publish.
+        let rendered = receive(canonical_case(case), change);
         claim.commit(&rendered);
         return Ok(rendered);
     }
-    let rendered = receive(canonical_case(case));
+    let rendered = receive(canonical_case(case), change);
     if !durable_commit(case, change, &rendered) {
         return Ok(gap(case, "native-unretained", ""));
     }
@@ -98,12 +99,38 @@ fn durable_commit(case: &str, change: Option<&str>, rendered: &Datum) -> bool {
     }
     match rendered {
         Datum::Node { tag, .. } if tag.as_qualified_str() == "world/converge-v1" => {
-            native_store::note_committed("converge", canonical_case(case))
-                && caller_journal::publish("converge", canonical_case(case), change)
+            let case = canonical_case(case);
+            if !native_store::note_committed("converge", case) {
+                return false;
+            }
+            stop_before_switch();
+            let published = caller_journal::publish("converge", case, change);
+            stop_after_switch(published);
+            published
         }
         _ => true,
     }
 }
+
+#[cfg(test)]
+fn stop_before_switch() {
+    if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_before_switch() {}
+
+#[cfg(test)]
+fn stop_after_switch(published: bool) {
+    if published && std::env::var_os("SIM_WORLD_NATIVE_EXIT_AFTER_SWITCH").is_some() {
+        std::process::exit(91);
+    }
+}
+
+#[cfg(not(test))]
+fn stop_after_switch(_: bool) {}
 
 fn known(case: &str) -> bool {
     matches!(
@@ -124,9 +151,9 @@ fn canonical_case(case: &str) -> &str {
     case
 }
 
-fn receive(case: &str) -> Datum {
+fn receive(case: &str, change: Option<&str>) -> Datum {
     if case == "native" {
-        return native_record(true);
+        return native_record(true, change);
     }
     let law = match case {
         "preserve" => drive::preserve(),
@@ -137,26 +164,31 @@ fn receive(case: &str) -> Datum {
         _ => return gap(case, "unknown-case", ""),
     };
     match law {
-        Ok(law) => success(case, &law),
+        Ok(law) => success(case, &law, change),
         Err(fault) => gap(case, fault.code(), ""),
     }
 }
 
-/// A native case records zero work only for its own journal commit.
+/// A named native read asks for the preserve commit of that change.
 ///
-/// It does not call a revision law. Another law of this kind is a different
-/// operation. An early native case is a gap and is not retained.
-fn retained_zero(case: &str) -> Datum {
-    success(
-        case,
-        &drive::Law {
-            detail: "retained".to_owned(),
-            invokes: 0,
-        },
-    )
+/// An unnamed read still asks whether any unnamed revision law is owned.
+/// A named preserve commit does not answer the unnamed question, and an
+/// unnamed commit does not answer the named question.
+fn native_original_owned(change: Option<&str>) -> bool {
+    match change {
+        Some(id) => caller_journal::owns("converge", "preserve", Some(id)),
+        None => memory::other_law_owned("native"),
+    }
 }
 
-fn native_record(ready: bool) -> Datum {
+/// A native case records zero work when its original revision is committed.
+///
+/// It does not call a revision law and it does not publish its own key.
+/// A Ready slot left by an earlier call is not that commit. An early
+/// native case, before the original is committed, is a gap. A named read
+/// keeps that preserve commit on the result. An unnamed read has no commit
+/// to name.
+fn native_record(ready: bool, change: Option<&str>) -> Datum {
     if !ready {
         return gap("native", "native-uncommitted", "");
     }
@@ -166,20 +198,25 @@ fn native_record(ready: bool) -> Datum {
             detail: "fixed".to_owned(),
             invokes: 0,
         },
+        change,
     )
 }
 
-fn success(case: &str, law: &drive::Law) -> Datum {
+fn success(case: &str, law: &drive::Law, change: Option<&str>) -> Datum {
+    let mut fields = vec![
+        (Symbol::new("case"), string(shown(case))),
+        (Symbol::new("detail"), string(shown(&law.detail))),
+        (Symbol::new("effects"), query::count_datum(0)),
+        (Symbol::new("invokes"), query::count_datum(law.invokes)),
+        (Symbol::new("resident"), Datum::Bool(true)),
+        (Symbol::new("subprocesses"), query::count_datum(0)),
+    ];
+    if let Some(id) = change {
+        fields.push((Symbol::new("change"), string(shown(id))));
+    }
     Datum::Node {
         tag: Symbol::qualified("world", "converge-v1"),
-        fields: vec![
-            (Symbol::new("case"), string(shown(case))),
-            (Symbol::new("detail"), string(shown(&law.detail))),
-            (Symbol::new("effects"), query::count_datum(0)),
-            (Symbol::new("invokes"), query::count_datum(law.invokes)),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
+        fields,
     }
 }
 

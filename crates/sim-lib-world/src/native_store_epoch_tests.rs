@@ -132,11 +132,11 @@ fn renamed_lock_is_not_a_retained_commit() {
         &state, "converge", "preserve"
     ));
     assert!(super::super::synced_commit(
-        &state, &lock, "converge", "preserve"
+        &state, &lock, "converge", "preserve", None
     ));
     fs::rename(dir.join(".lock"), dir.join(".lock-aside")).expect("rename");
     assert!(!super::super::synced_commit(
-        &state, &lock, "converge", "preserve"
+        &state, &lock, "converge", "preserve", None
     ));
     assert!(!dir.join(".lock").exists());
     assert_eq!(
@@ -173,11 +173,16 @@ fn cold_relative_directories_retain_across_processes() {
     let again = super::fact(&super::spawn_rel(&dot, ".", "preserve", name));
     assert_eq!(super::value(&again, "tag"), "world/converge-v1");
     assert_eq!(super::value(&again, "case"), "preserve");
-    assert_eq!(super::value(&again, "invokes"), "0");
+    assert_eq!(
+        super::value(&again, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert_eq!(super::value(&again, "effects"), "0");
     let native = super::fact(&super::spawn_rel(&dot, ".", "native", name));
-    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let parent = super::scratch("relative");
     let created = super::fact(&super::spawn_rel(&parent, "state", "preserve", name));
     assert_eq!(super::value(&created, "tag"), "world/converge-v1");
@@ -193,11 +198,16 @@ fn cold_relative_directories_retain_across_processes() {
     let later = super::fact(&super::spawn_rel(&parent, "state", "preserve", name));
     assert_eq!(super::value(&later, "tag"), "world/converge-v1");
     assert_eq!(super::value(&later, "case"), "preserve");
-    assert_eq!(super::value(&later, "invokes"), "0");
+    assert_eq!(
+        super::value(&later, "invokes"),
+        super::value(&created, "invokes")
+    );
     assert_eq!(super::value(&later, "effects"), "0");
     let native = super::fact(&super::spawn_rel(&parent, "state", "native", name));
-    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let names = fs::read_dir(&parent).expect("parent").flatten().count();
     assert_eq!(names, 1);
     let _ = fs::remove_dir_all(dot);
@@ -475,7 +485,8 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
     let committed = super::fact(&super::spawn(&dir, "commit-a", name));
     assert_eq!(super::value(&committed, "tag"), "world/converge-v1");
     assert_ne!(super::value(&committed, "invokes"), "0");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "fail-b",
         name,
@@ -485,54 +496,46 @@ fn stale_head_does_not_accept_a_replayed_ledger() {
             ("SIM_WORLD_NATIVE_FAIL_HIDE", "1"),
         ],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let restored = fs::read(dir.join("ledger")).expect("restored ledger");
-    assert!(
-        restored
-            .windows(b"converge-preserve".len())
-            .any(|window| window == b"converge-preserve")
-    );
-    assert!(
-        !restored
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest")
-    );
-    let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
-    assert!(
-        saved
-            .windows(b"converge-preserve".len())
-            .any(|window| window == b"converge-preserve")
-    );
-    assert!(
-        !saved
-            .windows(b"converge-honest".len())
-            .any(|window| window == b"converge-honest")
-    );
+    super::assert_staged_generation(&dir, &prior, &wrote, "fail-b", name);
     let replayed = super::fact(&super::spawn(&dir, "replay", name));
     assert_eq!(super::value(&replayed, "tag"), "world/converge-v1");
     assert_eq!(super::value(&replayed, "case"), "preserve");
-    assert_eq!(super::value(&replayed, "invokes"), "0");
+    assert_eq!(
+        super::value(&replayed, "invokes"),
+        super::value(&committed, "invokes")
+    );
     assert_eq!(super::value(&replayed, "effects"), "0");
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "tag"), "world/converge-gap-v1");
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
-    let saved = fs::read(dir.join("ledger.bak")).expect("sealed copy");
-    let mut mutated = saved;
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
+    let mut mutated = prior.0.clone();
     assert_eq!(&mutated[..4], b"pub ");
     mutated[4] = if mutated[4] == b'a' { b'b' } else { b'a' };
     let ledger = dir.join("ledger");
     fs::write(&ledger, &mutated).expect("plant");
     fs::set_permissions(&ledger, fs::Permissions::from_mode(0o600)).expect("mode");
-    for part in ["seal", "ledger.bak", "head.bak", "seal.bak"] {
-        fs::remove_file(dir.join(part)).expect("drop seal");
+    fs::remove_file(dir.join("seal")).expect("drop seal");
+    for part in ["ledger.bak", "head.bak", "seal.bak"] {
+        let path = dir.join(part);
+        if path.exists() {
+            fs::remove_file(&path).expect("drop backup");
+        }
     }
     assert!(dir.join("head").is_file());
     let stale = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&stale, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&stale, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&stale, "case"), "native");
+    assert_eq!(super::value(&stale, "invokes"), "0");
+    assert_eq!(super::value(&stale, "effects"), "0");
     assert_eq!(fs::read(&ledger).expect("kept"), mutated);
     let kept = super::fact(&super::spawn(&dir, "replay", name));
     assert_eq!(super::value(&kept, "case"), "preserve");
-    assert_eq!(super::value(&kept, "invokes"), "0");
+    assert_eq!(
+        super::value(&kept, "invokes"),
+        super::value(&committed, "invokes")
+    );
     assert_eq!(fs::read(&ledger).expect("kept"), mutated);
     let _ = fs::remove_dir_all(dir);
 }
@@ -576,6 +579,40 @@ fn assert_line_absent(dir: &std::path::Path) {
             .windows(b"converge-preserve".len())
             .any(|window| window == b"converge-preserve")
     );
+}
+
+#[test]
+fn a_foreign_receipt_fifo_refuses_a_fresh_reader() {
+    if let Ok(role) = std::env::var("SIM_WORLD_NATIVE_CHILD") {
+        let law = match role.as_str() {
+            "native" => "native",
+            "fixed" => "native-fixed",
+            other => panic!("unexpected child {other}"),
+        };
+        super::print_record(&crate::deliver::command(&[law.to_owned()]).expect("delivery"));
+        return;
+    }
+    let test =
+        "converge::native_store::tests::epoch::a_foreign_receipt_fifo_refuses_a_fresh_reader";
+    let dir = super::scratch("foreign-receipt-fifo");
+    let writer = super::fact(&super::spawn(&dir, "native", test));
+    assert_eq!(super::value(&writer, "tag"), "world/deliver-v1", "{writer}");
+    let receipt = dir.join("repair-deliver-native");
+    fs::remove_file(&receipt).expect("replace genuine receipt");
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        &receipt,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )
+    .expect("foreign receipt FIFO");
+    let reader = super::fact(&spawn_deadline(&dir, "fixed", test, &[], 10));
+    assert_eq!(
+        super::value(&reader, "reason"),
+        "native-uncommitted",
+        "{reader}"
+    );
+    assert_eq!(super::value(&reader, "effects"), "0", "{reader}");
+    fs::remove_dir_all(dir).expect("scratch");
 }
 
 fn spawn_deadline(

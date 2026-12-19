@@ -11,24 +11,18 @@
 //! publishes `head` and `seal` with the SHA-256 of those bytes. A later
 //! process accepts a law only when the seal matches that head, the lock
 //! generation still matches, and the marker is the committed bytes. A
-//! ledger without that seal is not a commit. A missing ledger is a first write. An empty,
-//! malformed, or unreadable ledger is not. Readers open the ledger and the
-//! head without blocking and accept only regular files. The private directory
-//! is opened
-//! before its parent is synced. A different inode published under the final
-//! name is moved aside. The owner of the private directory is the trusted
-//! writer. An early native case writes nothing. Tests without
-//! `SIM_WORLD_NATIVE_DIR` keep process memory. A production process with no
-//! home directory does not report retention.
+//! ledger without that seal cannot qualify. Only a missing ledger permits
+//! first write. Readers accept regular files and open them without blocking.
+//! The trusted writer opens the private directory before syncing its parent
+//! and moves a substituted inode aside. Tests without `SIM_WORLD_NATIVE_DIR`
+//! use process memory. Production without a home directory refuses retention.
 
+use crate::converge::caller_journal::{Operation, PreparedWrite};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{
-    AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, fsync, open, openat,
-    statat, unlinkat,
-};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, fsync, open, openat, statat, unlinkat};
 #[cfg(test)]
 use rustix::fs::{RenameFlags, renameat_with};
 use rustix::io::Errno;
@@ -61,21 +55,6 @@ pub(crate) fn note_committed(kind: &str, case: &str) -> bool {
     note_at(place(), kind, case, true)
 }
 
-pub(crate) fn note_prepared(kind: &str, case: &str) -> bool {
-    note_at(place(), kind, case, false)
-}
-
-pub(crate) fn note_finished(kind: &str, case: &str) -> bool {
-    if !law(kind, case) {
-        return false;
-    }
-    match place() {
-        Place::MemoryOnly => true,
-        Place::Unavailable => false,
-        Place::Dir(dir) => repair::finish_open(&dir, kind, case),
-    }
-}
-
 fn note_at(place: Place, kind: &str, case: &str, close: bool) -> bool {
     if !law(kind, case) {
         return false;
@@ -83,26 +62,18 @@ fn note_at(place: Place, kind: &str, case: &str, close: bool) -> bool {
     match place {
         Place::MemoryOnly => true,
         Place::Unavailable => false,
-        Place::Dir(dir) => repair::retain_closing(&dir, kind, case, close),
+        Place::Dir(root) => Operation::open(&root, kind, case, None, true)
+            .is_some_and(|call| repair::retain_closing(&call, kind, case, close).is_some()),
     }
 }
 
-/// Reports whether this exact published law is committed on disk.
-pub(crate) fn has_committed(kind: &str, case: &str) -> bool {
-    if !law(kind, case) {
-        return false;
-    }
-    let Place::Dir(dir) = place() else {
-        return false;
-    };
-    let Some(dir) = open_state(&dir, false) else {
-        return false;
-    };
-    let Some(lock) = lock_file(&dir, false) else {
-        return false;
-    };
-    synced_commit(&dir, &lock, kind, case)
+pub(crate) fn note_prepared(call: &Operation<'_>) -> Option<PreparedWrite> {
+    repair::retain_closing(call, "deliver", "native", false)
 }
+
+pub(crate) use repair::{
+    Settlement, finish_open as note_finished, named_delivery, settled_delivery,
+};
 
 fn place() -> Place {
     place_from(
@@ -133,6 +104,32 @@ fn place_from(
     }
 }
 
+/// Directory this process uses for the native store, when it has one.
+///
+/// Tests without `SIM_WORLD_NATIVE_DIR` keep the store in memory. Production
+/// uses that variable, then `$HOME/.local/state/sim/world-native`.
+#[must_use]
+pub(crate) fn directory() -> Option<PathBuf> {
+    match place() {
+        Place::Dir(root) => Some(root),
+        Place::MemoryOnly | Place::Unavailable => None,
+    }
+}
+
+/// Resolves the native store directory from the same inputs as `place`.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn directory_from(
+    explicit: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    memory_only: bool,
+) -> Option<PathBuf> {
+    match place_from(explicit, home, memory_only) {
+        Place::Dir(root) => Some(root),
+        Place::MemoryOnly | Place::Unavailable => None,
+    }
+}
+
 fn law(kind: &str, case: &str) -> bool {
     laws(kind).contains(&case)
 }
@@ -146,10 +143,16 @@ fn laws(kind: &str) -> &'static [&'static str] {
     }
 }
 
-fn synced_commit(dir: &File, lock: &File, kind: &str, case: &str) -> bool {
+fn synced_commit(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    binding: Option<&(String, String)>,
+) -> bool {
     let name = format!("{kind}-{case}");
     let held = committed_laws(dir, lock).is_some_and(|(entries, generation)| {
-        let matched = entries.iter().any(|entry| entry == &name)
+        let matched = repair::store_matches(dir, lock, kind, case, &entries, binding)
             && matches!(classify(dir, &name), MarkerKind::Committed);
         #[cfg(test)]
         detach_after_laws(dir);
@@ -179,7 +182,7 @@ pub(super) fn lock_kept(dir: &File, lock: &File) -> bool {
     !matches!(lock_hold(dir, lock), LockHold::Replaced)
 }
 
-fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
+pub(super) fn unlink_if_same(dir: &File, name: &str, file: &File) -> bool {
     let Ok(opened) = fstat(file) else {
         return false;
     };
@@ -317,50 +320,10 @@ fn open_dir(path: &Path) -> Option<File> {
         .then_some(file)
 }
 
-fn lock_file(dir: &File, write: bool) -> Option<File> {
-    let before = fstat(dir).ok()?;
-    if !private_dir(&before) {
-        return None;
-    }
-    if write {
-        ensure_lock(dir)?;
-    }
-    let fd = openat(
-        dir,
-        ".lock",
-        OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let file = File::from(fd);
-    if write && fchmod(&file, Mode::from_raw_mode(0o600)).is_err() {
-        return None;
-    }
-    let operation = if write {
-        FlockOperation::LockExclusive
-    } else {
-        FlockOperation::LockShared
-    };
-    flock(&file, operation).ok()?;
+pub(super) fn lock_file(dir: &File, write: bool) -> Option<File> {
     // The generation is durable only after a sync while this flock is held.
     // A sync before the flock can observe bytes a cooperator has not synced.
-    if !sync_lock_file(&file) {
-        return None;
-    }
-    let after = fstat(dir).ok()?;
-    let locked = fstat(&file).ok()?;
-    let named = statat(dir, ".lock", AtFlags::SYMLINK_NOFOLLOW).ok()?;
-    if after.st_dev != before.st_dev
-        || after.st_ino != before.st_ino
-        || !private_dir(&after)
-        || locked.st_dev != named.st_dev
-        || locked.st_ino != named.st_ino
-        || !lock_ok(&locked)
-        || head::generation(&file).is_none()
-    {
-        return None;
-    }
-    Some(file)
+    flock_clock::hold_exclusive(dir, write, std::time::Duration::ZERO).map(|(file, _)| file)
 }
 
 fn ensure_lock(dir: &File) -> Option<()> {
@@ -473,7 +436,7 @@ pub(super) fn lock_hold(dir: &File, lock: &File) -> LockHold {
         LockHold::Replaced
     }
 }
-fn lock_bound(dir: &File, lock: &File) -> bool {
+pub(super) fn lock_bound(dir: &File, lock: &File) -> bool {
     matches!(lock_hold(dir, lock), LockHold::Same)
 }
 pub(super) fn lock_after_head(dir: &File, lock: &File) -> LockHold {
@@ -687,8 +650,20 @@ mod head;
 #[path = "native_store_spoil.rs"]
 mod spoil;
 
+#[path = "native_flock_clock.rs"]
+mod flock_clock;
+
+pub(crate) use flock_clock::measure_lock_hold;
+#[cfg(test)]
+pub(crate) use flock_clock::private_hold_dir;
+
 #[path = "native_store_repair.rs"]
 mod repair;
+#[cfg(test)]
+pub(super) use repair::verified_generation;
+pub(super) use repair::{
+    GenerationCheck, PublicationRecord, pin_done, publication_record, staged_bound,
+};
 
 #[cfg(test)]
 #[path = "native_store_hooks.rs"]

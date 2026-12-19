@@ -587,6 +587,8 @@ pub(super) enum Interval {
     BeforePublish,
     /// After the published inode has the caller's file name.
     AfterPublish,
+    /// Before the checkout file is opened again for the observed hash.
+    BeforeObserve,
 }
 
 pub(super) enum PinClass {

@@ -77,7 +77,7 @@ fn proved() -> (
     };
     let state = RebuiltExecution {
         final_world: world.clone(),
-        replay_digest: "replay-digest".to_owned(),
+        replay_digest: selected.human_selection.clone(),
         frontier: Vec::new(),
         continuation: None,
         second_pass_work: 0,
@@ -108,7 +108,7 @@ fn proved() -> (
         roadmap,
         final_world: world,
         source_digest: "source-digest".to_owned(),
-        replay_digest: "replay-digest".to_owned(),
+        replay_digest: selected.human_selection.clone(),
         admissions,
         fresh: independent(),
         releases: vec![ReleaseObligation {
@@ -120,6 +120,9 @@ fn proved() -> (
         }],
         linux: LinuxBoundary::Absent,
         model_provider_credential: false,
+        stages: None,
+        cleanup: None,
+        stage_evidence: None,
     };
     let transfer = AuthorityTransfer {
         id: AuthorityTransferId {
@@ -688,4 +691,10 @@ fn the_final_catalog_assembler_does_not_derive_a_seal() {
 mod later_fresh;
 
 #[path = "linux_native_tests.rs"]
-mod linux_native_tests;
+pub(super) mod linux_native_tests;
+
+#[path = "named_delivery_trial.rs"]
+mod named_delivery_trial;
+
+#[path = "linux_stage_lines.rs"]
+pub(super) mod linux_stage_lines;

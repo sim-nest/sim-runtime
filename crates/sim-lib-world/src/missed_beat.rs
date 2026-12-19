@@ -480,6 +480,9 @@ fn fault(error: ScheduleError) -> WorldError {
     WorldError::Qualification(error.to_string())
 }
 
+#[path = "missed_beat_wall.rs"]
+mod wall;
+
 #[cfg(test)]
 #[path = "missed_beat_tests.rs"]
 mod tests;

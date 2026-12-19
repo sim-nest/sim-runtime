@@ -7,10 +7,15 @@
 //!
 //! Each trace stops through [`Session::submit`] and then calls
 //! [`Session::observe_time`] until the last beat equals the requested tick.
-//! A gap of five logical ticks is silence. Closing the modeled lease does
-//! not claim process death.
+//! A gap of five logical ticks is silence. The shipped command also records
+//! wall time around those held traces. A zero reading is refused, and five
+//! seconds is refused. Closing the modeled lease does not claim process
+//! death. This command does not clear support 9.
 
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use sim_kernel::{Datum, Symbol};
 use sim_lib_roadmap_runner::{
@@ -45,8 +50,10 @@ pub(crate) fn within_cleanup_gap(gap: u64) -> bool {
 ///
 /// # Errors
 /// Returns an error when a lease is missing, a span is silent, a refused
-/// drain moves logical time, or the exported trace does not reopen.
+/// drain moves logical time, the exported trace does not reopen, or the
+/// wall sample is zero or not strictly under five seconds.
 pub(crate) fn measure_cleanup() -> Result<Datum, WorldError> {
+    let started = Instant::now();
     let mut span = open_holder()?;
     let mut traces = Vec::new();
     traces.push(cleaning(&mut span, "span", SPAN_STOP, SPAN_NOW)?);
@@ -72,6 +79,10 @@ pub(crate) fn measure_cleanup() -> Result<Datum, WorldError> {
         return Err(silence("reopened cleanup trace disagreed"));
     }
     expect_names(&opened)?;
+    let wall = cleanup_wall::wall_nanos(started)?;
+    if !cleanup_wall::within_wall_silence(wall) {
+        return Err(silence("cleanup wall silence is not under five seconds"));
+    }
     let work = HostWork::default();
     Ok(record(
         &opened,
@@ -79,6 +90,7 @@ pub(crate) fn measure_cleanup() -> Result<Datum, WorldError> {
         refused,
         work.effects(),
         work.subprocesses(),
+        wall,
     ))
 }
 
@@ -230,6 +242,52 @@ fn beat_gap(earlier: u64, later: u64) -> Result<(), WorldError> {
     } else {
         Err(silence("cleanup beats left a logical silence"))
     }
+}
+
+/// Times the modeled Session disk ask of amount 1 from admission through release.
+///
+/// `pause` is slept while that ask stays admitted. Support 9 reads the
+/// native store flock through `observe_for`.
+///
+/// # Errors
+/// Returns an error when the resource is missing, a heartbeat runs after
+/// release, or release leaves the resource held.
+#[cfg(test)]
+pub(crate) fn measure_held_intervals(pause: Duration) -> Result<Vec<u128>, WorldError> {
+    let mut session = open_holder()?;
+    stop_at(&mut session, 0)?;
+    let (held, os) = cleaning_state(&session)?;
+    if held == 0 || os != 0 {
+        return Err(silence("cleanup started without the owned resource"));
+    }
+    let mut marks = Vec::with_capacity(4);
+    marks.push(Instant::now());
+    let live = session.observe_time(LogicalTime(1)).map_err(fault)?;
+    if !matches!(live, Liveness::Cleaning { .. }) {
+        return Err(silence("cleanup heartbeat left the owned resource"));
+    }
+    let (held_now, os_now) = cleaning_state(&session)?;
+    if held_now != held || os_now != os {
+        return Err(silence("cleanup heartbeat dropped the owned resource"));
+    }
+    marks.push(Instant::now());
+    if !pause.is_zero() {
+        std::thread::sleep(pause);
+        let (still_held, still_os) = cleaning_state(&session)?;
+        if still_held != held || still_os != os {
+            return Err(silence("cleanup silence dropped the owned resource"));
+        }
+    }
+    marks.push(Instant::now());
+    session.close_modeled_resources().map_err(fault)?;
+    if count_usize(session.held(HOLDER).len()) != 0 || session.os_terminated() {
+        return Err(silence("cleanup release left the resource held"));
+    }
+    marks.push(Instant::now());
+    Ok(marks
+        .windows(2)
+        .map(|pair| pair[1].saturating_duration_since(pair[0]).as_nanos())
+        .collect())
 }
 
 fn open_holder() -> Result<Session, WorldError> {
@@ -411,6 +469,7 @@ fn record(
     refused: u64,
     effects: u64,
     subprocesses: u64,
+    wall_ns: u64,
 ) -> Datum {
     let chunks = traces.iter().map(|trace| trace.chunks.len()).sum::<usize>();
     let beats = traces
@@ -441,6 +500,7 @@ fn record(
             (Symbol::new("os-terminated"), Datum::Bool(os_terminated)),
             (Symbol::new("reopened"), Datum::Bool(true)),
             (Symbol::new("resident"), Datum::Bool(true)),
+            (Symbol::new("wall-ns"), query::count_datum(wall_ns)),
             (Symbol::new("trace"), Datum::String(exported.to_owned())),
         ],
     }
@@ -471,6 +531,9 @@ fn silence(text: &str) -> WorldError {
 fn fault(error: ScheduleError) -> WorldError {
     WorldError::Qualification(error.to_string())
 }
+
+#[path = "cleanup_wall.rs"]
+mod cleanup_wall;
 
 #[cfg(test)]
 #[path = "cleanup_beats_tests.rs"]

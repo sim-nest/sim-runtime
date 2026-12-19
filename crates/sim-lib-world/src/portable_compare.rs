@@ -141,7 +141,7 @@ pub(crate) struct ObservedCold {
 /// # Errors
 /// Returns an error when the denominator is incomplete, the loaded records
 /// miss the frozen deck, or this comparison calls itself.
-pub(crate) fn execute_cold_stage() -> Result<ObservedCold, WorldError> {
+pub(crate) fn execute_cold_stage(occurrence: &str) -> Result<ObservedCold, WorldError> {
     if inside_union() {
         return Err(WorldError::Qualification(
             "prove cold comparison called itself".to_owned(),
@@ -152,9 +152,12 @@ pub(crate) fn execute_cold_stage() -> Result<ObservedCold, WorldError> {
     let executed = field_u64(&cold, "executed")?;
     let gaps = field_joined(&cold, "gaps")?;
     if denominator == 0 || denominator != executed || gaps.contains("proof-failed") {
-        return Err(WorldError::Qualification(
-            "portable phase denominator is incomplete".to_owned(),
-        ));
+        return Err(WorldError::Qualification(incomplete_phase(
+            occurrence,
+            denominator,
+            executed,
+            &gaps,
+        )));
     }
     if !field_bool(&cold, "reuse-disabled")? {
         return Err(WorldError::Qualification(
@@ -249,6 +252,30 @@ fn field<'a>(value: &'a Datum, name: &str) -> Result<&'a Datum, WorldError> {
         .find(|(field, _)| field.to_string() == name)
         .map(|(_, field)| field)
         .ok_or_else(|| WorldError::Qualification(format!("cold record omitted {name}")))
+}
+
+fn incomplete_phase(occurrence: &str, denominator: u64, executed: u64, gaps: &str) -> String {
+    let mut leaves = Vec::new();
+    let mut words = gaps.split(' ');
+    while let Some(word) = words.next() {
+        if word == "proof-failed"
+            && let Some(leaf) = words.next().filter(|leaf| !leaf.is_empty())
+        {
+            leaves.push(leaf);
+        }
+    }
+    let shown = if leaves.is_empty() {
+        "leaf=none".to_owned()
+    } else {
+        leaves
+            .iter()
+            .map(|leaf| format!("leaf={leaf}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    format!(
+        "portable phase denominator is incomplete occurrence={occurrence} denominator={denominator} executed={executed} {shown}"
+    )
 }
 
 fn field_u64(value: &Datum, name: &str) -> Result<u64, WorldError> {
@@ -593,5 +620,23 @@ mod tests {
             !proof.gaps.iter().any(|gap| gap.contains(super::SKIP)),
             "{deck}"
         );
+    }
+
+    #[test]
+    fn an_incomplete_phase_names_the_occurrence_and_the_failed_leaf() {
+        let gaps = "proof-failed phase/05 other proof-failed phase/14";
+        let text = super::incomplete_phase("occurrence-1", 29, 29, gaps);
+        assert!(text.starts_with("portable phase denominator is incomplete "));
+        assert!(text.contains("occurrence=occurrence-1"));
+        assert!(text.contains("denominator=29"));
+        assert!(text.contains("executed=29"));
+        assert!(text.contains("leaf=phase/05"));
+        assert!(text.contains("leaf=phase/14"));
+        assert!(!text.contains("leaf=other"));
+        let empty = super::incomplete_phase("", 0, 4, "bound");
+        assert!(empty.contains("occurrence="));
+        assert!(empty.contains("denominator=0"));
+        assert!(empty.contains("executed=4"));
+        assert!(empty.contains("leaf=none"));
     }
 }

@@ -28,7 +28,9 @@ use crate::query;
 
 #[path = "evidence_closure.rs"]
 mod closure;
-
+/// Installed package admission for claim 1.
+#[path = "evidence_release.rs"]
+pub(crate) mod release_claim;
 const SOURCE: &str = "\
 sim-world-inputs-v1
 root-package lantern
@@ -46,7 +48,6 @@ const MARKERS: &[&str] = &[
     "private-material:",
     "sim-private/",
 ];
-
 struct Shape {
     subject: CheckedSubjectId,
     scope: CheckScopeId,

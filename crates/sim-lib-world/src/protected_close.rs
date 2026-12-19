@@ -158,7 +158,7 @@ struct Producer {
 
 impl LifecyclePerformer for Producer {
     fn identity(&self) -> Datum {
-        Datum::String("performer/protected-producer".to_owned())
+        Datum::String(super::PROTECTED_PRODUCER.to_owned())
     }
 
     fn perform(&mut self, _dispatch: &FencedDispatch) -> LifecyclePerformerResponse {

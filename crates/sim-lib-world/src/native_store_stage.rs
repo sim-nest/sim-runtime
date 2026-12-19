@@ -17,6 +17,7 @@ pub(super) const BAK: (&str, &str, &str) = ("ledger.bak", "head.bak", "seal.bak"
 pub(super) struct Prior {
     pub(super) bytes: Vec<u8>,
     pub(super) laws: Vec<String>,
+    pub(super) sealed: bool,
 }
 
 pub(super) enum Recover {
@@ -39,36 +40,7 @@ enum Body {
 }
 
 pub(super) fn prior(dir: &File, lock: &File) -> Option<Prior> {
-    let entry = entry_bytes(dir)?;
-    match seal_of(dir, lock, PRIMARY) {
-        Seal::Unreadable => return None,
-        Seal::Match(bytes) => {
-            let laws = super::head::parse(&bytes)?.laws;
-            return Some(Prior { bytes, laws });
-        }
-        Seal::Absent => {}
-    }
-    match seal_of(dir, lock, BAK) {
-        Seal::Unreadable => return None,
-        Seal::Match(bytes) => {
-            if !entry.is_empty() && super::head::parse(&entry).is_none() {
-                return None;
-            }
-            let laws = super::head::parse(&bytes)?.laws;
-            return Some(Prior { bytes: entry, laws });
-        }
-        Seal::Absent => {}
-    }
-    if entry.is_empty() {
-        return receipts_absent(dir).then_some(Prior {
-            bytes: Vec::new(),
-            laws: Vec::new(),
-        });
-    }
-    super::head::parse(&entry).is_some().then_some(Prior {
-        bytes: entry,
-        laws: Vec::new(),
-    })
+    seal::read_prior(dir, lock)
 }
 
 pub(super) fn hold(dir: &File, lock: &File) -> bool {
@@ -91,14 +63,16 @@ pub(super) fn laws(dir: &File, lock: &File) -> Option<(Vec<String>, String)> {
     let bytes = match seal_of(dir, lock, PRIMARY) {
         Seal::Match(bytes) => bytes,
         Seal::Unreadable => return None,
-        Seal::Absent => match seal_of(dir, lock, BAK) {
-            Seal::Match(bytes) => bytes,
-            Seal::Absent | Seal::Unreadable => return None,
-        },
+        Seal::Absent => seal::witnessed(dir, lock)?,
     };
     let parsed = super::head::parse(&bytes)?;
     super::lock_bound(dir, lock).then_some((parsed.laws, parsed.generation))
 }
+
+#[path = "native_store_stage_seal.rs"]
+mod seal;
+
+pub(super) use seal::{name_minted, note_minted, seal_known};
 
 pub(super) enum Observed {
     Sealed(Vec<String>, String),
@@ -360,6 +334,22 @@ fn held_name(dir: &File, name: &str, file: &File) -> bool {
         && super::private_file(&named)
 }
 
+pub(super) fn stage_beside(dir: &File, bytes: &[u8]) -> Option<(String, File)> {
+    let name = super::temp_name();
+    let mut file = super::exclusive_create(dir, &name)?;
+    let wrote = file.write_all(bytes).is_ok()
+        && super::sync_file(&file)
+        && super::sync_directory(dir)
+        && file.seek(SeekFrom::Start(0)).is_ok();
+    let mut saved = vec![0_u8; bytes.len()];
+    let kept = wrote && file.read_exact(&mut saved).is_ok() && saved == bytes;
+    if !kept {
+        let _ = super::unlink_if_same(dir, &name, &file);
+        return None;
+    }
+    Some((name, file))
+}
+
 pub(super) fn primary_sealed(dir: &File, lock: &File) -> bool {
     matches!(seal_of(dir, lock, PRIMARY), Seal::Match(_))
 }
@@ -377,7 +367,10 @@ pub(super) fn restore_primary_receipts(dir: &File, lock: &File) -> super::commit
         return Failed;
     };
     let receipt = format!("sha256 {}\n", super::head::digest_of(&bytes));
-    if !receipt_is(dir, BAK.1, receipt.as_bytes()) || !receipt_is(dir, BAK.2, receipt.as_bytes()) {
+    if !seal::backup_ledger_matches(dir, &bytes)
+        || !receipt_is(dir, BAK.1, receipt.as_bytes())
+        || !receipt_is(dir, BAK.2, receipt.as_bytes())
+    {
         return Failed;
     }
     if !copy_name(dir, BAK.1, PRIMARY.1) {
@@ -465,13 +458,13 @@ pub(super) fn receipts_absent(dir: &File) -> bool {
         .into_iter()
         .all(|name| {
             matches!(
-                statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW),
+                statat(dir, name, AtFlags::SYMLINK_NOFOLLOW),
                 Err(Errno::NOENT)
             )
         })
 }
 
-fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
+pub(super) fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
     #[cfg(test)]
     if super::repair::cleanup_ledger_miss() {
         return None;
@@ -483,33 +476,14 @@ fn entry_bytes(dir: &File) -> Option<Vec<u8>> {
 }
 
 pub(super) fn seal_of(dir: &File, lock: &File, names: (&str, &str, &str)) -> Seal {
-    let bytes = match read_body(dir, names.0) {
-        Body::Bytes(bytes) => bytes,
-        Body::Absent => return Seal::Absent,
-        Body::Unreadable => return Seal::Unreadable,
-    };
-    let head = match receipt_hex(dir, names.1) {
-        Ok(text) => text,
-        Err(state) => return state,
-    };
-    let seal = match receipt_hex(dir, names.2) {
-        Ok(text) => text,
-        Err(state) => return state,
-    };
-    if head != seal || head != super::head::digest_of(&bytes) {
-        return Seal::Absent;
-    }
-    let Some(parsed) = super::head::parse(&bytes) else {
-        return Seal::Absent;
-    };
-    match super::head::match_lock(lock, parsed.dev, parsed.ino, &parsed.generation) {
-        super::head::LockMatch::Yes => Seal::Match(bytes),
-        super::head::LockMatch::No | super::head::LockMatch::Different => Seal::Absent,
-        super::head::LockMatch::Unreadable => Seal::Unreadable,
+    match read_body(dir, names.0) {
+        Body::Bytes(bytes) => seal_known(dir, lock, names, &bytes),
+        Body::Absent => Seal::Absent,
+        Body::Unreadable => Seal::Unreadable,
     }
 }
 
-fn receipt_hex(dir: &File, name: &str) -> Result<String, Seal> {
+pub(super) fn receipt_hex(dir: &File, name: &str) -> Result<String, Seal> {
     let bytes = match read_body(dir, name) {
         Body::Bytes(bytes) => bytes,
         Body::Absent => return Err(Seal::Absent),
@@ -556,7 +530,7 @@ fn copy_name(dir: &File, from: &str, to: &str) -> bool {
 
 fn read_body(dir: &File, name: &str) -> Body {
     #[cfg(test)]
-    if fail_seal_read() || receipt_reopen_blocked(name) {
+    if fail_seal_read() || receipt_reopen_blocked(name) || seal::backup_receipt_blocked(name) {
         return Body::Unreadable;
     }
     let file = match openat(
@@ -591,13 +565,28 @@ fn read_body(dir: &File, name: &str) -> Body {
 
 fn sync_body(file: &File, name: &str) -> bool {
     #[cfg(test)]
-    if fail_receipt_sync(name) {
+    if fail_receipt_sync(name) || take_later_primary(name) || take_second_seal(name) {
         return false;
     }
     #[cfg(not(test))]
     let _ = name;
     super::sync_file(file)
 }
+
+#[cfg(test)]
+fn take_later_primary(name: &str) -> bool {
+    name == "head" && LATER_PRIMARY.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(super) fn arm_later_primary() {
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_LATER_PRIMARY").is_some() {
+        LATER_PRIMARY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+static LATER_PRIMARY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 fn fail_receipt_sync(name: &str) -> bool {
@@ -609,6 +598,18 @@ fn fail_receipt_sync(name: &str) -> bool {
     }
     static ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     !ONCE.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn take_second_seal(name: &str) -> bool {
+    if name != "seal" {
+        return false;
+    }
+    if std::env::var_os("SIM_WORLD_NATIVE_FAIL_SECOND_SEAL").is_none() {
+        return false;
+    }
+    static CALLS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1
 }
 
 #[cfg(test)]

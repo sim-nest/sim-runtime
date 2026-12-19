@@ -8,11 +8,22 @@
 //! A portable fresh record with Linux absent is not this subject. The
 //! bundle is built from the guest succession log. Qualification reads
 //! those records, including a failed attempt in that pass. It does not
-//! trust a counter the fresh command printed on its own.
+//! trust a counter the fresh command printed on its own. Support 6 reads
+//! the owner stage observation. A log line or a constructed proof does not
+//! supply that observation.
 
 use sim_kernel::{Datum, Symbol};
 
 use super::CompletionGap;
+use super::native_cleanup::NativeCleanup;
+
+#[path = "linux_original.rs"]
+mod linux_original;
+
+#[path = "linux_stage.rs"]
+mod linux_stage;
+
+pub use linux_stage::{ColdStageObservation, NativeStageProof, StageOneObservation};
 
 const POLICY: &str = "policy/no-v3-disclosure";
 
@@ -32,12 +43,17 @@ const POLICY: &str = "policy/no-v3-disclosure";
 /// missing or malformed, or when a second world version header appears.
 pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     let mut fresh = Vec::new();
+    let mut journal = Vec::new();
     let mut land = Vec::new();
     let mut converge = Vec::new();
     let mut deliver = Vec::new();
+    let mut protected = Vec::new();
     let mut recover = Vec::new();
+    let mut replay = Vec::new();
     let specimen = Vec::new();
     let mut succession = Vec::new();
+    let mut stage_rows = Vec::new();
+    let mut cold_rows = Vec::new();
     let mut world_version = String::new();
     let mut saw_version = false;
     let mut saw_record = false;
@@ -68,11 +84,21 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
         let tag = record_tag(&record);
         match tag.as_str() {
             "world/fresh-v1" | "world/fresh-gap-v1" => fresh.push(record),
-            "world/land-checkout-v1" | "world/land-checkout-gap-v1" => land.push(record),
+            "world/journal-export-v1" => journal.push(record),
+            "world/land-checkout-v1" => land.push(record),
+            "world/land-checkout-gap-v1" => {
+                if !provisioned(&record) {
+                    land.push(record);
+                }
+            }
             "world/converge-v1" | "world/converge-gap-v1" => converge.push(record),
             "world/deliver-v1" | "world/deliver-gap-v1" => deliver.push(record),
+            "world/protected-use-v1" => protected.push(record),
             "world/recover-v1" | "world/recover-gap-v1" => recover.push(record),
+            "world/journal-replay-v1" => replay.push(record),
             "world/succession-v1" | "world/succession-gap-v1" => succession.push(record),
+            "world/stage-one-v1" => stage_rows.push(record),
+            "world/cold-stage-v1" => cold_rows.push(record),
             _ => {}
         }
     }
@@ -82,19 +108,30 @@ pub fn native_bundle_from_log(log: &str) -> Result<Datum, Vec<CompletionGap>> {
     Ok(node(
         "linux-native-v1",
         vec![
+            ("cold-stage", Datum::Vector(cold_rows)),
             ("converge", Datum::Vector(converge)),
             ("deliver", Datum::Vector(deliver)),
             ("fresh", Datum::Vector(fresh)),
+            ("journal", Datum::Vector(journal)),
             ("land", Datum::Vector(land)),
+            ("protected", Datum::Vector(protected)),
             ("recover", Datum::Vector(recover)),
+            ("replay", Datum::Vector(replay)),
             ("specimen", Datum::Vector(specimen)),
+            ("stage-one", Datum::Vector(stage_rows)),
             ("succession", Datum::Vector(succession)),
             ("world-version", Datum::String(world_version)),
         ],
     ))
 }
 
-pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
+pub(super) fn qualify(
+    record: &Datum,
+    occurrence: &str,
+    stages: Option<&NativeStageProof>,
+    cleanup: Option<&NativeCleanup>,
+    gaps: &mut Vec<CompletionGap>,
+) {
     let Some(fields) = node_fields(record, "world/linux-native-v1") else {
         gaps.push(gap(18, "linux-record-unreadable"));
         return;
@@ -125,10 +162,24 @@ pub(super) fn qualify(record: &Datum, gaps: &mut Vec<CompletionGap>) {
     support_linux(&fresh, &succession, gaps);
     support_specimen(&fresh, &specimen, &succession, gaps);
     support_second_pass(&converge, &deliver, gaps);
+    linux_original::support_named_convergence(&succession, &converge, gaps);
+    linux_original::support_named_landing(&succession, &land, gaps);
+    support_named_delivery(&succession, &deliver, gaps);
+    linux_original::support_required_delivery(&succession, &deliver, gaps);
     support_succession_quiet(&succession, gaps);
     support_recover(&recover, gaps);
-    support_effects(&fresh, &converge, &deliver, &recover, &succession, gaps);
+    let cleanup = cleanup.filter(|trace| trace.bound_to(occurrence));
+    support_effects(
+        &fresh,
+        &converge,
+        &deliver,
+        &recover,
+        &succession,
+        cleanup,
+        gaps,
+    );
     support_release(&fresh, &succession, &version, gaps);
+    linux_stage::support(stages, occurrence, gaps);
 }
 
 pub(super) fn bind_state(
@@ -356,6 +407,43 @@ fn shade_change(record: &Datum, tag: &str) -> bool {
         == Some("shade-1")
 }
 
+pub(super) fn support_named_delivery(
+    succession: &[&Datum],
+    deliver: &[&Datum],
+    gaps: &mut Vec<CompletionGap>,
+) {
+    let Some(selected) = selected_change(succession) else {
+        return;
+    };
+    let matched = pair(deliver, "world/deliver-v1").is_some_and(|[_, replay]| {
+        string_field(replay, "change").as_deref() == Some(selected.as_str())
+            && string_field(replay, "publication").as_deref()
+                == Some(format!("deliver/native/{selected}").as_str())
+    });
+    if !matched {
+        gaps.push(CompletionGap {
+            claim: 4,
+            reason: format!("delivery-replay:{selected}"),
+        });
+    }
+}
+
+pub(super) fn selected_change(succession: &[&Datum]) -> Option<String> {
+    let mut selected = None;
+    for record in succession {
+        let fields = row(record, "world/succession-v1")?;
+        let id = string_field(fields, "change-id")?;
+        if !is_hex(&id, 64) {
+            return None;
+        }
+        if selected.as_ref().is_some_and(|found| found != &id) {
+            return None;
+        }
+        selected = Some(id);
+    }
+    selected
+}
+
 fn support_second_pass(converge: &[&Datum], deliver: &[&Datum], gaps: &mut Vec<CompletionGap>) {
     let (Some([first_converge, second_converge]), Some([first_deliver, second_deliver])) = (
         pair(converge, "world/converge-v1"),
@@ -427,10 +515,13 @@ fn support_effects(
     deliver: &[&Datum],
     recover: &[&Datum],
     succession: &[&Datum],
+    cleanup: Option<&NativeCleanup>,
     gaps: &mut Vec<CompletionGap>,
 ) {
     let records = fresh.len() + converge.len() + deliver.len() + recover.len() + succession.len();
-    if records == 0 || !effects_quiet(fresh, converge, deliver, recover, succession) {
+    let quiet = effects_quiet(fresh, converge, deliver, recover, succession);
+    let cleanup_holds = cleanup.is_some_and(NativeCleanup::holds);
+    if records == 0 || !quiet || !cleanup_holds {
         gaps.push(gap(20, "support-9"));
     }
 }
@@ -487,7 +578,7 @@ fn support_release(
     }
 }
 
-fn pair<'a>(records: &[&'a Datum], tag: &str) -> Option<[&'a [(Symbol, Datum)]; 2]> {
+pub(super) fn pair<'a>(records: &[&'a Datum], tag: &str) -> Option<[&'a [(Symbol, Datum)]; 2]> {
     if records.len() != 2 {
         return None;
     }
@@ -503,6 +594,15 @@ fn record_fields(record: &Datum) -> Option<&[(Symbol, Datum)]> {
         Datum::Node { fields, .. } => Some(fields),
         _ => None,
     }
+}
+
+/// Custody creates the checkout before the pair. That acknowledgement is
+/// not a landing. Every other checkout gap still breaks the pair.
+fn provisioned(record: &Datum) -> bool {
+    record_fields(record)
+        .and_then(|fields| string_field(fields, "reason"))
+        .as_deref()
+        == Some("provisioned")
 }
 
 fn record_tag(record: &Datum) -> String {
@@ -561,7 +661,7 @@ fn node_fields<'a>(record: &'a Datum, tag: &str) -> Option<&'a [(Symbol, Datum)]
     }
 }
 
-fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
+pub(super) fn string_field(fields: &[(Symbol, Datum)], name: &str) -> Option<String> {
     match field(fields, name) {
         Some(Datum::String(value)) => Some(value.clone()),
         _ => None,

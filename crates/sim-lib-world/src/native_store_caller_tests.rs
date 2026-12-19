@@ -108,7 +108,10 @@ fn a_missing_primary_head_is_not_writer_success() {
     let retained = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&retained, "tag"), "world/converge-v1");
     assert_eq!(super::value(&retained, "case"), "preserve");
-    assert_eq!(super::value(&retained, "invokes"), "0");
+    assert_eq!(
+        super::value(&retained, "invokes"),
+        super::value(&preserved, "invokes")
+    );
     assert!(!dir.join("head").exists());
     fs::remove_dir_all(dir.join("caller").join("converge").join("preserve")).expect("journal");
     let retried = super::fact(&super::spawn(&dir, "preserve", name));
@@ -253,20 +256,15 @@ fn cleanup_after_the_lock_detaches_leaves_the_head() {
     let dir = super::scratch("detach-head");
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
-    let saved = fs::read(dir.join("ledger")).expect("ledger");
-    let seal = fs::read(dir.join("seal")).expect("seal");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_DETACH_AFTER_HEAD", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(dir.join("head").exists());
-    assert_eq!(fs::read(dir.join("seal")).expect("seal"), seal);
-    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     super::assert_matching_retained(&dir, "preserve", "converge", name);
-    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -289,18 +287,14 @@ fn a_published_ledger_read_error_keeps_the_primary_bytes() {
     let dir = super::scratch("published-read");
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
-    let saved = fs::read(dir.join("ledger")).expect("ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_FAIL_PUBLISHED_LEDGER", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    let ledger = fs::read(dir.join("ledger")).expect("ledger");
-    assert!(contains(&ledger, b"converge-honest"));
-    assert_ne!(ledger, saved);
-    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     super::assert_matching_retained(&dir, "preserve", "converge", name);
     let _ = fs::remove_dir_all(dir);
 }
@@ -371,19 +365,19 @@ fn a_seal_stays_when_the_lock_detaches_during_sync() {
     let dir = super::scratch("seal-detach");
     let preserved = super::fact(&super::spawn(&dir, "preserve", name));
     assert_eq!(super::value(&preserved, "tag"), "world/converge-v1");
-    let saved = fs::read(dir.join("ledger")).expect("ledger");
-    let failed = super::fact(&super::spawn_env(
+    let prior = super::primary_bytes(&dir);
+    let wrote = super::fact(&super::spawn_env(
         &dir,
         "honest",
         name,
         &[("SIM_WORLD_NATIVE_DETACH_DURING_SEAL_SYNC", "1")],
     ));
-    assert_eq!(super::value(&failed, "reason"), "native-unretained");
-    assert!(dir.join("seal").exists());
-    assert!(dir.join("head").exists());
-    assert_eq!(fs::read(dir.join("ledger.bak")).expect("copy"), saved);
+    super::assert_staged_generation(&dir, &prior, &wrote, "honest", name);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -534,7 +528,10 @@ fn a_seal_stays_when_the_lock_detaches_before_restore() {
     assert_eq!(super::value(&failed, "reason"), "native-unretained");
     assert_eq!(fs::metadata(&seal).expect("seal").ino(), inode);
     let native = super::fact(&super::spawn(&dir, "native", name));
-    assert_eq!(super::value(&native, "reason"), "native-uncommitted");
+    assert_eq!(super::value(&native, "tag"), "world/converge-v1");
+    assert_eq!(super::value(&native, "case"), "native");
+    assert_eq!(super::value(&native, "invokes"), "0");
+    assert_eq!(super::value(&native, "effects"), "0");
     let _ = fs::remove_dir_all(dir);
 }
 

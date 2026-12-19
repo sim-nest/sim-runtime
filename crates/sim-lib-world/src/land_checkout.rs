@@ -19,7 +19,9 @@
 //! the first mutation and leaves names, bytes, and permissions untouched.
 //! The lock file is created with the checkout. An admitted call holds it
 //! through the final read-back. The result hashes the bytes read back under that
-//! hold, including a second call that writes nothing. The caller path is not
+//! hold, including a second call that writes nothing. It then opens `src/a.txt`
+//! again and stores that hash as `observed-sha256`. A different byte is a gap.
+//! The caller path is not
 //! replaced by a canonical path. The call does not create a git commit. An
 //! interrupt classifies a partial name and leaves the worktree bytes in
 //! place. A symlink is not followed, including a symlink root written with a
@@ -109,12 +111,28 @@ fn provision(checkout: &Path) -> Result<(), Stop> {
 /// # Errors
 /// Returns an error when the record cannot be represented.
 pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
+    perform_for(root, None)
+}
+
+/// Lands `root` and, when `change` is set, records that committed original.
+///
+/// A change other than [`bound_change`] of this postimage returns before
+/// the checkout is observed.
+///
+/// # Errors
+/// Returns an error when the record cannot be represented.
+pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, WorldError> {
     let postimage = match drive::foreign_postimage() {
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
+    if let Some(id) = change
+        && id != bound_change(&postimage)
+    {
+        return gap("", "unrelated-change", "", 0);
+    }
     match observe(Path::new(root)) {
-        Ok(mut seen) => apply(&mut seen, &postimage),
+        Ok(mut seen) => apply(&mut seen, &postimage, change),
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
         Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
@@ -123,7 +141,7 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
     }
 }
 
-fn apply(seen: &mut Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
+fn apply(seen: &mut Observed, postimage: &[u8], change: Option<&str>) -> Result<Datum, WorldError> {
     let root_owned = seen.root.clone();
     let root = root_owned.as_path();
     fd::fire(root, fd::Interval::BeforeApply);
@@ -168,9 +186,11 @@ fn apply(seen: &mut Observed, postimage: &[u8]) -> Result<Datum, WorldError> {
             Stop::Bound
         } else {
             return match custody::publish(seen, postimage) {
-                Ok(custody::Decision::Landed(read_back)) => success(seen, &read_back, "landed", 1),
+                Ok(custody::Decision::Landed(read_back)) => {
+                    success(seen, &read_back, "landed", 1, change)
+                }
                 Ok(custody::Decision::Already(read_back)) => {
-                    success(seen, &read_back, "already-landed", 0)
+                    success(seen, &read_back, "already-landed", 0, change)
                 }
                 Err(stop) => report(seen, stop),
             };
@@ -350,7 +370,7 @@ fn real_dir(root: &Path) -> Result<PathBuf, Stop> {
 
 /// Removes a trailing slash and a trailing `/.` before `lstat`.
 ///
-/// Linux follows a symlink when the caller wrote `root/`. The probe keeps
+/// Linux follows a symlink when the caller writes `root/`. The probe keeps
 /// every earlier component, including `..`, and does not follow the final name.
 fn directory_probe(root: &Path) -> PathBuf {
     let mut bytes = root.as_os_str().as_bytes().to_vec();
@@ -408,21 +428,48 @@ fn success(
     postimage: &[u8],
     reason: &str,
     writes: u64,
+    change: Option<&str>,
 ) -> Result<Datum, WorldError> {
-    node(
-        "land-checkout-v1",
-        vec![
-            ("case", text("checkout")),
-            ("dirt-sha256", text(&digest(seen.dirt.as_deref()))),
-            ("disclosure", text("public")),
-            ("generated-sha256", text(&digest(seen.generated.as_deref()))),
-            ("git-commit", text("absent")),
-            ("head", text(&seen.head)),
-            ("postimage-sha256", text(&digest(Some(postimage)))),
-            ("reason", text(reason)),
-            ("writes", query::count_datum(writes)),
-        ],
-    )
+    let observed = match observe_file(seen, postimage) {
+        Ok(bytes) => bytes,
+        Err(reason) => return gap(&seen.head, reason, &seen.head, writes),
+    };
+    let observed_hash = digest(Some(&observed));
+    let mut fields = vec![
+        ("case", text("checkout")),
+        ("dirt-sha256", text(&digest(seen.dirt.as_deref()))),
+        ("disclosure", text("public")),
+        ("generated-sha256", text(&digest(seen.generated.as_deref()))),
+        ("git-commit", text("absent")),
+        ("head", text(&seen.head)),
+        ("observed-sha256", text(&observed_hash)),
+        ("postimage-sha256", text(&digest(Some(postimage)))),
+        ("reason", text(reason)),
+        ("writes", query::count_datum(writes)),
+    ];
+    if let Some(id) = change {
+        fields.push(("change", text(id)));
+    }
+    node("land-checkout-v1", fields)
+}
+
+fn observe_file(seen: &Observed, postimage: &[u8]) -> Result<Vec<u8>, &'static str> {
+    fd::fire(&seen.root, fd::Interval::BeforeObserve);
+    let bytes = match fd::read_rel(&seen.tree, "src/a.txt", &[]) {
+        Ok(fd::Rel::Bytes(bytes)) => bytes,
+        Ok(_) => return Err("bound"),
+        Err(Stop::Escape) => return Err("symlink-escape"),
+        Err(Stop::Alias) => return Err("hardlink-escape"),
+        Err(Stop::Leak) => return Err("private-leakage"),
+        Err(_) => return Err("bound"),
+    };
+    if private_bytes(&bytes) {
+        return Err("private-leakage");
+    }
+    if bytes != postimage {
+        return Err("observed-mismatch");
+    }
+    Ok(bytes)
 }
 
 fn gap(head: &str, reason: &str, evidence: &str, writes: u64) -> Result<Datum, WorldError> {
@@ -455,6 +502,18 @@ fn text(value: &str) -> Datum {
 #[cfg(test)]
 #[path = "land_checkout_tests.rs"]
 mod tests;
+
+/// The change id bound to the foreign postimage this landing writes.
+pub(super) fn bound_change(postimage: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sim-world-land-change-v1\n");
+    hasher.update(postimage);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 fn digest(bytes: Option<&[u8]>) -> String {
     let Some(bytes) = bytes else {

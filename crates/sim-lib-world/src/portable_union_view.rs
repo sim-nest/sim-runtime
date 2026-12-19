@@ -5,11 +5,17 @@
 
 //! Revision-fenced text of one portable phase-union run.
 //!
-//! Opening the body reruns each grounded leaf and refuses a body whose
-//! verdicts, digests, captures, gaps, or request count disagree. The digest
-//! binds the retained deck. The same body keeps the receipt detail, both
-//! decks, and both claim sets as hex, so the cold record still holds those
-//! bytes. A malformed or resigned body is not a proof.
+//! A repeated open of the current body reuses that thread's admission. A run
+//! whose admission is retired before publication is not stored. Another
+//! thread runs its own admission. A different body reruns each grounded leaf
+//! and is refused when the verdicts, digests, captures, gaps, or request
+//! count disagree. Retiring the admission makes the next open rerun those
+//! leaves. The digest binds the retained deck.
+//! The same body keeps the receipt detail, both decks, and both claim sets
+//! as hex, so the cold record still holds those bytes. A malformed or
+//! resigned body is not a proof.
+
+use std::cell::{Cell, RefCell};
 
 use sim_kernel::Datum;
 #[cfg(test)]
@@ -32,7 +38,13 @@ pub(super) fn open(text: &str) -> Result<Option<super::Opened>, WorldError> {
     if stated != revision_of(&body)? {
         return Ok(None);
     }
+    if let Some(opened) = reuse(&body) {
+        return Ok(Some(opened));
+    }
     let live = super::execute()?;
+    if let Some(opened) = reuse(&body) {
+        return Ok(Some(opened));
+    }
     if body != body_of(&live)? {
         return Ok(None);
     }
@@ -41,6 +53,77 @@ pub(super) fn open(text: &str) -> Result<Option<super::Opened>, WorldError> {
         proof: live,
         admission_requests,
     }))
+}
+
+/// Drops this thread's remembered admission. The next open reruns the leaves.
+pub(super) fn retire_admission() {
+    EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+    VERIFIED.with(|slot| *slot.borrow_mut() = None);
+}
+
+pub(super) fn epoch() -> u64 {
+    EPOCH.with(Cell::get)
+}
+
+/// Stores `proof` on this thread when `sampled` is still the admission epoch.
+///
+/// A retirement after that sample leaves the proof unpublished.
+pub(super) fn publish(sampled: u64, proof: &super::UnionProof) -> Result<(), WorldError> {
+    let body = body_of(proof)?;
+    if epoch() != sampled {
+        return Ok(());
+    }
+    VERIFIED.with(|slot| {
+        *slot.borrow_mut() = Some(Verified {
+            epoch: sampled,
+            body,
+            proof: proof.clone(),
+        });
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn arm_retire_before_publish() {
+    ARM_RETIRE.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+pub(super) fn retire_if_armed() {
+    if ARM_RETIRE.with(|flag| flag.replace(false)) {
+        retire_admission();
+    }
+}
+
+struct Verified {
+    epoch: u64,
+    body: String,
+    proof: super::UnionProof,
+}
+
+thread_local! {
+    static EPOCH: Cell<u64> = const { Cell::new(0) };
+    static VERIFIED: RefCell<Option<Verified>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static ARM_RETIRE: Cell<bool> = const { Cell::new(false) };
+}
+
+fn reuse(body: &str) -> Option<super::Opened> {
+    let epoch = epoch();
+    VERIFIED.with(|slot| {
+        let slot = slot.borrow();
+        let verified = slot.as_ref()?;
+        if verified.epoch != epoch || verified.body != body {
+            return None;
+        }
+        Some(super::Opened {
+            admission_requests: verified.proof.requests,
+            proof: verified.proof.clone(),
+        })
+    })
 }
 
 fn body_of(proof: &super::UnionProof) -> Result<String, WorldError> {
@@ -226,6 +309,104 @@ fn predicate(actual: &str, present: &str) -> ProofLeaf {
         required_claims: std::collections::BTreeSet::from(["conclusion/01".to_owned()]),
         present_claims: std::collections::BTreeSet::from([present.to_owned()]),
     }
+}
+
+#[cfg(test)]
+fn reseal_replaced(text: &str, from: &str, to: &str) -> Result<Option<String>, WorldError> {
+    let Some(body) = unsigned_body(text) else {
+        return Ok(None);
+    };
+    if from.is_empty() || from == to || !body.contains(from) {
+        return Ok(None);
+    }
+    Ok(Some(seal(&body.replacen(from, to, 1))?))
+}
+
+#[cfg(test)]
+fn flip_hex(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().expect("hex");
+    let flipped = if first == 'a' { 'b' } else { 'a' };
+    format!("{flipped}{}", chars.as_str())
+}
+
+#[test]
+fn a_repeated_open_reuses_the_live_body_and_a_changed_body_is_refused() {
+    let before = crate::journal::calls_on_this_thread();
+    let proof = super::execute().expect("union");
+    let built = crate::journal::calls_on_this_thread();
+    assert!(built > before);
+    let view = export(&proof).expect("view");
+    let opened = open(&view).expect("open").expect("admitted");
+    assert_eq!(opened.proof, proof);
+    assert_eq!(opened.admission_requests, proof.requests);
+    assert_eq!(crate::journal::calls_on_this_thread(), built);
+    let again = open(&view).expect("reuse").expect("reused");
+    assert_eq!(again.proof, proof);
+    assert_eq!(crate::journal::calls_on_this_thread(), built);
+
+    let digest = proof.digests.get("phase/07").expect("assay digest");
+    let forged = reseal_replaced(&view, digest, &flip_hex(digest))
+        .expect("reseal")
+        .expect("forged body");
+    assert!(open(&forged).expect("forged open").is_none());
+    let reran = crate::journal::calls_on_this_thread();
+    assert!(reran > built);
+    let restored = open(&view).expect("restore").expect("current body");
+    assert_eq!(restored.proof.requests, proof.requests);
+    assert_eq!(crate::journal::calls_on_this_thread(), reran);
+
+    retire_admission();
+    let retired = open(&view).expect("retired open").expect("still live");
+    assert_eq!(retired.proof, restored.proof);
+    assert!(crate::journal::calls_on_this_thread() > reran);
+}
+
+#[test]
+fn a_retired_publication_is_dropped_and_another_thread_does_not_reuse_it() {
+    let before = crate::journal::calls_on_this_thread();
+    let proof = super::execute().expect("union");
+    let built = crate::journal::calls_on_this_thread();
+    assert!(built > before);
+    let view = export(&proof).expect("view");
+    let opened = open(&view).expect("open").expect("admitted");
+    assert_eq!(opened.proof, proof);
+    assert_eq!(opened.admission_requests, proof.requests);
+    assert_eq!(crate::journal::calls_on_this_thread(), built);
+
+    arm_retire_before_publish();
+    let stale = super::execute().expect("run across retirement");
+    assert_eq!(stale, proof);
+    let dropped = crate::journal::calls_on_this_thread();
+    assert!(dropped > built);
+    let rerun = open(&view).expect("open after drop").expect("admitted");
+    let reran = crate::journal::calls_on_this_thread();
+    assert!(reran > dropped, "a dropped publication is not reused");
+    assert_eq!(rerun.proof, proof);
+    let reused = open(&view).expect("reuse").expect("reused");
+    assert_eq!(reused.proof, proof);
+    assert_eq!(crate::journal::calls_on_this_thread(), reran);
+
+    let shared = view.clone();
+    let expected = proof.requests;
+    let other = std::thread::spawn(move || {
+        let start = crate::journal::calls_on_this_thread();
+        let opened = open(&shared).expect("other open").expect("other admitted");
+        let ran = crate::journal::calls_on_this_thread();
+        (
+            opened.proof.requests,
+            opened.admission_requests,
+            ran > start,
+        )
+    })
+    .join()
+    .expect("other thread");
+    assert_eq!(other.0, expected);
+    assert_eq!(other.1, expected);
+    assert!(other.2, "another thread does not reuse this admission");
+    let still = open(&view).expect("still").expect("still reused");
+    assert_eq!(still.proof, proof);
+    assert_eq!(crate::journal::calls_on_this_thread(), reran);
 }
 
 #[test]
