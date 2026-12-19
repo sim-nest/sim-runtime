@@ -157,7 +157,23 @@ fn a_named_delivery_replay_credits_its_own_change_and_refuses_the_other() {
 
 fn child_commit() {
     let change = std::env::var("SIM_WORLD_NATIVE_CHANGE").expect("change");
-    let record = crate::deliver::command(&["native".to_owned(), change]).expect("deliver");
+    let root = std::env::var("SIM_WORLD_TRIAL_SPECIMEN").expect("specimen");
+    let lib = crate::command::WorldCommandLib::new().expect("world command");
+    let argv = [
+        "sim",
+        "deliver",
+        "native",
+        root.as_str(),
+        "ci/sim-kernel",
+        "green",
+        "provider/marker",
+        "marker-next",
+        change.as_str(),
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    let record = crate::command::dispatch_argv(&lib, &argv).expect("deliver");
     println!("TRIAL_COMMIT {}", crate::command::render(&record));
 }
 
@@ -291,13 +307,28 @@ WORLD_VERSION 0.1.32
 }
 
 fn commit(dir: &Path, change: &str) {
+    let specimen = dir.join("specimen");
+    fs::create_dir_all(&specimen).expect("specimen");
+    fs::write(specimen.join("marker-next"), b"marker-next").expect("marker");
     let line = marker(
-        &spawn(dir, "commit", &[("SIM_WORLD_NATIVE_CHANGE", change)]),
+        &spawn(
+            dir,
+            "commit",
+            &[
+                ("SIM_WORLD_NATIVE_CHANGE", change),
+                (
+                    "SIM_WORLD_TRIAL_SPECIMEN",
+                    specimen.to_str().expect("specimen path"),
+                ),
+            ],
+        ),
         "TRIAL_COMMIT ",
     );
     assert!(
-        line.contains("#(world/deliver-v1 ") && line.contains("(noop false)"),
-        "named delivery did not commit\n{line}"
+        line.contains("#(world/deliver-v1 ")
+            && line.contains("(noop false)")
+            && line.contains("world/deliver-observation-v1"),
+        "named delivery did not retain its observation\n{line}"
     );
 }
 

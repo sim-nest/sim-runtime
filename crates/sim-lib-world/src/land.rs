@@ -24,6 +24,14 @@ mod drive;
 #[path = "land_memory.rs"]
 mod memory;
 
+/// The change id the foreign postimage accepts.
+#[cfg(test)]
+pub(crate) fn accepted_change() -> Option<String> {
+    drive::foreign_postimage()
+        .ok()
+        .map(|bytes| checkout::bound_change(&bytes))
+}
+
 const MARKERS: &[&str] = &[
     "bo-private",
     "docs/private",

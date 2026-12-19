@@ -5,13 +5,13 @@
 
 //! Two committed originals stay distinct after convergence and landing.
 //!
-//! Prediction: each writer emits preserve with invokes 5 and native with
-//! invokes 0, and both rows name that writer's change. The same counters
-//! with the other change are a different record. A submission credits when
-//! its succession, convergence, and landing name one original. Substituting
-//! the other original's convergence refuses `converge-original` for the
-//! submission's own id, and substituting its landing refuses `land-original`
-//! for that same id. Each refusal is one direction of the pair.
+//! Each writer emits preserve with invokes 5 and native with invokes 0,
+//! and both rows name that writer's change. A landing names the change
+//! bound to the foreign postimage. An unrelated change is refused before
+//! the checkout is observed. A submission credits when its succession,
+//! convergence, and landing name that bound original. Substituting the
+//! other original's convergence refuses `converge-original`. Using the
+//! bound landing for the other original refuses `land-original`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -23,8 +23,6 @@ use sim_kernel::Datum;
 
 use crate::command::{WorldCommandLib, dispatch_argv};
 
-const RELEASED: &str = "0e2271ed30b3901ac14ab3c0cba14a45c6b29f775e9ffebfa817bce7c913f5ff";
-const REPAIRED: &str = "7061504f79db25198d5131f3691d2bdf8007c9436b1f2ba2a73a905d2bdaf60e";
 const TEST: &str = "completion::tests::linux_stage_lines::original_identity::two_committed_originals_refuse_a_substituted_convergence_or_landing";
 
 #[test]
@@ -38,39 +36,45 @@ fn two_committed_originals_refuse_a_substituted_convergence_or_landing() {
         return;
     }
     refused_change_is_not_a_landing();
+    let bound = crate::land::accepted_change().expect("bound landing change");
+    let other = if bound.starts_with('0') {
+        "f".repeat(64)
+    } else {
+        "0".repeat(64)
+    };
     let root = journal_root();
-    let released_converge = converge_pair(&root, RELEASED);
-    let repaired_converge = converge_pair(&root, REPAIRED);
-    let released_land = land_pair(RELEASED);
-    let repaired_land = land_pair(REPAIRED);
-    assert_original_convergence(RELEASED, &released_converge);
-    assert_original_convergence(REPAIRED, &repaired_converge);
-    assert_ne!(released_converge, repaired_converge);
-    assert_original_landing(RELEASED, &released_land);
-    assert_original_landing(REPAIRED, &repaired_land);
-    assert_ne!(released_land, repaired_land);
+    let bound_converge = converge_pair(&root, &bound);
+    let other_converge = converge_pair(&root, &other);
+    let bound_land = land_pair(&bound);
+    assert_original_convergence(&bound, &bound_converge);
+    assert_original_convergence(&other, &other_converge);
+    assert_ne!(bound_converge, other_converge);
+    assert_original_landing(&bound, &bound_land);
+    assert_unrelated(&other);
 
-    let own_released = submission(RELEASED, &released_converge, &released_land);
-    let own_repaired = submission(REPAIRED, &repaired_converge, &repaired_land);
-    assert_credit(&judge(&own_released));
-    assert_credit(&judge(&own_repaired));
+    assert_credit(&judge(&submission(&bound, &bound_converge, &bound_land)));
     assert_converge_refusal(
-        RELEASED,
-        &judge(&submission(RELEASED, &repaired_converge, &released_land)),
-    );
-    assert_converge_refusal(
-        REPAIRED,
-        &judge(&submission(REPAIRED, &released_converge, &repaired_land)),
+        &bound,
+        &judge(&submission(&bound, &other_converge, &bound_land)),
     );
     assert_land_refusal(
-        RELEASED,
-        &judge(&submission(RELEASED, &released_converge, &repaired_land)),
-    );
-    assert_land_refusal(
-        REPAIRED,
-        &judge(&submission(REPAIRED, &repaired_converge, &released_land)),
+        &other,
+        &judge(&submission(&other, &other_converge, &bound_land)),
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+fn assert_unrelated(change: &str) {
+    let stdout = spawn("land", change, None);
+    let first = marker(&stdout, "ORIGINAL_LAND1 ");
+    let second = marker(&stdout, "ORIGINAL_LAND2 ");
+    assert_eq!(field(&first, "reason"), "unrelated-change", "{first}");
+    assert_eq!(field(&first, "writes"), "0", "{first}");
+    assert!(
+        first.starts_with("#(world/land-checkout-gap-v1 "),
+        "{first}"
+    );
+    assert_eq!(first, second, "the unrelated landing changed");
 }
 
 fn refused_change_is_not_a_landing() {

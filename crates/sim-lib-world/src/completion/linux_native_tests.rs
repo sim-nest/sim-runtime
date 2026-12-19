@@ -354,7 +354,8 @@ fn an_unknown_first_case_does_not_seal() {
 #[test]
 fn succession_change_ids_must_agree() {
     let other = "a".repeat(64);
-    let log = succession_log(true).replacen(CHANGE_ID, &other, 1);
+    let from = format!("(change-id \"{CHANGE_ID}\")");
+    let log = succession_log(true).replacen(&from, &format!("(change-id \"{other}\")"), 1);
     let found = reasons(&log);
     assert!(found.iter().any(|item| item == "support-2"), "{found:?}");
     assert!(found.iter().all(|item| !item.starts_with("ok ")));
