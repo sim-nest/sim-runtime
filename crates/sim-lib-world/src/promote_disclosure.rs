@@ -183,7 +183,7 @@ fn load_observed(root: &Path) -> Result<Observed, &'static str> {
         grant: read_text(&dir.join("grant"))?,
         validation: read_text(&dir.join("validation"))?,
         audit: read_text(&dir.join("audit"))?,
-        review: read_text(&dir.join("review"))?,
+        review: read_review(&dir.join("review"))?,
         package: read_bytes(&dir.join("package"), OBJECT_LIMIT)?,
     })
 }
@@ -272,6 +272,11 @@ fn read_text(path: &Path) -> Result<String, &'static str> {
     let bytes = read_bytes(path, TEXT_LIMIT)?;
     let text = String::from_utf8(bytes).map_err(|_| "missing-binding")?;
     Ok(text.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+fn read_review(path: &Path) -> Result<String, &'static str> {
+    let bytes = read_bytes(path, TEXT_LIMIT)?;
+    String::from_utf8(bytes).map_err(|_| "missing-binding")
 }
 
 fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {

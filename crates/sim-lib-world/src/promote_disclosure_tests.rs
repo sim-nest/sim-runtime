@@ -167,6 +167,32 @@ fn a_rejected_last_line_does_not_start() {
 }
 
 #[test]
+fn a_verdict_line_with_an_extra_carriage_return_does_not_start() {
+    let fix = Fixture::clean("cr");
+    fs::write(
+        fix.root.join("observed/review"),
+        "note\nVERDICT: ACCEPT\r\r\n",
+    )
+    .unwrap();
+    refuse(&fix, "rejected-review");
+}
+
+#[test]
+fn a_crlf_verdict_line_starts_once() {
+    let fix = Fixture::clean("crlf");
+    fs::write(
+        fix.root.join("observed/review"),
+        "note\nVERDICT: ACCEPT\r\n",
+    )
+    .unwrap();
+    let record = disclose(&fix.root);
+    let fields = rows(&record, "world/promote-disclose-v1");
+    assert_eq!(number(fields, "starts"), 1);
+    assert_eq!(number(fields, "effects"), 1);
+    assert_eq!(fs::read(fix.root.join("started")).unwrap(), b"started\n");
+}
+
+#[test]
 fn a_rejected_review_wins_over_a_changed_audit() {
     let fix = Fixture::clean("reject-audit");
     fs::write(fix.root.join("observed/review"), "note\nVERDICT: REJECT\n").unwrap();
