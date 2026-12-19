@@ -116,8 +116,10 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 /// Lands `root` and, when `change` is set, records that committed original.
 ///
-/// A change other than [`bound_change`] of this postimage returns before
-/// the checkout is observed.
+/// An open succession that names one change id admits only that id, and the
+/// result records it. Any other id returns before the checkout is observed.
+/// With no selected succession id, the admitted original is [`bound_change`]
+/// of this postimage. A disputed succession also returns before observation.
 ///
 /// # Errors
 /// Returns an error when the record cannot be represented.
@@ -126,10 +128,11 @@ pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, Wor
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
-    if let Some(id) = change
-        && id != bound_change(&postimage)
-    {
-        return gap("", "unrelated-change", "", 0);
+    if let Some(id) = change {
+        let allowed = admitted_change(&postimage);
+        if allowed.as_deref() != Some(id) {
+            return gap("", "unrelated-change", "", 0);
+        }
     }
     match observe(Path::new(root)) {
         Ok(mut seen) => apply(&mut seen, &postimage, change),
@@ -502,6 +505,18 @@ fn text(value: &str) -> Datum {
 #[cfg(test)]
 #[path = "land_checkout_tests.rs"]
 mod tests;
+
+/// The id a named landing may record, or nothing when the succession disputes it.
+fn admitted_change(postimage: &[u8]) -> Option<String> {
+    let Some(log) = crate::stage_one::read_succession() else {
+        return Some(bound_change(postimage));
+    };
+    match crate::completion::landing_change(&log) {
+        crate::completion::LandingChange::Selected(id) => Some(id),
+        crate::completion::LandingChange::Unselected => Some(bound_change(postimage)),
+        crate::completion::LandingChange::Disputed => None,
+    }
+}
 
 /// The change id bound to the foreign postimage this landing writes.
 pub(super) fn bound_change(postimage: &[u8]) -> String {

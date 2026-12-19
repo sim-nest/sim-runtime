@@ -6,12 +6,13 @@
 //! Two committed originals stay distinct after convergence and landing.
 //!
 //! Each writer emits preserve with invokes 5 and native with invokes 0,
-//! and both rows name that writer's change. A landing names the change
-//! bound to the foreign postimage. An unrelated change is refused before
-//! the checkout is observed. A submission credits when its succession,
-//! convergence, and landing name that bound original. Substituting the
-//! other original's convergence refuses `converge-original`. Using the
-//! bound landing for the other original refuses `land-original`.
+//! and both rows name that writer's change. With no succession change
+//! selected, a landing names the change bound to the foreign postimage.
+//! An unrelated change is refused before the checkout is observed. A
+//! submission credits when its succession, convergence, and landing name
+//! that same original. Substituting the other original's convergence
+//! refuses `converge-original`. Using the bound landing for the other
+//! original refuses `land-original`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
