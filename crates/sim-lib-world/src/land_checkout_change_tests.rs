@@ -86,21 +86,19 @@ fn a_selected_succession_records_its_change_and_refuses_another() {
     super::write(&healthy, "src/a.txt", b"A\nb\nc\n");
     let healthy_path = healthy.display().to_string();
     let first = super::dispatch(&["sim", "land", "checkout", &healthy_path, &semantic]);
-    assert_eq!(super::tag(&first), "world/land-checkout-v1");
-    assert_eq!(super::text(&first, "reason"), "landed");
-    assert_eq!(super::text(&first, "change"), semantic);
-    assert_eq!(super::number(&first, "writes"), 1);
-    assert_eq!(fs::read(healthy.join("src/a.txt")).unwrap(), postimage);
+    assert_eq!(super::tag(&first), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&first, "reason"), "unauthorized-edit");
+    assert_eq!(super::text(&first, "head"), "");
+    assert_eq!(super::number(&first, "writes"), 0);
+    assert_eq!(fs::read(healthy.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
     let second = super::dispatch(&["sim", "land", "checkout", &healthy_path, &semantic]);
-    assert_eq!(super::tag(&second), "world/land-checkout-v1");
-    assert_eq!(super::text(&second, "reason"), "already-landed");
-    assert_eq!(super::text(&second, "change"), semantic);
+    assert_eq!(super::tag(&second), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&second, "reason"), "unauthorized-edit");
     assert_eq!(super::number(&second, "writes"), 0);
-    assert_eq!(fs::read(healthy.join("src/a.txt")).unwrap(), postimage);
-    assert!(
-        crate::completion::landing_original_gap(&[&selected], &[&first, &second]).is_none(),
-        "the succession change was not the recorded landing"
-    );
+    assert_eq!(fs::read(healthy.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    let reader_gap = crate::completion::landing_original_gap(&[&selected], &[&first, &second])
+        .expect("an unauthorized edit is not the landed original");
+    assert_eq!(reader_gap, format!("land-original:{semantic}"));
 
     let adverse = super::repo("semantic-other");
     super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
@@ -122,6 +120,12 @@ fn a_selected_succession_records_its_change_and_refuses_another() {
     let gap = crate::completion::landing_original_gap(&[&selected], &[&bound_first, &bound_second])
         .expect("a bound landing is a different original");
     assert_eq!(gap, format!("land-original:{semantic}"));
+    let forged_first = with_change(&bound_first, &semantic);
+    let forged_second = with_change(&bound_second, &semantic);
+    let forged =
+        crate::completion::landing_original_gap(&[&selected], &[&forged_first, &forged_second])
+            .expect("a matching id does not authorize another project's edit");
+    assert_eq!(forged, format!("land-original:{semantic}"));
 
     assert!(crate::stage_one::begin_succession());
     let other = crate::succeed::run(EXPORT, LAMP).expect("other succession");
@@ -155,6 +159,173 @@ fn a_selected_succession_records_its_change_and_refuses_another() {
         b"A\nb\nc\n"
     );
     super::retire(&conflicted);
+}
+
+#[test]
+fn a_matching_selection_writes_once() {
+    let (project, edit) =
+        super::super::drive::foreign_authorization().unwrap_or_else(|_| panic!("authorization"));
+    let postimage =
+        super::super::drive::foreign_postimage().unwrap_or_else(|_| panic!("postimage"));
+    let export = alpha_export();
+    let sentence = format!("file-1 {project} provider/edit observed {edit}");
+    let _hold = Hold::open();
+    let selected = crate::succeed::run(&export, &sentence).expect("succession");
+    let semantic = change_id(&selected);
+    crate::stage_one::publish_succession(&selected).expect("publish");
+
+    let healthy = super::repo("authorized-edit");
+    super::write(&healthy, "src/a.txt", b"A\nb\nc\n");
+    let path = healthy.display().to_string();
+    let first = super::dispatch(&["sim", "land", "checkout", &path, &semantic]);
+    assert_eq!(super::tag(&first), "world/land-checkout-v1");
+    assert_eq!(super::text(&first, "reason"), "landed");
+    assert_eq!(super::text(&first, "change"), semantic);
+    assert_eq!(super::number(&first, "writes"), 1);
+    assert_eq!(fs::read(healthy.join("src/a.txt")).unwrap(), postimage);
+    assert_eq!(
+        super::text(&first, "postimage-sha256"),
+        crate::land::postimage_digest(&postimage)
+    );
+    let second = super::dispatch(&["sim", "land", "checkout", &path, &semantic]);
+    assert_eq!(super::text(&second, "reason"), "already-landed");
+    assert_eq!(super::text(&second, "change"), semantic);
+    assert_eq!(super::number(&second, "writes"), 0);
+    assert!(
+        crate::completion::landing_original_gap(&[&selected], &[&first, &second]).is_none(),
+        "the authorized edit was not the recorded landing"
+    );
+    let flipped = flip_postimage(&first);
+    let gap = crate::completion::landing_original_gap(&[&selected], &[&flipped, &second])
+        .expect("a different postimage is not the authorized edit");
+    assert_eq!(gap, format!("land-original:{semantic}"));
+    super::retire(&healthy);
+}
+
+#[test]
+fn an_incompatible_edit_refuses_before_mutation() {
+    let (project, edit) =
+        super::super::drive::foreign_authorization().unwrap_or_else(|_| panic!("authorization"));
+    let flipped = flip_hex(&edit);
+    assert_ne!(flipped, edit);
+    let export = alpha_export();
+    let sentence = format!("file-1 {project} provider/edit observed {flipped}");
+    let _hold = Hold::open();
+    let selected = crate::succeed::run(&export, &sentence).expect("succession");
+    let semantic = change_id(&selected);
+    crate::stage_one::publish_succession(&selected).expect("publish");
+
+    let adverse = super::repo("incompatible-edit");
+    super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
+    let refused = super::dispatch(&[
+        "sim",
+        "land",
+        "checkout",
+        &adverse.display().to_string(),
+        &semantic,
+    ]);
+    assert_eq!(super::tag(&refused), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&refused, "reason"), "unauthorized-edit");
+    assert_eq!(super::text(&refused, "head"), "");
+    assert_eq!(super::number(&refused, "writes"), 0);
+    assert_eq!(fs::read(adverse.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    super::retire(&adverse);
+}
+
+#[test]
+fn an_unreadable_succession_refuses_before_mutation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (project, edit) =
+        super::super::drive::foreign_authorization().unwrap_or_else(|_| panic!("authorization"));
+    let postimage =
+        super::super::drive::foreign_postimage().unwrap_or_else(|_| panic!("postimage"));
+    let bound = super::super::bound_change(&postimage);
+    let export = alpha_export();
+    let sentence = format!("file-1 {project} provider/edit observed {edit}");
+    let hold = Hold::open();
+    let selected = crate::succeed::run(&export, &sentence).expect("succession");
+    let semantic = change_id(&selected);
+    crate::stage_one::publish_succession(&selected).expect("publish");
+    let record = hold.root.join("succession-record");
+    assert!(record.is_file(), "the succession record is absent");
+    let mut permissions = fs::metadata(&record).expect("metadata").permissions();
+    permissions.set_mode(0o644);
+    fs::set_permissions(&record, permissions).expect("chmod");
+
+    for id in [&semantic, &bound] {
+        let adverse = super::repo("unreadable-succession");
+        super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
+        let refused = super::dispatch(&[
+            "sim",
+            "land",
+            "checkout",
+            &adverse.display().to_string(),
+            id,
+        ]);
+        assert_eq!(super::tag(&refused), "world/land-checkout-gap-v1");
+        assert_eq!(super::text(&refused, "reason"), "unreadable-succession");
+        assert_eq!(super::text(&refused, "head"), "");
+        assert_eq!(super::number(&refused, "writes"), 0);
+        assert_eq!(fs::read(adverse.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+        super::retire(&adverse);
+    }
+    assert!(record.is_file(), "an unreadable record was removed");
+}
+
+fn alpha_export() -> String {
+    let export = EXPORT.replacen("project lantern\n", "project alpha\n", 1);
+    assert!(export.contains("project alpha\n"));
+    assert!(!export.contains("project lantern"));
+    export
+}
+
+fn flip_hex(value: &str) -> String {
+    let mut chars: Vec<char> = value.chars().collect();
+    let last = chars.last_mut().expect("token");
+    *last = if *last == 'a' { 'b' } else { 'a' };
+    chars.into_iter().collect()
+}
+
+fn with_change(record: &Datum, change: &str) -> Datum {
+    let Datum::Node { tag, fields } = record else {
+        panic!("landing is not a record");
+    };
+    let fields = fields
+        .iter()
+        .map(|(symbol, value)| {
+            if symbol.as_qualified_str() != "change" {
+                return (symbol.clone(), value.clone());
+            }
+            (symbol.clone(), Datum::String(change.to_owned()))
+        })
+        .collect();
+    Datum::Node {
+        tag: tag.clone(),
+        fields,
+    }
+}
+
+fn flip_postimage(record: &Datum) -> Datum {
+    let Datum::Node { tag, fields } = record else {
+        panic!("landing is not a record");
+    };
+    let fields = fields
+        .iter()
+        .map(|(symbol, value)| {
+            if symbol.as_qualified_str() != "postimage-sha256" {
+                return (symbol.clone(), value.clone());
+            }
+            let Datum::String(text) = value else {
+                panic!("postimage-sha256 is not text");
+            };
+            (symbol.clone(), Datum::String(flip_hex(text)))
+        })
+        .collect();
+    Datum::Node {
+        tag: tag.clone(),
+        fields,
+    }
 }
 
 const EXPORT: &str = "\

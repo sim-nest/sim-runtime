@@ -116,10 +116,11 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 /// Lands `root` and, when `change` is set, records that committed original.
 ///
-/// An open succession that names one change id admits only that id, and the
-/// result records it. Any other id returns before the checkout is observed.
-/// With no selected succession id, the admitted original is [`bound_change`]
-/// of this postimage. A disputed succession also returns before observation.
+/// An open succession admits the named id only when that succession's project
+/// and observed edit authorize this postimage. A different id, a different
+/// edit, or an unreadable succession returns before the checkout is observed.
+/// With no succession, the admitted original is [`bound_change`] of this
+/// postimage. A disputed succession also returns before observation.
 ///
 /// # Errors
 /// Returns an error when the record cannot be represented.
@@ -128,11 +129,10 @@ pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, Wor
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
-    if let Some(id) = change {
-        let allowed = admitted_change(&postimage);
-        if allowed.as_deref() != Some(id) {
-            return gap("", "unrelated-change", "", 0);
-        }
+    if let Some(id) = change
+        && let Some(reason) = crate::completion::admit_named_landing(&postimage, id)
+    {
+        return gap("", reason, "", 0);
     }
     match observe(Path::new(root)) {
         Ok(mut seen) => apply(&mut seen, &postimage, change),
@@ -506,18 +506,6 @@ fn text(value: &str) -> Datum {
 #[path = "land_checkout_tests.rs"]
 mod tests;
 
-/// The id a named landing may record, or nothing when the succession disputes it.
-fn admitted_change(postimage: &[u8]) -> Option<String> {
-    let Some(log) = crate::stage_one::read_succession() else {
-        return Some(bound_change(postimage));
-    };
-    match crate::completion::landing_change(&log) {
-        crate::completion::LandingChange::Selected(id) => Some(id),
-        crate::completion::LandingChange::Unselected => Some(bound_change(postimage)),
-        crate::completion::LandingChange::Disputed => None,
-    }
-}
-
 /// The change id bound to the foreign postimage this landing writes.
 pub(super) fn bound_change(postimage: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -528,6 +516,10 @@ pub(super) fn bound_change(postimage: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(super) fn postimage_digest(bytes: &[u8]) -> String {
+    digest(Some(bytes))
 }
 
 fn digest(bytes: Option<&[u8]>) -> String {

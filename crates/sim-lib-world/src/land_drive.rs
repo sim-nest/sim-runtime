@@ -5,6 +5,7 @@
 
 //! Published landing calls for one land case.
 
+use sha2::{Digest, Sha256};
 use sim_artifact_facet::OwnerId;
 use sim_lib_roadmap_runner::{
     ArtifactModel, CleanKind, GitModel, LandCache, LandPlan, LandStatus, LandWhy, ModelStore,
@@ -34,17 +35,44 @@ impl Fault {
     }
 }
 
+struct Merged {
+    law: Law,
+    project: String,
+    edit: String,
+    postimage: Vec<u8>,
+}
+
 pub(crate) fn foreign() -> Result<Law, Fault> {
-    foreign_merged().map(|(law, _)| law)
+    foreign_merged().map(|merged| merged.law)
 }
 
 pub(crate) fn foreign_postimage() -> Result<Vec<u8>, Fault> {
-    foreign_merged().map(|(_, bytes)| bytes)
+    foreign_merged().map(|merged| merged.postimage)
 }
 
-fn foreign_merged() -> Result<(Law, Vec<u8>), Fault> {
+/// The postimage this landing writes when `project` and `edit` are the
+/// selection that produced it. Any other selection is refused.
+pub(crate) fn authorized_postimage(project: &str, edit: &str) -> Result<Vec<u8>, Fault> {
+    let merged = foreign_merged()?;
+    if merged.project != project || merged.edit != edit {
+        return Err(Fault::Refused);
+    }
+    Ok(merged.postimage)
+}
+
+/// Project and intended-edit token of the foreign landing.
+#[cfg(test)]
+pub(crate) fn foreign_authorization() -> Result<(String, String), Fault> {
+    let merged = foreign_merged()?;
+    Ok((merged.project, merged.edit))
+}
+
+fn foreign_merged() -> Result<Merged, Fault> {
+    let project = "alpha";
+    let intended = "a\nb\nC\n";
+    let edit = intent_token(intended);
     let actor = model::owner("owner/src")?;
-    let (mut store, base) = model::seed("alpha", &[("src/a.txt", "a\nb\nc\n")])?;
+    let (mut store, base) = model::seed(project, &[("src/a.txt", "a\nb\nc\n")])?;
     let mut invokes = 0;
     let mut prep = LandCache::new();
     let tip = apply_exact(
@@ -57,12 +85,12 @@ fn foreign_merged() -> Result<(Law, Vec<u8>), Fault> {
         "A\nb\nc\n",
     )?;
     invokes += 1;
-    if store.image_at("alpha", &base.head, "src/a.txt") != model::file("a\nb\nc\n")? {
+    if store.image_at(project, &base.head, "src/a.txt") != model::file("a\nb\nc\n")? {
         return Err(Fault::Bound);
     }
     let mut cache = LandCache::new();
     let asked = model::ask(
-        "alpha",
+        project,
         &actor,
         &tip,
         &base.head,
@@ -71,7 +99,7 @@ fn foreign_merged() -> Result<(Law, Vec<u8>), Fault> {
             &actor,
             "src/a.txt",
             "a\nb\nc\n",
-            "a\nb\nC\n",
+            intended,
         )?],
     );
     let planned = land_plan(&store, &mut cache, &asked).map_err(model::refused)?;
@@ -88,8 +116,8 @@ fn foreign_merged() -> Result<(Law, Vec<u8>), Fault> {
     };
     if seen != &tip
         || merged.bytes.as_deref() != Some(postimage.as_slice())
-        || store.tip("alpha").as_ref() != Some(&tip)
-        || store.image_at("alpha", &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
+        || store.tip(project).as_ref() != Some(&tip)
+        || store.image_at(project, &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
     {
         return Err(Fault::Bound);
     }
@@ -98,18 +126,31 @@ fn foreign_merged() -> Result<(Law, Vec<u8>), Fault> {
     let RepoOutcome::Applied { tip: next, .. } = &batch.outcomes()[0] else {
         return Err(Fault::Bound);
     };
-    if store.image_at("alpha", &next.head, "src/a.txt") != merged
-        || store.image_at("alpha", &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
+    if store.image_at(project, &next.head, "src/a.txt") != merged
+        || store.image_at(project, &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
     {
         return Err(Fault::Bound);
     }
-    Ok((
-        Law {
+    Ok(Merged {
+        law: Law {
             detail: "would-commit applied kept same 1".to_owned(),
             invokes,
         },
+        project: project.to_owned(),
+        edit,
         postimage,
-    ))
+    })
+}
+
+fn intent_token(intended: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"sim-world-land-intent-v1\n");
+    hasher.update(intended.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(crate) fn replay() -> Result<Law, Fault> {

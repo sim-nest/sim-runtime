@@ -313,31 +313,79 @@ thread_local! {
 }
 
 pub(super) fn read_succession() -> Option<String> {
+    match read_succession_state() {
+        SuccessionRead::Present(text) => Some(text),
+        SuccessionRead::Absent | SuccessionRead::Unreadable => None,
+    }
+}
+
+/// A succession file, distinguished from a missing one.
+pub(crate) enum SuccessionRead {
+    /// No observation root holds a record, or the record file is absent.
+    Absent,
+    /// A root is set and the record cannot be read as a private text file.
+    Unreadable,
+    /// The private record text.
+    Present(String),
+}
+
+/// Reads the succession record without treating a failed read as absence.
+pub(crate) fn read_succession_state() -> SuccessionRead {
     let Some(root) = root_path() else {
-        return SUCCESSION.with(|slot| slot.borrow().clone());
+        return match SUCCESSION.with(|slot| slot.borrow().clone()) {
+            Some(text) => SuccessionRead::Present(text),
+            None => SuccessionRead::Absent,
+        };
     };
-    let dir = open_private_dir(&root)?;
-    let bytes = read_named(&dir, SUCCESSION_FILE, SUCCESSION_LIMIT)?;
-    String::from_utf8(bytes).ok()
+    let Some(dir) = open_private_dir(&root) else {
+        return SuccessionRead::Unreadable;
+    };
+    match read_named_state(&dir, SUCCESSION_FILE, SUCCESSION_LIMIT) {
+        Named::Absent => SuccessionRead::Absent,
+        Named::Unreadable => SuccessionRead::Unreadable,
+        Named::Present(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => SuccessionRead::Present(text),
+            Err(_) => SuccessionRead::Unreadable,
+        },
+    }
+}
+
+enum Named {
+    Absent,
+    Unreadable,
+    Present(Vec<u8>),
 }
 
 fn read_named(dir: &File, name: &str, limit: u64) -> Option<Vec<u8>> {
-    let fd = openat(
+    match read_named_state(dir, name, limit) {
+        Named::Present(bytes) => Some(bytes),
+        Named::Absent | Named::Unreadable => None,
+    }
+}
+
+fn read_named_state(dir: &File, name: &str, limit: u64) -> Named {
+    let fd = match openat(
         dir,
         name,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
-    )
-    .ok()?;
+    ) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => return Named::Absent,
+        Err(_) => return Named::Unreadable,
+    };
     let mut file = File::from(fd);
-    let stat = fstat(&file).ok()?;
+    let Ok(stat) = fstat(&file) else {
+        return Named::Unreadable;
+    };
     if !private_file(&stat) || stat.st_size < 0 || stat.st_size as u64 > limit {
-        return None;
+        return Named::Unreadable;
     }
     let mut bytes = vec![0_u8; stat.st_size as usize];
-    file.read_exact(&mut bytes).ok()?;
-    fsync(dir).ok()?;
-    Some(bytes)
+    if file.read_exact(&mut bytes).is_err() || fsync(dir).is_err() {
+        return Named::Unreadable;
+    }
+    Named::Present(bytes)
 }
 
 pub(super) fn recorded_stage_one(occurrence: &str) -> bool {

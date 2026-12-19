@@ -9,9 +9,13 @@
 //! and landing use the same rule. Case, counters, and a shared postimage do
 //! not identify which committed original this submission is. When no
 //! succession change is selected, a landing names the change bound to the
-//! foreign postimage. An open succession admits only the change id that
-//! succession names. An empty native replay does not fulfill a required
-//! delivery, and a fixed recovery row does not supply the missing observation.
+//! foreign postimage. A succession that names a project admits that change
+//! only when the project's observed edit authorizes the postimage. A
+//! succession that names no project does not claim an edit, so the change id
+//! remains the original. The named checkout still refuses before writing
+//! unless the live succession authorizes the postimage. An empty native replay
+//! does not fulfill a required delivery, and a fixed recovery row does not
+//! supply the missing observation.
 
 use sim_kernel::{Datum, Symbol};
 
@@ -43,8 +47,12 @@ pub(super) fn support_named_landing(
     let Some(selected) = super::selected_change(succession) else {
         return;
     };
-    let matched = super::pair(land, "world/land-checkout-v1")
-        .is_some_and(|[first, second]| owns(first, &selected) && owns(second, &selected));
+    let authorized = edit_authorization(succession);
+    let matched = super::pair(land, "world/land-checkout-v1").is_some_and(|[first, second]| {
+        owns(first, &selected)
+            && owns(second, &selected)
+            && postimage_authorized(&authorized, first, second)
+    });
     if !matched {
         gaps.push(CompletionGap {
             claim: 3,
@@ -55,6 +63,120 @@ pub(super) fn support_named_landing(
 
 fn owns(fields: &[(Symbol, Datum)], selected: &str) -> bool {
     super::string_field(fields, "change").as_deref() == Some(selected)
+}
+
+/// Why a named checkout must return before observation, if it must.
+///
+/// `None` admits the write. Absence still admits [`crate::land::bound_change`].
+/// An unreadable succession admits nothing, including that bound id.
+pub(crate) fn admit_named_landing(postimage: &[u8], id: &str) -> Option<&'static str> {
+    use crate::stage_one::{SuccessionRead, read_succession_state};
+    match read_succession_state() {
+        SuccessionRead::Unreadable => Some("unreadable-succession"),
+        SuccessionRead::Absent => bound_or_unrelated(postimage, id),
+        SuccessionRead::Present(log) => match landing_change(&log) {
+            LandingChange::Disputed => Some("unrelated-change"),
+            LandingChange::Unselected => bound_or_unrelated(postimage, id),
+            LandingChange::Selected(found) if found != id => Some("unrelated-change"),
+            LandingChange::Selected(_) => match authorized_bytes_of_log(&log) {
+                Some(bytes) if bytes == postimage => None,
+                _ => Some("unauthorized-edit"),
+            },
+        },
+    }
+}
+
+fn bound_or_unrelated(postimage: &[u8], id: &str) -> Option<&'static str> {
+    if crate::land::bound_change(postimage) == id {
+        None
+    } else {
+        Some("unrelated-change")
+    }
+}
+
+fn authorized_bytes_of_log(log: &str) -> Option<Vec<u8>> {
+    let bundle = super::native_bundle_from_log(log).ok()?;
+    let rows = succession_rows(&bundle).ok()?;
+    match edit_authorization(&rows) {
+        EditAuthorization::Bytes(bytes) => Some(bytes),
+        EditAuthorization::Unclaimed | EditAuthorization::Refused => None,
+    }
+}
+
+enum EditAuthorization {
+    Unclaimed,
+    Refused,
+    Bytes(Vec<u8>),
+}
+
+fn edit_authorization(succession: &[&Datum]) -> EditAuthorization {
+    let mut saw_bare = false;
+    let mut project = None;
+    let mut edit = None;
+    for record in succession {
+        let Datum::Node { tag, fields } = record else {
+            return EditAuthorization::Refused;
+        };
+        if tag.as_qualified_str() != "world/succession-v1" {
+            return EditAuthorization::Refused;
+        }
+        let Some(found_project) = super::string_field(fields, "project") else {
+            if project.is_some() {
+                return EditAuthorization::Refused;
+            }
+            saw_bare = true;
+            continue;
+        };
+        if saw_bare {
+            return EditAuthorization::Refused;
+        }
+        let Some(sentence) = super::string_field(fields, "selection") else {
+            return EditAuthorization::Refused;
+        };
+        let Some(found_edit) = observed_edit(&sentence, &found_project) else {
+            return EditAuthorization::Refused;
+        };
+        if project.as_ref().is_some_and(|have| have != &found_project)
+            || edit.as_ref().is_some_and(|have| have != &found_edit)
+        {
+            return EditAuthorization::Refused;
+        }
+        project = Some(found_project);
+        edit = Some(found_edit);
+    }
+    let (Some(project), Some(edit)) = (project, edit) else {
+        return EditAuthorization::Unclaimed;
+    };
+    match crate::land::authorized_postimage(&project, &edit) {
+        Some(bytes) => EditAuthorization::Bytes(bytes),
+        None => EditAuthorization::Refused,
+    }
+}
+
+fn postimage_authorized(
+    authorized: &EditAuthorization,
+    first: &[(Symbol, Datum)],
+    second: &[(Symbol, Datum)],
+) -> bool {
+    let EditAuthorization::Bytes(bytes) = authorized else {
+        return matches!(authorized, EditAuthorization::Unclaimed);
+    };
+    let digest = crate::land::postimage_digest(bytes);
+    super::string_field(first, "postimage-sha256").as_deref() == Some(digest.as_str())
+        && super::string_field(second, "postimage-sha256").as_deref() == Some(digest.as_str())
+}
+
+fn observed_edit(sentence: &str, project: &str) -> Option<String> {
+    let mut tokens = sentence.split_whitespace();
+    let _id = tokens.next()?;
+    let named = tokens.next()?;
+    let _selector = tokens.next()?;
+    let status = tokens.next()?;
+    let value = tokens.next()?;
+    if tokens.next().is_some() || status != "observed" || named != project {
+        return None;
+    }
+    Some(value.to_owned())
 }
 
 /// An empty native replay does not fulfill the succession's required delivery.
@@ -290,7 +412,8 @@ pub(crate) fn landing_change(log: &str) -> LandingChange {
     }
 }
 
-/// `land-original` when the landing rows do not name the succession change.
+/// `land-original` when the landing rows do not name the succession change,
+/// or when a project-bearing succession does not authorize their postimage.
 #[cfg(test)]
 pub(crate) fn landing_original_gap(succession: &[&Datum], land: &[&Datum]) -> Option<String> {
     let mut gaps = Vec::new();

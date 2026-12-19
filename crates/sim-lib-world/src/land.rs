@@ -32,6 +32,21 @@ pub(crate) fn accepted_change() -> Option<String> {
         .map(|bytes| checkout::bound_change(&bytes))
 }
 
+/// The change id bound to `postimage` when no succession is selected.
+pub(crate) fn bound_change(postimage: &[u8]) -> String {
+    checkout::bound_change(postimage)
+}
+
+/// Raw SHA-256 of the bytes a landing records as `postimage-sha256`.
+pub(crate) fn postimage_digest(bytes: &[u8]) -> String {
+    checkout::postimage_digest(bytes)
+}
+
+/// Postimage bytes authorized by this project and intended-edit token.
+pub(crate) fn authorized_postimage(project: &str, edit: &str) -> Option<Vec<u8>> {
+    drive::authorized_postimage(project, edit).ok()
+}
+
 const MARKERS: &[&str] = &[
     "bo-private",
     "docs/private",
