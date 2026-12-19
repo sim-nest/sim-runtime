@@ -7,9 +7,11 @@
 //!
 //! Delivery already refuses a replay that names another change. Convergence
 //! and landing use the same rule. Case, counters, and a shared postimage do
-//! not identify which committed original this submission is. An empty native
-//! replay does not fulfill a required delivery, and a fixed recovery row
-//! does not supply the missing observation.
+//! not identify which committed original this submission is. When no
+//! succession change is selected, a landing names the change bound to the
+//! foreign postimage. An open succession admits only the change id that
+//! succession names. An empty native replay does not fulfill a required
+//! delivery, and a fixed recovery row does not supply the missing observation.
 
 use sim_kernel::{Datum, Symbol};
 
@@ -242,4 +244,88 @@ fn refuse(gaps: &mut Vec<CompletionGap>, selector: &str) {
         claim: 7,
         reason: format!("delivery-unfulfilled:{selector}"),
     });
+}
+
+/// How a succession log names the change a landing may record.
+#[derive(Debug)]
+pub(crate) enum LandingChange {
+    /// The log names no succession row.
+    Unselected,
+    /// Every succession row names this id.
+    Selected(String),
+    /// The rows do not name one 64-digit id.
+    Disputed,
+}
+
+/// The change id named by `log`, using the succession bundle's own rows.
+pub(crate) fn landing_change(log: &str) -> LandingChange {
+    let Ok(bundle) = super::native_bundle_from_log(log) else {
+        return LandingChange::Disputed;
+    };
+    let Ok(rows) = succession_rows(&bundle) else {
+        return LandingChange::Disputed;
+    };
+    if rows.is_empty() {
+        return LandingChange::Unselected;
+    }
+    let mut selected = None;
+    for record in rows {
+        let Datum::Node { tag, fields } = record else {
+            return LandingChange::Disputed;
+        };
+        if tag.as_qualified_str() != "world/succession-v1" {
+            return LandingChange::Disputed;
+        }
+        let Some(id) = super::string_field(fields, "change-id") else {
+            return LandingChange::Disputed;
+        };
+        if !hex_id(&id) || selected.as_ref().is_some_and(|found| found != &id) {
+            return LandingChange::Disputed;
+        }
+        selected = Some(id);
+    }
+    match selected {
+        Some(id) => LandingChange::Selected(id),
+        None => LandingChange::Disputed,
+    }
+}
+
+/// `land-original` when the landing rows do not name the succession change.
+#[cfg(test)]
+pub(crate) fn landing_original_gap(succession: &[&Datum], land: &[&Datum]) -> Option<String> {
+    let mut gaps = Vec::new();
+    support_named_landing(succession, land, &mut gaps);
+    gaps.into_iter()
+        .find(|gap| gap.reason.starts_with("land-original:"))
+        .map(|gap| gap.reason)
+}
+
+fn succession_rows(bundle: &Datum) -> Result<Vec<&Datum>, ()> {
+    let Datum::Node { tag, fields } = bundle else {
+        return Err(());
+    };
+    if tag.as_qualified_str() != "world/linux-native-v1" {
+        return Err(());
+    }
+    let mut found = None;
+    for (symbol, value) in fields {
+        if symbol.as_qualified_str() != "succession" {
+            continue;
+        }
+        if found.is_some() {
+            return Err(());
+        }
+        found = Some(value);
+    }
+    match found {
+        Some(Datum::Vector(items)) => Ok(items.iter().collect()),
+        _ => Err(()),
+    }
+}
+
+fn hex_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
