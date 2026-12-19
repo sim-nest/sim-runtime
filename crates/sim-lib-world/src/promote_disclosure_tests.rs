@@ -144,6 +144,17 @@ fn a_changed_base_at_dispatch_does_not_start() {
 }
 
 #[test]
+fn a_failed_git_read_does_not_start() {
+    let fix = Fixture::clean("git-read");
+    fs::write(
+        fix.repo().join(".git").join("HEAD"),
+        b"ref: refs/heads/missing-branch\n",
+    )
+    .unwrap();
+    refuse(&fix, "unchecked-disclosure");
+}
+
+#[test]
 fn a_package_that_only_exposes_the_token_when_inflated_does_not_start() {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(format!("{TOKEN}\n").as_bytes()).unwrap();
