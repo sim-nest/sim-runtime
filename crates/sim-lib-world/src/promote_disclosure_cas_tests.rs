@@ -11,6 +11,8 @@ use super::{disclose, git, number, refuse, rev, rewrite, rows, text, with_remote
 std::thread_local! {
     static ADVANCE: std::cell::RefCell<Option<(PathBuf, String)>> =
         const { std::cell::RefCell::new(None) };
+    static SHIFT: std::cell::RefCell<Option<(PathBuf, String)>> =
+        const { std::cell::RefCell::new(None) };
     static UPDATE_REACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -91,6 +93,9 @@ fn the_admitted_old_id_updates_to_the_candidate_once() {
     let record = disclose(&fix.root);
     let fields = rows(&record, "world/promote-disclose-v1");
     assert_eq!(number(fields, "starts"), 1);
+    assert_eq!(number(fields, "effects"), 1);
+    assert!(!super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
     assert_eq!(
         std::fs::read(fix.root.join("started")).unwrap(),
         b"started\n"
@@ -144,6 +149,8 @@ fn a_start_failure_after_the_update_keeps_the_candidate() {
     assert_eq!(text(fields, "reason"), "unchecked-disclosure");
     assert_eq!(number(fields, "effects"), 1);
     assert_eq!(number(fields, "starts"), 0);
+    assert!(!super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
     assert!(!fix.root.join("started").exists());
     assert_eq!(rev(&bare, "refs/heads/trunk"), head);
     super::super::arm_before_update(note_update);
@@ -156,4 +163,195 @@ fn a_start_failure_after_the_update_keeps_the_candidate() {
     assert!(!fix.root.join("started").exists());
     assert_eq!(rev(&bare, "refs/heads/trunk"), head);
     super::super::clear_before_update();
+}
+
+fn plant_other(bare: &Path, oid: &str) {
+    git(bare, &["update-ref", "refs/heads/other", oid]);
+}
+
+#[test]
+fn the_named_ref_moves_and_the_other_ref_stays() {
+    let (fix, bare, older) = with_remote("remote-sibling-move");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    assert!(ancestor(&bare, &older, &head));
+    let record = disclose(&fix.root);
+    let fields = rows(&record, "world/promote-disclose-v1");
+    assert_eq!(number(fields, "starts"), 1);
+    assert_eq!(number(fields, "effects"), 1);
+    assert_eq!(
+        std::fs::read(fix.root.join("started")).unwrap(),
+        b"started\n"
+    );
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
+}
+
+#[test]
+fn a_different_ref_at_the_same_id_stays() {
+    let (fix, bare, older) = with_remote("remote-sibling-stay");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    rewrite(
+        &fix.root.join("binding"),
+        "destination refs/heads/trunk",
+        "destination refs/heads/other",
+    );
+    assert_eq!(
+        std::fs::read_to_string(fix.root.join("observed/destination")).unwrap(),
+        "refs/heads/trunk\n"
+    );
+    refuse(&fix, "changed-destination");
+    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    assert_ne!(older, head);
+}
+
+struct ClearLost;
+
+impl Drop for ClearLost {
+    fn drop(&mut self) {
+        super::super::git_scan::clear_lost_reply();
+        super::super::clear_before_update();
+        SHIFT.with(|slot| *slot.borrow_mut() = None);
+        UPDATE_REACHED.with(|slot| slot.set(false));
+    }
+}
+
+fn apply_shift() {
+    let Some((bare, oid)) = SHIFT.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    git(&bare, &["update-ref", "refs/heads/trunk", &oid]);
+}
+
+fn arm_shift(bare: &Path, oid: &str) {
+    SHIFT.with(|slot| *slot.borrow_mut() = Some((bare.to_path_buf(), oid.to_owned())));
+    super::super::git_scan::arm_after_lost(apply_shift);
+}
+
+fn effects_present(fields: &[(sim_kernel::Symbol, sim_kernel::Datum)]) -> bool {
+    fields
+        .iter()
+        .any(|(symbol, _)| symbol.as_qualified_str() == "effects")
+}
+
+fn one_landed_effect(root: &Path, bare: &Path, head: &str, older: &str) {
+    let record = disclose(root);
+    let fields = rows(&record, "world/promote-disclose-v1");
+    assert_eq!(number(fields, "starts"), 1);
+    assert_eq!(number(fields, "effects"), 1);
+    assert!(super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert_eq!(std::fs::read(root.join("started")).unwrap(), b"started\n");
+    assert_eq!(rev(bare, "refs/heads/trunk"), head);
+    assert_eq!(rev(bare, "refs/heads/other"), older);
+    super::super::arm_before_update(note_update);
+    let again = disclose(root);
+    let gap = rows(&again, "world/promote-disclose-gap-v1");
+    assert_eq!(text(gap, "reason"), "unchecked-disclosure");
+    assert_eq!(number(gap, "effects"), 0);
+    assert_eq!(number(gap, "starts"), 0);
+    assert!(!UPDATE_REACHED.with(|slot| slot.get()));
+    assert_eq!(rev(bare, "refs/heads/trunk"), head);
+    super::super::clear_before_update();
+}
+
+#[test]
+fn a_lost_wait_after_the_move_reports_one_effect() {
+    let _clear = ClearLost;
+    let (fix, bare, older) = with_remote("remote-lost-wait");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    super::super::git_scan::arm_lose_wait();
+    one_landed_effect(&fix.root, &bare, &head, &older);
+}
+
+#[test]
+fn a_lost_exit_after_the_move_reports_one_effect() {
+    let _clear = ClearLost;
+    let (fix, bare, older) = with_remote("remote-lost-exit");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    super::super::git_scan::arm_lose_exit();
+    one_landed_effect(&fix.root, &bare, &head, &older);
+}
+
+#[test]
+fn a_blocked_spawn_leaves_both_refs() {
+    let _clear = ClearLost;
+    let (fix, bare, older) = with_remote("remote-block-spawn");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    super::super::git_scan::arm_block_spawn();
+    refuse(&fix, "unchecked-disclosure");
+    assert!(!super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 0);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    assert_ne!(older, head);
+}
+
+#[test]
+fn a_lost_wait_that_still_shows_the_admitted_id_does_not_write_again() {
+    let _clear = ClearLost;
+    let (fix, bare, older) = with_remote("remote-lost-still-a");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    arm_shift(&bare, &older);
+    super::super::git_scan::arm_lose_wait();
+    refuse(&fix, "unchecked-disclosure");
+    assert!(super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    assert_ne!(older, head);
+}
+
+#[test]
+fn a_lost_wait_leaves_a_rival_tip() {
+    let _clear = ClearLost;
+    let (fix, bare, older) = with_remote("remote-lost-rival");
+    let head = rev(&fix.repo(), "HEAD");
+    let middle = rev(&fix.repo(), "HEAD^1");
+    plant_other(&bare, &older);
+    assert_ne!(middle, older);
+    assert_ne!(middle, head);
+    arm_shift(&bare, &middle);
+    super::super::git_scan::arm_lose_wait();
+    refuse(&fix, "changed-destination");
+    assert!(super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), middle);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
+}
+
+#[test]
+fn an_unreadable_destination_does_not_authorize_another_update() {
+    let _clear = ClearLost;
+    let (fix, bare, older) = with_remote("remote-unreadable");
+    let head = rev(&fix.repo(), "HEAD");
+    plant_other(&bare, &older);
+    super::super::git_scan::arm_lose_wait();
+    super::super::git_scan::arm_hide_destination();
+    let record = disclose(&fix.root);
+    let fields = rows(&record, "world/promote-disclose-gap-v1");
+    assert_eq!(text(fields, "reason"), "unresolved-disclosure");
+    assert!(!effects_present(fields));
+    assert_eq!(number(fields, "starts"), 0);
+    assert!(super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert!(!fix.root.join("started").exists());
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    super::super::arm_before_update(note_update);
+    let again = disclose(&fix.root);
+    let gap = rows(&again, "world/promote-disclose-gap-v1");
+    assert_eq!(text(gap, "reason"), "changed-destination");
+    assert_eq!(number(gap, "effects"), 0);
+    assert_eq!(number(gap, "starts"), 0);
+    assert!(!UPDATE_REACHED.with(|slot| slot.get()));
+    assert!(!fix.root.join("started").exists());
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert_eq!(rev(&bare, "refs/heads/other"), older);
 }

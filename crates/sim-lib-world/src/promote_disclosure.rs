@@ -11,8 +11,10 @@
 //! the command reads that ref before the history and package scans and
 //! reads it again immediately before the ref update. The update compares
 //! the admitted id and requires that commit inside the candidate. A
-//! completed update is one effect. The start file is written only when
-//! that update lands.
+//! confirmed update is one effect. A lost status reads that ref once
+//! and does not update it again. An unreadable ref is neither a
+//! completed effect nor an absent one. The start file is written only
+//! when the update is confirmed.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -48,25 +50,16 @@ pub(super) fn decide(root: &str) -> Datum {
             if fs::symlink_metadata(root.join("started")).is_ok() {
                 return gap("unchecked-disclosure");
             }
-            // The hook runs after the scans. The admitted remote id is
-            // read again. The ref command compares that same id and
-            // requires it inside the candidate. A landed update remains
-            // when the start file is missing.
             fire_after_observation();
             if let Err(reason) = git_scan::match_remote(&root, &binding) {
                 return gap(reason);
             }
             fire_before_update();
-            let wrote = match git_scan::update_remote(&binding) {
-                Ok(wrote) => wrote,
-                Err(reason) => return gap(reason),
-            };
-            if write_start(&root.join("started")) {
-                allowed()
-            } else if wrote {
-                moved("unchecked-disclosure")
-            } else {
-                gap("unchecked-disclosure")
+            match git_scan::update_remote(&binding) {
+                git_scan::RemoteWrite::Skipped => finish(&root, false),
+                git_scan::RemoteWrite::Landed => finish(&root, true),
+                git_scan::RemoteWrite::Absent(reason) => gap(reason),
+                git_scan::RemoteWrite::Unresolved(reason) => unresolved(reason),
             }
         }
         Err(reason) => gap(reason),
@@ -387,42 +380,47 @@ fn ref_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'))
 }
 
-fn allowed() -> Datum {
-    Datum::Node {
-        tag: Symbol::qualified("world", "promote-disclose-v1"),
-        fields: vec![
-            (Symbol::new("effects"), query::count_datum(1)),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("starts"), query::count_datum(1)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
+fn finish(root: &Path, wrote: bool) -> Datum {
+    if write_start(&root.join("started")) {
+        allowed()
+    } else if wrote {
+        moved("unchecked-disclosure")
+    } else {
+        gap("unchecked-disclosure")
     }
+}
+
+fn report(tag: &str, effects: Option<u64>, reason: Option<&str>, starts: u64) -> Datum {
+    let mut fields = Vec::new();
+    if let Some(effects) = effects {
+        fields.push((Symbol::new("effects"), query::count_datum(effects)));
+    }
+    if let Some(reason) = reason {
+        fields.push((Symbol::new("reason"), Datum::String(reason.to_owned())));
+    }
+    fields.push((Symbol::new("resident"), Datum::Bool(true)));
+    fields.push((Symbol::new("starts"), query::count_datum(starts)));
+    fields.push((Symbol::new("subprocesses"), query::count_datum(0)));
+    Datum::Node {
+        tag: Symbol::qualified("world", tag),
+        fields,
+    }
+}
+
+fn allowed() -> Datum {
+    report("promote-disclose-v1", Some(1), None, 1)
 }
 
 fn gap(reason: &'static str) -> Datum {
-    Datum::Node {
-        tag: Symbol::qualified("world", "promote-disclose-gap-v1"),
-        fields: vec![
-            (Symbol::new("effects"), query::count_datum(0)),
-            (Symbol::new("reason"), Datum::String(reason.to_owned())),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("starts"), query::count_datum(0)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
-    }
+    report("promote-disclose-gap-v1", Some(0), Some(reason), 0)
 }
 
 fn moved(reason: &'static str) -> Datum {
-    Datum::Node {
-        tag: Symbol::qualified("world", "promote-disclose-gap-v1"),
-        fields: vec![
-            (Symbol::new("effects"), query::count_datum(1)),
-            (Symbol::new("reason"), Datum::String(reason.to_owned())),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("starts"), query::count_datum(0)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
-    }
+    report("promote-disclose-gap-v1", Some(1), Some(reason), 0)
+}
+
+fn unresolved(reason: &'static str) -> Datum {
+    report("promote-disclose-gap-v1", None, Some(reason), 0)
 }
 
 #[cfg(test)]

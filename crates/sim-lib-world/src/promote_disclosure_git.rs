@@ -13,7 +13,7 @@
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use std::fs;
 
@@ -80,55 +80,131 @@ pub(super) fn match_remote(root: &Path, binding: &Binding) -> Result<(), &'stati
     Ok(())
 }
 
+/// Outcome of one destination update.
+pub(super) enum RemoteWrite {
+    /// The binding names no remote, so no ref command runs.
+    Skipped,
+    /// This call left the candidate on the destination.
+    Landed,
+    /// This call did not leave the candidate. The reason names why.
+    Absent(&'static str),
+    /// This call spawned the update and cannot read the destination.
+    Unresolved(&'static str),
+}
+
 /// Moves the destination from the admitted id to the candidate.
 ///
 /// The candidate must contain the admitted commit. The ref command
-/// receives that admitted id. This function does not read the destination
-/// again. A completed move returns `Ok(true)`. A binding without a remote
-/// returns `Ok(false)`.
-pub(super) fn update_remote(binding: &Binding) -> Result<bool, &'static str> {
+/// receives that admitted id. A confirmed status is one landed update.
+/// A lost or abnormal status reads the destination once and does not
+/// issue a second update. A binding without a remote skips the command.
+pub(super) fn update_remote(binding: &Binding) -> RemoteWrite {
+    #[cfg(test)]
+    reply_watch::reset();
     let (Some(remote), Some(expect)) = (&binding.remote, &binding.expect) else {
-        return Ok(false);
+        return RemoteWrite::Skipped;
     };
     if !super::remote_ok(remote) || !super::ref_ok(&binding.destination) {
-        return Err("missing-binding");
+        return RemoteWrite::Absent("missing-binding");
     }
     let path = Path::new(remote);
-    let meta = fs::symlink_metadata(path).map_err(|_| "unchecked-disclosure")?;
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(_) => return RemoteWrite::Absent("unchecked-disclosure"),
+    };
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Err("unchecked-disclosure");
+        return RemoteWrite::Absent("unchecked-disclosure");
     }
-    let ancestor = git(path)
+    if let Err(reason) = ancestor_status(path, expect, &binding.candidate) {
+        return RemoteWrite::Absent(reason);
+    }
+    match spawn_update(path, binding, expect) {
+        Spawned::No => RemoteWrite::Absent("unchecked-disclosure"),
+        Spawned::Confirmed => RemoteWrite::Landed,
+        Spawned::Unknown => reconcile(path, &binding.destination, expect, &binding.candidate),
+    }
+}
+
+fn ancestor_status(path: &Path, expect: &str, candidate: &str) -> Result<(), &'static str> {
+    let status = git(path)
         .ok_or("unchecked-disclosure")?
-        .args([
-            "merge-base",
-            "--is-ancestor",
-            expect.as_str(),
-            binding.candidate.as_str(),
-        ])
+        .args(["merge-base", "--is-ancestor", expect, candidate])
         .stderr(Stdio::null())
         .status()
         .map_err(|_| "unchecked-disclosure")?;
-    if !ancestor.success() {
-        return Err("changed-destination");
+    if status.success() {
+        Ok(())
+    } else {
+        Err("changed-destination")
     }
-    let status = git(path)
-        .ok_or("unchecked-disclosure")?
+}
+
+fn spawn_update(path: &Path, binding: &Binding, expect: &str) -> Spawned {
+    let Some(mut command) = git(path) else {
+        return Spawned::No;
+    };
+    command
         .args([
             "update-ref",
             "--no-deref",
             binding.destination.as_str(),
             binding.candidate.as_str(),
-            expect.as_str(),
+            expect,
         ])
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|_| "unchecked-disclosure")?;
-    if status.success() {
-        Ok(true)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = match spawn_ref(command) {
+        Ok(child) => child,
+        Err(()) => return Spawned::No,
+    };
+    if confirmed(child) {
+        Spawned::Confirmed
     } else {
-        Err("changed-destination")
+        Spawned::Unknown
     }
+}
+
+fn reconcile(path: &Path, destination: &str, expect: &str, candidate: &str) -> RemoteWrite {
+    match destination_id(path, destination) {
+        Ok(oid) if oid == candidate => RemoteWrite::Landed,
+        Ok(oid) if oid == expect => RemoteWrite::Absent("unchecked-disclosure"),
+        Ok(_) => RemoteWrite::Absent("changed-destination"),
+        Err(()) => RemoteWrite::Unresolved("unresolved-disclosure"),
+    }
+}
+
+enum Spawned {
+    No,
+    Confirmed,
+    Unknown,
+}
+
+fn spawn_ref(mut command: Command) -> Result<Child, ()> {
+    #[cfg(test)]
+    if reply_watch::take_block() {
+        return Err(());
+    }
+    let child = command.spawn().map_err(|_| ())?;
+    #[cfg(test)]
+    reply_watch::note_spawn();
+    Ok(child)
+}
+
+fn confirmed(mut child: Child) -> bool {
+    let waited = child.wait();
+    #[cfg(test)]
+    if reply_watch::take_lost_status() {
+        return false;
+    }
+    matches!(waited, Ok(status) if status.success())
+}
+
+fn destination_id(path: &Path, name: &str) -> Result<String, ()> {
+    #[cfg(test)]
+    if reply_watch::prepare_read() {
+        return Err(());
+    }
+    rev(path, name).map_err(|_| ())
 }
 
 pub(super) fn history_clear(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
@@ -351,6 +427,16 @@ fn literal_git(root: &Path, git_dir: &Path) -> Option<Command> {
         .current_dir(root);
     Some(command)
 }
+
+#[cfg(test)]
+#[path = "promote_disclosure_reply_watch.rs"]
+mod reply_watch;
+
+#[cfg(test)]
+pub(super) use reply_watch::{
+    arm_after_lost, arm_block_spawn, arm_hide_destination, arm_lose_exit, arm_lose_wait,
+    clear_lost_reply, destination_was_read, update_spawns,
+};
 
 fn git(repo: &Path) -> Option<Command> {
     let path = std::env::var_os("PATH")?;
