@@ -8,6 +8,7 @@
 //! History, archive bytes, and a named remote ref are inspected before
 //! any start file is written. The remote address is read literally.
 //! Configuration from the observed repository is not loaded for that read.
+//! A named destination is then updated by comparing the admitted id.
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -76,6 +77,41 @@ pub(super) fn match_remote(root: &Path, binding: &Binding) -> Result<(), &'stati
         return Err("changed-destination");
     }
     Ok(())
+}
+
+/// Moves the destination from the admitted id to the candidate.
+///
+/// The ref command receives that admitted id. This function does not read
+/// the destination again.
+pub(super) fn update_remote(binding: &Binding) -> Result<(), &'static str> {
+    let (Some(remote), Some(expect)) = (&binding.remote, &binding.expect) else {
+        return Ok(());
+    };
+    if !super::remote_ok(remote) || !super::ref_ok(&binding.destination) {
+        return Err("missing-binding");
+    }
+    let path = Path::new(remote);
+    let meta = fs::symlink_metadata(path).map_err(|_| "unchecked-disclosure")?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err("unchecked-disclosure");
+    }
+    let status = git(path)
+        .ok_or("unchecked-disclosure")?
+        .args([
+            "update-ref",
+            "--no-deref",
+            binding.destination.as_str(),
+            binding.candidate.as_str(),
+            expect.as_str(),
+        ])
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "unchecked-disclosure")?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("changed-destination")
+    }
 }
 
 pub(super) fn history_clear(repo: &Path, binding: &Binding) -> Result<(), &'static str> {

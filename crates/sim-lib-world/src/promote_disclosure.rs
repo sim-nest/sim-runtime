@@ -9,8 +9,8 @@
 //! bytes, grant, validation, review, audit and forbidden material. When
 //! it also names a remote and the current id of that destination ref,
 //! the command reads that ref before the history and package scans and
-//! reads it again immediately before it writes `started`. The start file
-//! is written only when that later read still matches.
+//! reads it again immediately before the ref update. The update compares
+//! the admitted id. The start file is written only when that update lands.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -47,9 +47,13 @@ pub(super) fn decide(root: &str) -> Datum {
                 return gap("unchecked-disclosure");
             }
             // The hook runs after the scans. The admitted remote id is
-            // read again immediately before the start file is written.
+            // read again, and the ref command then compares that same id.
             fire_after_observation();
             if let Err(reason) = git_scan::match_remote(&root, &binding) {
+                return gap(reason);
+            }
+            fire_before_update();
+            if let Err(reason) = git_scan::update_remote(&binding) {
                 return gap(reason);
             }
             if write_start(&root.join("started")) {
@@ -416,6 +420,33 @@ fn fire_after_observation() {
     #[cfg(test)]
     {
         let hook = AFTER_OBSERVATION.with(|slot| slot.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_UPDATE: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+/// Arms one hook that runs after the last remote read.
+#[cfg(test)]
+fn arm_before_update(hook: fn()) {
+    BEFORE_UPDATE.with(|slot| slot.set(Some(hook)));
+}
+
+/// Drops an update hook that disclosure did not take.
+#[cfg(test)]
+fn clear_before_update() {
+    BEFORE_UPDATE.with(|slot| slot.set(None));
+}
+
+fn fire_before_update() {
+    #[cfg(test)]
+    {
+        let hook = BEFORE_UPDATE.with(|slot| slot.take());
         if let Some(hook) = hook {
             hook();
         }

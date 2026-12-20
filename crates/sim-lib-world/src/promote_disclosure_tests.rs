@@ -501,6 +501,9 @@ fn refuse(fix: &Fixture, reason: &str) {
     assert!(!fix.root.join("started").exists());
 }
 
+#[path = "promote_disclosure_cas_tests.rs"]
+mod cas;
+
 fn disclose(root: &Path) -> Datum {
     let lib = WorldCommandLib::new().expect("world command");
     let root = root.display().to_string();
