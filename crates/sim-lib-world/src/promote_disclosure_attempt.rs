@@ -6,8 +6,9 @@
 //! One ref-update attempt stored beside its disclosure.
 //!
 //! The file names the destination, the admitted id, and the candidate.
-//! A confirmed outcome removes it. A lost status leaves it, and any
-//! later disclosure that finds it reports no effect and writes nothing.
+//! A recorded start or a confirmed refusal removes it. A lost status
+//! or a missing start file leaves it, and a later disclosure that
+//! finds it reports no effect and writes nothing.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

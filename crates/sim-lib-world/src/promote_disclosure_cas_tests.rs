@@ -155,18 +155,27 @@ fn a_start_failure_after_the_update_keeps_the_candidate() {
     assert_eq!(number(fields, "starts"), 0);
     assert!(!super::super::git_scan::destination_was_read());
     assert_eq!(super::super::git_scan::update_spawns(), 1);
-    assert!(!fix.root.join("attempt").exists());
+    let attempt = format!("refs/heads/trunk\n{older}\n{head}\n");
+    assert_eq!(
+        std::fs::read_to_string(fix.root.join("attempt")).unwrap(),
+        attempt
+    );
     assert!(!fix.root.join("started").exists());
     assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    git(&bare, &["update-ref", "refs/heads/trunk", &older]);
     super::super::arm_before_update(note_update);
     let again = disclose(&fix.root);
     let gap = rows(&again, "world/promote-disclose-gap-v1");
-    assert_eq!(text(gap, "reason"), "changed-destination");
-    assert_eq!(number(gap, "effects"), 0);
+    assert_eq!(text(gap, "reason"), "unresolved-disclosure");
+    assert!(!effects_present(gap));
     assert_eq!(number(gap, "starts"), 0);
     assert!(!UPDATE_REACHED.with(|slot| slot.get()));
     assert!(!fix.root.join("started").exists());
-    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert_eq!(
+        std::fs::read_to_string(fix.root.join("attempt")).unwrap(),
+        attempt
+    );
+    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
     super::super::clear_before_update();
 }
 
@@ -309,6 +318,48 @@ fn a_rival_moves_the_admitted_id_to_the_candidate() {
     assert!(!fix.root.join("started").exists());
     assert!(!fix.root.join("attempt").exists());
     assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+}
+
+#[test]
+fn a_signaled_child_after_a_move_does_not_replay() {
+    let _lost = ClearLost;
+    let _advance = ClearAdvance;
+    let (fix, bare, older) = with_remote("remote-signal");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(older, head);
+    ADVANCE.with(|slot| *slot.borrow_mut() = Some((bare.clone(), head.clone())));
+    super::super::arm_before_update(advance_remote);
+    super::super::git_scan::arm_signal_child();
+    let record = disclose(&fix.root);
+    let gap = rows(&record, "world/promote-disclose-gap-v1");
+    assert_eq!(text(gap, "reason"), "unresolved-disclosure");
+    assert!(!effects_present(gap));
+    assert_eq!(number(gap, "starts"), 0);
+    assert_eq!(number(gap, "subprocesses"), 0);
+    assert!(super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
+    let attempt = format!("refs/heads/trunk\n{older}\n{head}\n");
+    assert_eq!(
+        std::fs::read_to_string(fix.root.join("attempt")).unwrap(),
+        attempt
+    );
+    assert!(!fix.root.join("started").exists());
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    git(&bare, &["update-ref", "refs/heads/trunk", &older]);
+    UPDATE_REACHED.with(|slot| slot.set(false));
+    super::super::arm_before_update(note_update);
+    let again = disclose(&fix.root);
+    let held = rows(&again, "world/promote-disclose-gap-v1");
+    assert_eq!(text(held, "reason"), "unresolved-disclosure");
+    assert!(!effects_present(held));
+    assert_eq!(number(held, "starts"), 0);
+    assert!(!UPDATE_REACHED.with(|slot| slot.get()));
+    assert!(!fix.root.join("started").exists());
+    assert_eq!(
+        std::fs::read_to_string(fix.root.join("attempt")).unwrap(),
+        attempt
+    );
+    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
 }
 
 #[test]

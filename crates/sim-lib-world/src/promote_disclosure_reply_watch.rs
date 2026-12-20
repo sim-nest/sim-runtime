@@ -7,7 +7,8 @@
 //!
 //! A blocked spawn never starts the process. A lost wait or abnormal
 //! exit is observed only after that process has been waited on. A
-//! following destination read does not decide the receipt.
+//! signaled child is killed after spawn, so wait itself returns that
+//! signal. A following destination read does not decide the receipt.
 
 use std::cell::Cell;
 
@@ -16,6 +17,7 @@ enum Lost {
     Spawn,
     Wait,
     Abnormal,
+    Signal,
 }
 
 std::thread_local! {
@@ -47,6 +49,15 @@ pub(super) fn take_lost_status() -> bool {
     )
 }
 
+pub(super) fn take_signal() -> bool {
+    if LOST.with(|slot| slot.get()) == Some(Lost::Signal) {
+        LOST.with(|slot| slot.set(None));
+        true
+    } else {
+        false
+    }
+}
+
 pub(super) fn note_spawn() {
     SPAWNS.with(|slot| slot.set(slot.get().saturating_add(1)));
 }
@@ -69,6 +80,10 @@ pub(in super::super) fn arm_lose_wait() {
 
 pub(in super::super) fn arm_lose_exit() {
     LOST.with(|slot| slot.set(Some(Lost::Abnormal)));
+}
+
+pub(in super::super) fn arm_signal_child() {
+    LOST.with(|slot| slot.set(Some(Lost::Signal)));
 }
 
 pub(in super::super) fn arm_hide_destination() {

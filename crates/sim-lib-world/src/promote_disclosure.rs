@@ -5,9 +5,9 @@
 
 //! Disclosure decision for one outward promote.
 //!
-//! A confirmed update is one effect and writes the start file. A
-//! confirmed refusal writes nothing. A lost status keeps its attempt,
-//! reports no effect, and authorizes no later update or start.
+//! A confirmed update is one effect and keeps its attempt until the
+//! start file is recorded. A confirmed refusal writes nothing. A lost
+//! status keeps its attempt and authorizes no later update or start.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -384,6 +384,7 @@ fn ref_ok(name: &str) -> bool {
 
 fn finish(root: &Path, wrote: bool) -> Datum {
     if write_start(&root.join("started")) {
+        attempt::release(root);
         allowed()
     } else if wrote {
         moved("unchecked-disclosure")

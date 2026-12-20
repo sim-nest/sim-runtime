@@ -96,8 +96,9 @@ pub(super) enum RemoteWrite {
 ///
 /// The candidate must contain the admitted commit. The ref command
 /// receives that admitted id. A confirmed success is one landed update
-/// and does not read the destination. A confirmed refusal leaves the
-/// current tip in place and is not a landed update. A lost status keeps
+/// and does not read the destination. Its attempt stays until the start
+/// file is recorded. A confirmed refusal leaves the current tip in place
+/// and is not a landed update. A lost status, including a signal, keeps
 /// the attempt and does not decide from that tip. The child starts only
 /// after that attempt is stored. A failed store does not start the child.
 pub(super) fn update_remote(root: &Path, binding: &Binding) -> RemoteWrite {
@@ -163,6 +164,18 @@ fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Sp
     if !super::attempt::hold(root, &binding.destination, expect, &binding.candidate) {
         return Spawned::No;
     }
+    #[cfg(test)]
+    let signal = reply_watch::take_signal();
+    #[cfg(test)]
+    let command = if signal {
+        let Some(waiting) = signal_wait(path) else {
+            super::attempt::release(root);
+            return Spawned::No;
+        };
+        waiting
+    } else {
+        command
+    };
     let child = match spawn_ref(command) {
         Ok(child) => child,
         Err(()) => {
@@ -170,17 +183,37 @@ fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Sp
             return Spawned::No;
         }
     };
+    #[cfg(test)]
+    let child = signaled(child, signal);
     match classify(child) {
-        Reply::Success => {
-            super::attempt::release(root);
-            Spawned::Confirmed
-        }
+        Reply::Success => Spawned::Confirmed,
         Reply::Refused => {
             super::attempt::release(root);
             Spawned::Refused
         }
         Reply::Unknown => Spawned::Unknown,
     }
+}
+
+/// The ref command exits before a later kill can be its status. This
+/// child waits on stdin so `classify` observes the signal.
+#[cfg(test)]
+fn signal_wait(path: &Path) -> Option<Command> {
+    let mut waiting = git(path)?;
+    waiting
+        .args(["update-ref", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    Some(waiting)
+}
+
+#[cfg(test)]
+fn signaled(mut child: Child, signal: bool) -> Child {
+    if signal {
+        let _ = child.kill();
+    }
+    child
 }
 
 fn refused_tip(path: &Path, destination: &str, expect: &str) -> RemoteWrite {
@@ -223,6 +256,8 @@ fn classify(mut child: Child) -> Reply {
     }
     match waited {
         Ok(status) if status.success() => Reply::Success,
+        // A signal has no exit code, so the update's effect is unknown.
+        Ok(status) if status.code().is_none() => Reply::Unknown,
         Ok(_) => Reply::Refused,
         Err(_) => Reply::Unknown,
     }
@@ -464,7 +499,7 @@ mod reply_watch;
 #[cfg(test)]
 pub(super) use reply_watch::{
     arm_after_lost, arm_block_spawn, arm_hide_destination, arm_lose_exit, arm_lose_wait,
-    clear_lost_reply, destination_was_read, update_spawns,
+    arm_signal_child, clear_lost_reply, destination_was_read, update_spawns,
 };
 
 fn git(repo: &Path) -> Option<Command> {
