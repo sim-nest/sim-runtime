@@ -75,6 +75,8 @@ struct Export {
     linux: bool,
     packages: Vec<Package>,
     project: String,
+    /// Checkout head the landing must observe, when the export names one.
+    head: Option<String>,
     inputs: Vec<Row>,
     /// Sorted `package name version origin` rows, joined by `; `.
     ///
@@ -397,6 +399,7 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
     }
     let mut packages = Vec::new();
     let mut project = None;
+    let mut head = None;
     let mut inputs = Vec::new();
     let mut closure_rows = Vec::new();
     let mut linux = false;
@@ -425,6 +428,13 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
                     return Err(Stop::Gap("bad-record"));
                 }
                 project = Some(name.to_owned());
+            }
+            Some("head") => {
+                let name = require_token(fields.next())?;
+                if fields.next().is_some() || head.is_some() || !object_head(name) {
+                    return Err(Stop::Gap("bad-record"));
+                }
+                head = Some(name.to_owned());
             }
             Some("branch") => return Err(Stop::Gap("private-branch")),
             Some("linux") => {
@@ -470,9 +480,17 @@ fn parse_export(text: &str) -> Result<Export, Stop> {
         linux,
         packages,
         project,
+        head,
         inputs,
         closure,
     })
+}
+
+fn object_head(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn parse_change(text: &str) -> Result<Change, Stop> {

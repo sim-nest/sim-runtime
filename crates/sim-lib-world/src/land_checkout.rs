@@ -117,8 +117,11 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 /// Lands `root` and, when `change` is set, records that committed original.
 ///
 /// An open succession admits the named id only when that succession's
-/// project, selector, and observed edit authorize this postimage. A different
-/// id, selector, edit, or an unreadable succession returns before observation.
+/// project, selector, and observed edit authorize this postimage. When that
+/// succession names a base head, the observed checkout head must be the head
+/// captured with that edit. A later read of the succession does not replace
+/// it. A different id, selector, edit, or an unreadable succession
+/// returns before observation.
 /// Omitting the id returns before observation when the succession is
 /// unreadable or selected and does not authorize this postimage. A disputed
 /// log, and a present log with no succession row, keep the omitted checkout
@@ -132,11 +135,18 @@ pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, Wor
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
-    if let Some(reason) = crate::completion::admit_checkout(&postimage, change) {
-        return gap("", reason, "", 0);
-    }
+    let expected = match crate::completion::admit_intent(&postimage, change) {
+        crate::completion::CheckoutIntent::Stop(reason) => return gap("", reason, "", 0),
+        crate::completion::CheckoutIntent::Carry(head) => head,
+    };
     match observe(Path::new(root)) {
-        Ok(mut seen) => apply(&mut seen, &postimage, change),
+        Ok(mut seen) => {
+            fd::fire(Path::new(root), fd::Interval::BeforeHead);
+            if expected.as_deref().is_some_and(|head| head != seen.head) {
+                return gap(&seen.head, "foreign-head", &seen.head, 0);
+            }
+            apply(&mut seen, &postimage, change)
+        }
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
         Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),

@@ -24,6 +24,9 @@ mod drive;
 #[path = "land_memory.rs"]
 mod memory;
 
+#[cfg(test)]
+pub(crate) use drive::intent_token;
+
 /// The change id the foreign postimage accepts.
 #[cfg(test)]
 pub(crate) fn accepted_change() -> Option<String> {

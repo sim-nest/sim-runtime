@@ -12,7 +12,9 @@
 //! foreign postimage. A present log with no succession row refuses a named
 //! id before the write, and the omitted id keeps that checkout. A succession
 //! that names a project admits that change only when its selector and
-//! observed edit authorize the postimage. A succession that names no project
+//! observed edit authorize the postimage. A succession that names one base
+//! head admits that landing only when the checkout head and both landing
+//! records name it. A succession that names no project
 //! does not claim an edit, so the change id remains the original. The named
 //! checkout still refuses before writing unless the live succession
 //! authorizes the postimage. Omitting the change id still refuses an
@@ -52,10 +54,12 @@ pub(super) fn support_named_landing(
         return;
     };
     let authorized = edit_authorization(succession);
+    let base = base_head_of_rows(succession);
     let matched = super::pair(land, "world/land-checkout-v1").is_some_and(|[first, second]| {
         owns(first, &selected)
             && owns(second, &selected)
             && postimage_authorized(&authorized, first, second)
+            && base_head_matches(&base, first, second)
     });
     if !matched {
         gaps.push(CompletionGap {
@@ -69,30 +73,134 @@ fn owns(fields: &[(Symbol, Datum)], selected: &str) -> bool {
     super::string_field(fields, "change").as_deref() == Some(selected)
 }
 
-/// Why a checkout must return before observation, if it must.
+/// The edit decision and the base head from one succession read.
+pub(crate) enum CheckoutIntent {
+    /// Return this reason before observation.
+    Stop(&'static str),
+    /// Admit the edit. `Some` is the head the checkout must show.
+    Carry(Option<String>),
+}
+
+/// Reads the succession once and binds the edit to that base head.
 ///
-/// `None` admits the write. Absence still admits [`crate::land::bound_change`]
-/// when the caller names that id. A present log with no succession row, or
-/// one that names no single change, keeps the omitted checkout and refuses a
-/// named id. An unreadable succession, or a selected succession that does not
-/// authorize the postimage, still refuses.
-pub(crate) fn admit_checkout(postimage: &[u8], change: Option<&str>) -> Option<&'static str> {
+/// Absence still admits [`crate::land::bound_change`] when the caller names
+/// that id, and carries no head. A present log with no succession row, or a
+/// disputed log, keeps the omitted checkout and refuses a named id. A
+/// selected log admits the edit only when its project, selector, and
+/// observed edit authorize the postimage. The carry then holds the base head
+/// named by that same log. A disputed base head stops. A log that names no
+/// base head carries none.
+pub(crate) fn admit_intent(postimage: &[u8], change: Option<&str>) -> CheckoutIntent {
     use crate::stage_one::{SuccessionRead, read_succession_state};
     match read_succession_state() {
-        SuccessionRead::Unreadable => Some("unreadable-succession"),
-        SuccessionRead::Absent => named_bound(postimage, change),
-        SuccessionRead::Present(log) => match landing_change(&log) {
-            LandingChange::Disputed | LandingChange::Unselected if change.is_none() => None,
-            LandingChange::Disputed | LandingChange::Unselected => Some("unrelated-change"),
-            LandingChange::Selected(found) if change.is_some_and(|id| id != found) => {
-                Some("unrelated-change")
-            }
-            LandingChange::Selected(_) => match authorized_bytes_of_log(&log) {
-                Some(bytes) if bytes == postimage => None,
-                _ => Some("unauthorized-edit"),
-            },
+        SuccessionRead::Unreadable => CheckoutIntent::Stop("unreadable-succession"),
+        SuccessionRead::Absent => match named_bound(postimage, change) {
+            Some(reason) => CheckoutIntent::Stop(reason),
+            None => CheckoutIntent::Carry(None),
+        },
+        SuccessionRead::Present(log) => intent_of_log(&log, postimage, change),
+    }
+}
+
+fn intent_of_log(log: &str, postimage: &[u8], change: Option<&str>) -> CheckoutIntent {
+    let Ok(bundle) = super::native_bundle_from_log(log) else {
+        return named_stop(change);
+    };
+    let Ok(rows) = succession_rows(&bundle) else {
+        return named_stop(change);
+    };
+    match change_of_rows(&rows) {
+        LandingChange::Disputed | LandingChange::Unselected if change.is_none() => {
+            CheckoutIntent::Carry(None)
+        }
+        LandingChange::Disputed | LandingChange::Unselected => {
+            CheckoutIntent::Stop("unrelated-change")
+        }
+        LandingChange::Selected(found) if change.is_some_and(|id| id != found) => {
+            CheckoutIntent::Stop("unrelated-change")
+        }
+        LandingChange::Selected(_) => match edit_authorization(&rows) {
+            EditAuthorization::Bytes(bytes) if bytes.as_slice() == postimage => carried_head(&rows),
+            _ => CheckoutIntent::Stop("unauthorized-edit"),
         },
     }
+}
+
+fn named_stop(change: Option<&str>) -> CheckoutIntent {
+    if change.is_none() {
+        CheckoutIntent::Carry(None)
+    } else {
+        CheckoutIntent::Stop("unrelated-change")
+    }
+}
+
+fn carried_head(rows: &[&Datum]) -> CheckoutIntent {
+    match base_head_of_rows(rows) {
+        BaseHead::Absent => CheckoutIntent::Carry(None),
+        BaseHead::One(head) => CheckoutIntent::Carry(Some(head)),
+        BaseHead::Disputed => CheckoutIntent::Stop("foreign-head"),
+    }
+}
+
+enum BaseHead {
+    Absent,
+    One(String),
+    Disputed,
+}
+
+fn base_head_of_rows(rows: &[&Datum]) -> BaseHead {
+    let mut found = None;
+    let mut named = 0usize;
+    let mut succession = 0usize;
+    for record in rows {
+        let Datum::Node { tag, fields } = record else {
+            continue;
+        };
+        if tag.as_qualified_str() != "world/succession-v1" {
+            continue;
+        }
+        succession += 1;
+        match super::string_field(fields, "base-head") {
+            Some(head) if object_head(&head) => {
+                if found.as_ref().is_some_and(|have| have != &head) {
+                    return BaseHead::Disputed;
+                }
+                found = Some(head);
+                named += 1;
+            }
+            Some(_) => return BaseHead::Disputed,
+            None => {}
+        }
+    }
+    if named == 0 {
+        return BaseHead::Absent;
+    }
+    if named != succession {
+        return BaseHead::Disputed;
+    }
+    match found {
+        Some(head) => BaseHead::One(head),
+        None => BaseHead::Absent,
+    }
+}
+
+fn base_head_matches(
+    base: &BaseHead,
+    first: &[(Symbol, Datum)],
+    second: &[(Symbol, Datum)],
+) -> bool {
+    let BaseHead::One(expected) = base else {
+        return matches!(base, BaseHead::Absent);
+    };
+    super::string_field(first, "head").as_deref() == Some(expected.as_str())
+        && super::string_field(second, "head").as_deref() == Some(expected.as_str())
+}
+
+fn object_head(value: &str) -> bool {
+    matches!(value.len(), 40 | 64)
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn named_bound(postimage: &[u8], change: Option<&str>) -> Option<&'static str> {
@@ -104,15 +212,6 @@ fn bound_or_unrelated(postimage: &[u8], id: &str) -> Option<&'static str> {
         None
     } else {
         Some("unrelated-change")
-    }
-}
-
-fn authorized_bytes_of_log(log: &str) -> Option<Vec<u8>> {
-    let bundle = super::native_bundle_from_log(log).ok()?;
-    let rows = succession_rows(&bundle).ok()?;
-    match edit_authorization(&rows) {
-        EditAuthorization::Bytes(bytes) => Some(bytes),
-        EditAuthorization::Unclaimed | EditAuthorization::Refused => None,
     }
 }
 
@@ -415,6 +514,7 @@ pub(crate) enum LandingChange {
 }
 
 /// The change id named by `log`, using the succession bundle's own rows.
+#[cfg(test)]
 pub(crate) fn landing_change(log: &str) -> LandingChange {
     let Ok(bundle) = super::native_bundle_from_log(log) else {
         return LandingChange::Disputed;
@@ -422,6 +522,10 @@ pub(crate) fn landing_change(log: &str) -> LandingChange {
     let Ok(rows) = succession_rows(&bundle) else {
         return LandingChange::Disputed;
     };
+    change_of_rows(&rows)
+}
+
+fn change_of_rows(rows: &[&Datum]) -> LandingChange {
     if rows.is_empty() {
         return LandingChange::Unselected;
     }
