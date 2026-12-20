@@ -117,11 +117,13 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 /// Lands `root` and, when `change` is set, records that committed original.
 ///
 /// An open succession admits the named id only when that succession's
-/// project, selector, and observed edit authorize this postimage. When that
-/// succession names a base head, the observed checkout head must be the head
-/// captured with that edit. A later read of the succession does not replace
-/// it. A different id, selector, edit, or an unreadable succession
-/// returns before observation.
+/// project, selector, and observed edit authorize a performed postimage.
+/// The named checkout writes that postimage. An omitted id still writes
+/// the foreign postimage, and only when the succession authorizes it.
+/// When that succession names a base head, the observed checkout head must
+/// be the head captured with that edit. A later read of the succession does
+/// not replace it. A different id, selector, edit, or an unreadable
+/// succession returns before observation.
 /// Omitting the id returns before observation when the succession is
 /// unreadable or selected and does not authorize this postimage. A disputed
 /// log, and a present log with no succession row, keep the omitted checkout
@@ -131,13 +133,15 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 /// # Errors
 /// Returns an error when the record cannot be represented.
 pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, WorldError> {
-    let postimage = match drive::foreign_postimage() {
+    let candidate = match drive::foreign_postimage() {
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
-    let expected = match crate::completion::admit_intent(&postimage, change) {
+    let (expected, postimage) = match crate::completion::admit_intent(&candidate, change) {
         crate::completion::CheckoutIntent::Stop(reason) => return gap("", reason, "", 0),
-        crate::completion::CheckoutIntent::Carry(head) => head,
+        crate::completion::CheckoutIntent::Carry(carried) => {
+            (carried.head, carried.postimage.unwrap_or(candidate))
+        }
     };
     match observe(Path::new(root)) {
         Ok(mut seen) => {

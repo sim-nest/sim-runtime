@@ -7,7 +7,9 @@
 //!
 //! Delivery already refuses a replay that names another change. Convergence
 //! and landing use the same rule. Case, counters, and a shared postimage do
-//! not identify which committed original this submission is. When the
+//! not identify which committed original this submission is. The change id
+//! identifies that original, and the first convergence record is the preserve
+//! law. When the
 //! succession file is absent, a landing names the change bound to the
 //! foreign postimage. A present log with no succession row refuses a named
 //! id before the write, and the omitted id keeps that checkout. A succession
@@ -35,8 +37,11 @@ pub(super) fn support_named_convergence(
     let Some(selected) = super::selected_change(succession) else {
         return;
     };
-    let matched = super::pair(converge, "world/converge-v1")
-        .is_some_and(|[first, second]| owns(first, &selected) && owns(second, &selected));
+    let matched = super::pair(converge, "world/converge-v1").is_some_and(|[first, second]| {
+        owns(first, &selected)
+            && owns(second, &selected)
+            && super::string_field(first, "case").as_deref() == Some("preserve")
+    });
     if !matched {
         gaps.push(CompletionGap {
             claim: 7,
@@ -77,8 +82,23 @@ fn owns(fields: &[(Symbol, Datum)], selected: &str) -> bool {
 pub(crate) enum CheckoutIntent {
     /// Return this reason before observation.
     Stop(&'static str),
-    /// Admit the edit. `Some` is the head the checkout must show.
-    Carry(Option<String>),
+    /// Admit the edit.
+    Carry(Carried),
+}
+
+/// Head captured with the edit, and the bytes a named selection authorizes.
+pub(crate) struct Carried {
+    /// `Some` is the head the checkout must show.
+    pub(crate) head: Option<String>,
+    /// `Some` replaces the candidate postimage. `None` keeps the candidate.
+    pub(crate) postimage: Option<Vec<u8>>,
+}
+
+fn open_carry() -> CheckoutIntent {
+    CheckoutIntent::Carry(Carried {
+        head: None,
+        postimage: None,
+    })
 }
 
 /// Reads the succession once and binds the edit to that base head.
@@ -87,16 +107,18 @@ pub(crate) enum CheckoutIntent {
 /// that id, and carries no head. A present log with no succession row, or a
 /// disputed log, keeps the omitted checkout and refuses a named id. A
 /// selected log admits the edit only when its project, selector, and
-/// observed edit authorize the postimage. The carry then holds the base head
-/// named by that same log. A disputed base head stops. A log that names no
-/// base head carries none.
+/// observed edit authorize a performed postimage. A named caller carries
+/// those bytes. An omitted caller carries them only when they are the
+/// candidate postimage. The carry then holds the base head named by that
+/// same log. A disputed base head stops. A log that names no base head
+/// carries none.
 pub(crate) fn admit_intent(postimage: &[u8], change: Option<&str>) -> CheckoutIntent {
     use crate::stage_one::{SuccessionRead, read_succession_state};
     match read_succession_state() {
         SuccessionRead::Unreadable => CheckoutIntent::Stop("unreadable-succession"),
         SuccessionRead::Absent => match named_bound(postimage, change) {
             Some(reason) => CheckoutIntent::Stop(reason),
-            None => CheckoutIntent::Carry(None),
+            None => open_carry(),
         },
         SuccessionRead::Present(log) => intent_of_log(&log, postimage, change),
     }
@@ -110,9 +132,7 @@ fn intent_of_log(log: &str, postimage: &[u8], change: Option<&str>) -> CheckoutI
         return named_stop(change);
     };
     match change_of_rows(&rows) {
-        LandingChange::Disputed | LandingChange::Unselected if change.is_none() => {
-            CheckoutIntent::Carry(None)
-        }
+        LandingChange::Disputed | LandingChange::Unselected if change.is_none() => open_carry(),
         LandingChange::Disputed | LandingChange::Unselected => {
             CheckoutIntent::Stop("unrelated-change")
         }
@@ -120,7 +140,11 @@ fn intent_of_log(log: &str, postimage: &[u8], change: Option<&str>) -> CheckoutI
             CheckoutIntent::Stop("unrelated-change")
         }
         LandingChange::Selected(_) => match edit_authorization(&rows) {
-            EditAuthorization::Bytes(bytes) if bytes.as_slice() == postimage => carried_head(&rows),
+            EditAuthorization::Bytes(bytes)
+                if change.is_some() || bytes.as_slice() == postimage =>
+            {
+                carried_head(&rows, bytes)
+            }
             _ => CheckoutIntent::Stop("unauthorized-edit"),
         },
     }
@@ -128,18 +152,22 @@ fn intent_of_log(log: &str, postimage: &[u8], change: Option<&str>) -> CheckoutI
 
 fn named_stop(change: Option<&str>) -> CheckoutIntent {
     if change.is_none() {
-        CheckoutIntent::Carry(None)
+        open_carry()
     } else {
         CheckoutIntent::Stop("unrelated-change")
     }
 }
 
-fn carried_head(rows: &[&Datum]) -> CheckoutIntent {
-    match base_head_of_rows(rows) {
-        BaseHead::Absent => CheckoutIntent::Carry(None),
-        BaseHead::One(head) => CheckoutIntent::Carry(Some(head)),
-        BaseHead::Disputed => CheckoutIntent::Stop("foreign-head"),
-    }
+fn carried_head(rows: &[&Datum], postimage: Vec<u8>) -> CheckoutIntent {
+    let head = match base_head_of_rows(rows) {
+        BaseHead::Absent => None,
+        BaseHead::One(head) => Some(head),
+        BaseHead::Disputed => return CheckoutIntent::Stop("foreign-head"),
+    };
+    CheckoutIntent::Carry(Carried {
+        head,
+        postimage: Some(postimage),
+    })
 }
 
 enum BaseHead {

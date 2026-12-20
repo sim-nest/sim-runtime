@@ -37,8 +37,6 @@ impl Fault {
 
 struct Merged {
     law: Law,
-    project: String,
-    selector: String,
     edit: String,
     postimage: Vec<u8>,
 }
@@ -51,25 +49,41 @@ pub(crate) fn foreign_postimage() -> Result<Vec<u8>, Fault> {
     foreign_merged().map(|merged| merged.postimage)
 }
 
-/// The postimage this landing writes when `project`, `selector`, and `edit`
-/// are the selection that produced it. Any other selection is refused.
+/// Postimage bytes for a selection this producer performed.
+///
+/// The performed edits are the two alpha `provider/edit` intents. A project
+/// or selector outside that pair is refused before either intent runs. A
+/// token that matches neither intent is refused after both run.
 pub(crate) fn authorized_postimage(
     project: &str,
     selector: &str,
     edit: &str,
 ) -> Result<Vec<u8>, Fault> {
-    let merged = foreign_merged()?;
-    if merged.project != project || merged.selector != selector || merged.edit != edit {
-        return Err(Fault::Refused);
+    const PERFORMED: &[(&str, &str)] = &[("a\nb\nc\n", "a\nb\nC\n"), ("a\nb\nc\n", "a\nB\nc\n")];
+    for &(original, intended) in PERFORMED {
+        match merge_selection(project, selector, original, intended) {
+            Ok(merged) if merged.edit == edit => return Ok(merged.postimage),
+            Ok(_) => {}
+            Err(fault) => return Err(fault),
+        }
     }
-    Ok(merged.postimage)
+    Err(Fault::Refused)
 }
 
 fn foreign_merged() -> Result<Merged, Fault> {
-    let project = "alpha";
-    let selector = "provider/edit";
-    let original = "a\nb\nc\n";
-    let intended = "a\nb\nC\n";
+    merge_selection("alpha", "provider/edit", "a\nb\nc\n", "a\nb\nC\n")
+}
+
+fn merge_selection(
+    project: &str,
+    selector: &str,
+    original: &str,
+    intended: &str,
+) -> Result<Merged, Fault> {
+    if project != "alpha" || selector != "provider/edit" {
+        return Err(Fault::Refused);
+    }
+    let alpha = original == "a\nb\nc\n" && intended == "a\nb\nC\n";
     let edit = intent_token(original, intended);
     let actor = model::owner("owner/src")?;
     let (mut store, base) = model::seed(project, &[("src/a.txt", original)])?;
@@ -105,24 +119,38 @@ fn foreign_merged() -> Result<Merged, Fault> {
     else {
         return Err(Fault::Bound);
     };
-    let merged = model::file("A\nb\nC\n")?;
     let Some(postimage) = files.get("src/a.txt").and_then(|image| image.bytes.clone()) else {
         return Err(Fault::Bound);
     };
-    if seen != &tip
-        || merged.bytes.as_deref() != Some(postimage.as_slice())
-        || store.tip(project).as_ref() != Some(&tip)
-        || store.image_at(project, &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
-    {
+    let tip_image = model::file("A\nb\nc\n")?;
+    let alpha_image = model::file("A\nb\nC\n")?;
+    if seen != &tip || store.tip(project).as_ref() != Some(&tip) {
         return Err(Fault::Bound);
     }
+    if store.image_at(project, &tip.head, "src/a.txt") != tip_image {
+        return Err(Fault::Bound);
+    }
+    let stored = if alpha {
+        if alpha_image.bytes.as_deref() != Some(postimage.as_slice()) {
+            return Err(Fault::Bound);
+        }
+        alpha_image
+    } else {
+        if tip_image.bytes.as_deref() == Some(postimage.as_slice())
+            || alpha_image.bytes.as_deref() == Some(postimage.as_slice())
+        {
+            return Err(Fault::Bound);
+        }
+        let text = std::str::from_utf8(&postimage).map_err(|_| Fault::Bound)?;
+        model::file(text)?
+    };
     let batch = land_apply(&mut store, &mut cache, &[asked]).map_err(model::refused)?;
     invokes += 1;
     let RepoOutcome::Applied { tip: next, .. } = &batch.outcomes()[0] else {
         return Err(Fault::Bound);
     };
-    if store.image_at(project, &next.head, "src/a.txt") != merged
-        || store.image_at(project, &tip.head, "src/a.txt") != model::file("A\nb\nc\n")?
+    if store.image_at(project, &next.head, "src/a.txt") != stored
+        || store.image_at(project, &tip.head, "src/a.txt") != tip_image
     {
         return Err(Fault::Bound);
     }
@@ -131,8 +159,6 @@ fn foreign_merged() -> Result<Merged, Fault> {
             detail: "would-commit applied kept same 1".to_owned(),
             invokes,
         },
-        project: project.to_owned(),
-        selector: selector.to_owned(),
         edit,
         postimage,
     })
