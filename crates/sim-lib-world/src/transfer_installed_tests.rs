@@ -88,13 +88,14 @@ fn retained_roles_follow_the_installed_occurrence() {
             .to_string()
             .contains("transfer-occurrence")
     );
+    let edit = super::super::drive::intent_token("a\nb\nc\n", "a\nb\nC\n");
     let export = format!(
-        "export world/succession-export-v1\npackage sim-lib-world {} registry\nlinux native\nproject bramble\ninput provider/widget observed widget-body\n",
+        "export world/succession-export-v1\npackage sim-lib-world {} registry\nlinux native\nproject alpha\ninput provider/widget observed widget-body\n",
         env!("CARGO_PKG_VERSION")
     );
     let succession = crate::succeed::run(
         &export,
-        "transfer-check bramble provider/marker observed marker-next",
+        &format!("file-1 alpha provider/edit observed {edit}"),
     )
     .expect("succession");
     let seed = crate::stage_one::publish_succession(&succession).expect("seed log");
