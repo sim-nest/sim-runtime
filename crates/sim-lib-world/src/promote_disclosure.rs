@@ -8,9 +8,9 @@
 //! The sealed binding names the destination, base, candidate, package
 //! bytes, grant, validation, review, audit and forbidden material. When
 //! it also names a remote and the current id of that destination ref,
-//! the command reads the remote before it writes. The command reads the
-//! observations again at the last moment and writes `started` only when
-//! every one of them still matches.
+//! the command reads that ref before the history and package scans and
+//! reads it again immediately before it writes `started`. The start file
+//! is written only when that later read still matches.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -42,9 +42,15 @@ pub(super) fn decide(root: &str) -> Datum {
         return gap("unchecked-disclosure");
     }
     match assess(&root) {
-        Ok(()) => {
+        Ok(binding) => {
             if fs::symlink_metadata(root.join("started")).is_ok() {
                 return gap("unchecked-disclosure");
+            }
+            // The hook runs after the scans. The admitted remote id is
+            // read again immediately before the start file is written.
+            fire_after_observation();
+            if let Err(reason) = git_scan::match_remote(&root, &binding) {
+                return gap(reason);
             }
             if write_start(&root.join("started")) {
                 allowed()
@@ -56,7 +62,7 @@ pub(super) fn decide(root: &str) -> Datum {
     }
 }
 
-fn assess(root: &Path) -> Result<(), &'static str> {
+fn assess(root: &Path) -> Result<Binding, &'static str> {
     let binding = load_binding(root)?;
     let observed = load_observed(root)?;
     compare(&binding, &observed)?;
@@ -65,7 +71,8 @@ fn assess(root: &Path) -> Result<(), &'static str> {
     git_scan::match_git(&repo, &binding)?;
     git_scan::match_remote(root, &binding)?;
     git_scan::history_clear(&repo, &binding)?;
-    git_scan::package_clear(&observed.package, &binding)
+    git_scan::package_clear(&observed.package, &binding)?;
+    Ok(binding)
 }
 
 struct Binding {
@@ -387,6 +394,31 @@ fn gap(reason: &'static str) -> Datum {
             (Symbol::new("starts"), query::count_datum(0)),
             (Symbol::new("subprocesses"), query::count_datum(0)),
         ],
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_OBSERVATION: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn arm_after_observation(hook: fn()) {
+    AFTER_OBSERVATION.with(|slot| slot.set(Some(hook)));
+}
+
+#[cfg(test)]
+fn clear_after_observation() {
+    AFTER_OBSERVATION.with(|slot| slot.set(None));
+}
+
+fn fire_after_observation() {
+    #[cfg(test)]
+    {
+        let hook = AFTER_OBSERVATION.with(|slot| slot.take());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 

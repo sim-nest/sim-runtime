@@ -454,6 +454,44 @@ fn an_unreadable_remote_does_not_start() {
     refuse(&fix, "unchecked-disclosure");
 }
 
+std::thread_local! {
+    static SHIFT: std::cell::RefCell<Option<(PathBuf, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn shift_remote() {
+    let moved = SHIFT.with(|slot| slot.borrow_mut().take());
+    let Some((bare, oid)) = moved else {
+        return;
+    };
+    git(&bare, &["update-ref", "refs/heads/trunk", &oid]);
+}
+
+struct Disarm;
+
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        super::clear_after_observation();
+        SHIFT.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn a_remote_that_moves_after_the_first_read_does_not_start() {
+    let _disarm = Disarm;
+    let (fix, bare, expect) = with_remote("remote-after-read");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(head, expect);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), expect);
+    SHIFT.with(|slot| {
+        *slot.borrow_mut() = Some((bare.clone(), head.clone()));
+    });
+    super::arm_after_observation(shift_remote);
+    refuse(&fix, "changed-destination");
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert!(!fix.root.join("started").exists());
+}
+
 fn refuse(fix: &Fixture, reason: &str) {
     let record = disclose(&fix.root);
     let fields = rows(&record, "world/promote-disclose-gap-v1");
