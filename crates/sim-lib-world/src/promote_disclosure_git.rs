@@ -98,7 +98,8 @@ pub(super) enum RemoteWrite {
 /// receives that admitted id. A confirmed success is one landed update
 /// and does not read the destination. A confirmed refusal leaves the
 /// current tip in place and is not a landed update. A lost status keeps
-/// the attempt and does not decide from that tip.
+/// the attempt and does not decide from that tip. The child starts only
+/// after that attempt is stored. A failed store does not start the child.
 pub(super) fn update_remote(root: &Path, binding: &Binding) -> RemoteWrite {
     #[cfg(test)]
     reply_watch::reset();
@@ -159,11 +160,16 @@ fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Sp
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if !super::attempt::hold(root, &binding.destination, expect, &binding.candidate) {
+        return Spawned::No;
+    }
     let child = match spawn_ref(command) {
         Ok(child) => child,
-        Err(()) => return Spawned::No,
+        Err(()) => {
+            super::attempt::release(root);
+            return Spawned::No;
+        }
     };
-    let _ = super::attempt::hold(root, &binding.destination, expect, &binding.candidate);
     match classify(child) {
         Reply::Success => {
             super::attempt::release(root);

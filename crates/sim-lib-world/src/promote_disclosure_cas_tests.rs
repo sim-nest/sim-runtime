@@ -3,6 +3,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,6 +15,7 @@ std::thread_local! {
     static SHIFT: std::cell::RefCell<Option<(PathBuf, String)>> =
         const { std::cell::RefCell::new(None) };
     static UPDATE_REACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FREEZE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 fn ancestor(repo: &std::path::Path, older: &str, newer: &str) -> bool {
@@ -323,6 +325,47 @@ fn a_blocked_spawn_leaves_both_refs() {
     assert_eq!(rev(&bare, "refs/heads/trunk"), older);
     assert_eq!(rev(&bare, "refs/heads/other"), older);
     assert_ne!(older, head);
+}
+
+fn freeze_root() {
+    let root = FREEZE.with(|slot| slot.borrow().clone());
+    let Some(root) = root else {
+        return;
+    };
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).expect("freeze");
+}
+
+struct ClearFreeze;
+
+impl Drop for ClearFreeze {
+    fn drop(&mut self) {
+        super::super::clear_before_update();
+        if let Some(root) = FREEZE.with(|slot| slot.borrow_mut().take()) {
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+#[test]
+fn an_unstored_attempt_does_not_spawn() {
+    let _clear = ClearFreeze;
+    let (fix, bare, older) = with_remote("remote-unstored");
+    let head = rev(&fix.repo(), "HEAD");
+    FREEZE.with(|slot| *slot.borrow_mut() = Some(fix.root.clone()));
+    super::super::arm_before_update(freeze_root);
+    refuse(&fix, "unchecked-disclosure");
+    assert!(!super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 0);
+    assert!(!fix.root.join("attempt").exists());
+    assert!(!fix.root.join("started").exists());
+    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
+    std::fs::set_permissions(&fix.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let record = disclose(&fix.root);
+    let fields = rows(&record, "world/promote-disclose-v1");
+    assert_eq!(number(fields, "effects"), 1);
+    assert_eq!(number(fields, "starts"), 1);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert!(!fix.root.join("attempt").exists());
 }
 
 #[test]
