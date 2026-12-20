@@ -252,6 +252,45 @@ fn an_incompatible_edit_refuses_before_mutation() {
 }
 
 #[test]
+fn a_named_bound_id_on_an_empty_succession_refuses_before_observation() {
+    let postimage =
+        super::super::drive::foreign_postimage().unwrap_or_else(|_| panic!("postimage"));
+    let bound = super::super::bound_change(&postimage);
+    let _hold = Hold::open();
+    assert!(crate::stage_one::begin_succession());
+    let text = crate::stage_one::note_records_if_open(&[])
+        .expect("header")
+        .expect("the open log writes its header");
+    match crate::completion::landing_change(&text) {
+        crate::completion::LandingChange::Unselected => {}
+        other => panic!("an empty succession named a change: {other:?}"),
+    }
+    let adverse = super::repo("empty-named");
+    super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
+    let refused = super::dispatch(&[
+        "sim",
+        "land",
+        "checkout",
+        &adverse.display().to_string(),
+        &bound,
+    ]);
+    assert_eq!(super::tag(&refused), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&refused, "reason"), "unrelated-change");
+    assert_eq!(super::text(&refused, "head"), "");
+    assert_eq!(super::number(&refused, "writes"), 0);
+    assert_eq!(fs::read(adverse.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    super::retire(&adverse);
+    let kept = super::repo("empty-omitted");
+    super::write(&kept, "src/a.txt", b"A\nb\nc\n");
+    let landed = super::dispatch(&["sim", "land", "checkout", &kept.display().to_string()]);
+    assert_eq!(super::tag(&landed), "world/land-checkout-v1");
+    assert_eq!(super::text(&landed, "reason"), "landed");
+    assert_eq!(super::number(&landed, "writes"), 1);
+    assert_eq!(fs::read(kept.join("src/a.txt")).unwrap(), postimage);
+    super::retire(&kept);
+}
+
+#[test]
 fn an_unreadable_succession_refuses_before_mutation() {
     use std::os::unix::fs::PermissionsExt;
 

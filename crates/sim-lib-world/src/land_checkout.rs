@@ -121,10 +121,9 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 /// id, selector, edit, or an unreadable succession returns before observation.
 /// Omitting the id returns before observation when the succession is
 /// unreadable or selected and does not authorize this postimage. A disputed
-/// log names no single change, so the omitted id keeps the historical
-/// checkout, while a named id on that log returns before observation. With
-/// no succession, the admitted original is [`bound_change`] of this
-/// postimage.
+/// log, and a present log with no succession row, keep the omitted checkout
+/// and return a named id before observation. With no succession file, the
+/// admitted original is [`bound_change`] of this postimage.
 ///
 /// # Errors
 /// Returns an error when the record cannot be represented.

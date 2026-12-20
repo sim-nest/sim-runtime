@@ -7,16 +7,17 @@
 //!
 //! Delivery already refuses a replay that names another change. Convergence
 //! and landing use the same rule. Case, counters, and a shared postimage do
-//! not identify which committed original this submission is. When no
-//! succession change is selected, a landing names the change bound to the
-//! foreign postimage. A succession that names a project admits that change
-//! only when its selector and observed edit authorize the postimage. A
-//! succession that names no project does not claim an edit, so the change id
-//! remains the original. The named checkout still refuses before writing
-//! unless the live succession authorizes the postimage. Omitting the change
-//! id still refuses an unreadable succession and a selected succession that
-//! does not authorize the postimage. A log that names no single change keeps
-//! the historical checkout. An empty native replay
+//! not identify which committed original this submission is. When the
+//! succession file is absent, a landing names the change bound to the
+//! foreign postimage. A present log with no succession row refuses a named
+//! id before the write, and the omitted id keeps that checkout. A succession
+//! that names a project admits that change only when its selector and
+//! observed edit authorize the postimage. A succession that names no project
+//! does not claim an edit, so the change id remains the original. The named
+//! checkout still refuses before writing unless the live succession
+//! authorizes the postimage. Omitting the change id still refuses an
+//! unreadable succession and a selected succession that does not authorize
+//! the postimage. A disputed log keeps the omitted checkout. An empty native replay
 //! does not fulfill a required delivery, and a fixed recovery row does not
 //! supply the missing observation.
 
@@ -71,18 +72,18 @@ fn owns(fields: &[(Symbol, Datum)], selected: &str) -> bool {
 /// Why a checkout must return before observation, if it must.
 ///
 /// `None` admits the write. Absence still admits [`crate::land::bound_change`]
-/// when the caller names that id. An omitted id keeps that historical checkout
-/// when the log names no single change, and still refuses an unreadable
-/// succession or a selected succession that does not authorize the postimage.
+/// when the caller names that id. A present log with no succession row, or
+/// one that names no single change, keeps the omitted checkout and refuses a
+/// named id. An unreadable succession, or a selected succession that does not
+/// authorize the postimage, still refuses.
 pub(crate) fn admit_checkout(postimage: &[u8], change: Option<&str>) -> Option<&'static str> {
     use crate::stage_one::{SuccessionRead, read_succession_state};
     match read_succession_state() {
         SuccessionRead::Unreadable => Some("unreadable-succession"),
         SuccessionRead::Absent => named_bound(postimage, change),
         SuccessionRead::Present(log) => match landing_change(&log) {
-            LandingChange::Disputed if change.is_none() => None,
-            LandingChange::Disputed => Some("unrelated-change"),
-            LandingChange::Unselected => named_bound(postimage, change),
+            LandingChange::Disputed | LandingChange::Unselected if change.is_none() => None,
+            LandingChange::Disputed | LandingChange::Unselected => Some("unrelated-change"),
             LandingChange::Selected(found) if change.is_some_and(|id| id != found) => {
                 Some("unrelated-change")
             }
