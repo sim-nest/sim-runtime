@@ -63,7 +63,7 @@ fn assess(root: &Path) -> Result<(), &'static str> {
     require_evidence(&binding, &observed)?;
     let repo = repo_dir(root)?;
     git_scan::match_git(&repo, &binding)?;
-    git_scan::match_remote(&repo, &binding)?;
+    git_scan::match_remote(root, &binding)?;
     git_scan::history_clear(&repo, &binding)?;
     git_scan::package_clear(&observed.package, &binding)
 }

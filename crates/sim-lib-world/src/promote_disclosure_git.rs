@@ -6,11 +6,14 @@
 //! Git and package reads for one disclosure decision.
 //!
 //! History, archive bytes, and a named remote ref are inspected before
-//! any start file is written.
+//! any start file is written. The remote address is read literally.
+//! Configuration from the observed repository is not loaded for that read.
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+use std::fs;
 
 use flate2::read::GzDecoder;
 
@@ -29,7 +32,7 @@ pub(super) fn match_git(repo: &Path, binding: &Binding) -> Result<(), &'static s
     Ok(())
 }
 
-pub(super) fn match_remote(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
+pub(super) fn match_remote(root: &Path, binding: &Binding) -> Result<(), &'static str> {
     let (Some(remote), Some(expect)) = (&binding.remote, &binding.expect) else {
         if binding.remote.is_some() || binding.expect.is_some() {
             return Err("missing-binding");
@@ -39,7 +42,8 @@ pub(super) fn match_remote(repo: &Path, binding: &Binding) -> Result<(), &'stati
     if !super::remote_ok(remote) {
         return Err("missing-binding");
     }
-    let output = git(repo)
+    let git_dir = fresh_git_dir(root)?;
+    let output = literal_git(root, &git_dir)
         .ok_or("unchecked-disclosure")?
         .args([
             "ls-remote",
@@ -48,8 +52,9 @@ pub(super) fn match_remote(repo: &Path, binding: &Binding) -> Result<(), &'stati
             binding.destination.as_str(),
         ])
         .stderr(Stdio::null())
-        .output()
-        .map_err(|_| "unchecked-disclosure")?;
+        .output();
+    let _ = clear_scratch(root, &git_dir);
+    let output = output.map_err(|_| "unchecked-disclosure")?;
     if !output.status.success() {
         return Err("unchecked-disclosure");
     }
@@ -233,6 +238,65 @@ fn rev(repo: &Path, spec: &str) -> Result<String, &'static str> {
     } else {
         Err("unchecked-disclosure")
     }
+}
+
+fn fresh_git_dir(root: &Path) -> Result<std::path::PathBuf, &'static str> {
+    let scratch = root.join("remote-view.git");
+    clear_scratch(root, &scratch)?;
+    fs::create_dir(&scratch).map_err(|_| "unchecked-disclosure")?;
+    fs::create_dir(scratch.join("objects")).map_err(|_| "unchecked-disclosure")?;
+    fs::create_dir(scratch.join("refs")).map_err(|_| "unchecked-disclosure")?;
+    fs::write(scratch.join("HEAD"), b"ref: refs/heads/trunk\n")
+        .map_err(|_| "unchecked-disclosure")?;
+    fs::write(
+        scratch.join("config"),
+        b"[core]\n\trepositoryformatversion = 0\n\tbare = true\n",
+    )
+    .map_err(|_| "unchecked-disclosure")?;
+    Ok(scratch)
+}
+
+fn clear_scratch(root: &Path, scratch: &Path) -> Result<(), &'static str> {
+    match fs::symlink_metadata(scratch) {
+        Ok(meta) => {
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return Err("unchecked-disclosure");
+            }
+            let canonical = fs::canonicalize(scratch).map_err(|_| "unchecked-disclosure")?;
+            if !canonical.starts_with(root)
+                || canonical.file_name().and_then(|name| name.to_str()) != Some("remote-view.git")
+            {
+                return Err("unchecked-disclosure");
+            }
+            fs::remove_dir_all(canonical).map_err(|_| "unchecked-disclosure")?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("unchecked-disclosure"),
+    }
+    Ok(())
+}
+
+fn literal_git(root: &Path, git_dir: &Path) -> Option<Command> {
+    let path = std::env::var_os("PATH")?;
+    let ceiling = root.to_str()?;
+    let git_dir = git_dir.to_str()?;
+    if ceiling.contains(['\n', '\r']) || git_dir.contains(['\n', '\r']) {
+        return None;
+    }
+    let mut command = Command::new("git");
+    command
+        .env_clear()
+        .env("PATH", path)
+        .env("HOME", root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_DIR", git_dir)
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        .current_dir(root);
+    Some(command)
 }
 
 fn git(repo: &Path) -> Option<Command> {

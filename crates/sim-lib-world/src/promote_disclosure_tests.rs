@@ -402,6 +402,50 @@ fn a_remote_name_that_starts_with_a_dash_does_not_start() {
 }
 
 #[test]
+fn a_rewritten_remote_url_does_not_start() {
+    let (fix, real, expect) = with_remote("remote-rewrite");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(head, expect);
+    git(&real, &["update-ref", "refs/heads/trunk", &head]);
+    let evil = fix.root.join("evil.git");
+    let evil_dest = evil.display().to_string();
+    let real_dest = real.display().to_string();
+    git(&fix.repo(), &["clone", "--bare", &real_dest, &evil_dest]);
+    git(&evil, &["update-ref", "refs/heads/trunk", &expect]);
+    git(
+        &fix.repo(),
+        &["config", &format!("url.{evil_dest}.insteadOf"), &real_dest],
+    );
+    assert_eq!(
+        rewritten_id(&fix.repo(), &real_dest),
+        expect,
+        "the adverse config did not redirect"
+    );
+    assert_ne!(rev(&real, "refs/heads/trunk"), expect);
+    refuse(&fix, "changed-destination");
+}
+
+fn rewritten_id(repo: &Path, remote: &str) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-remote", "--end-of-options", remote, "refs/heads/trunk"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
 fn an_unreadable_remote_does_not_start() {
     let fix = trio("remote-unread");
     let expect = rev(&fix.repo(), "HEAD~2");
