@@ -5,12 +5,13 @@
 
 //! Two owner-issued selections stay distinct at the reader.
 //!
-//! Each selection is a succeed row for its own observed edit. The landing
-//! and the convergence come from the loaded commands. Holding one selection
-//! fixed, the other selection's landing refuses `land-original` and its
-//! convergence refuses `converge-original`. Both directions. An invalidate
-//! record for the same id is a different law. An unnamed native read does
-//! not keep the preserve credit.
+//! Each selection is a succeed row for its own observed edit. The submission
+//! carries that row's project, change, and selection. The expected artifact
+//! is the producer postimage of the selection held fixed. The other
+//! selection's landing, or only its postimage, refuses `land-original` and
+//! `support-3`. Only its convergence refuses `converge-original`. Both
+//! directions. An invalidate record for the same id is a different law. An
+//! unnamed native read does not keep the preserve credit.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -60,49 +61,100 @@ fn two_owner_issued_selections_swap_apart() {
     assert_ne!(alpha_id, crate::land::bound_change(&second_image));
     assert_ne!(second_id, crate::land::bound_change(&alpha_image));
     assert_ne!(second_id, crate::land::bound_change(&second_image));
+    let alpha_digest = crate::land::postimage_digest(&alpha_image);
+    let second_digest = crate::land::postimage_digest(&second_image);
+    assert_ne!(alpha_digest, second_digest);
+    let alpha_sentence = issued_sentence(&alpha_token);
+    let second_sentence = issued_sentence(&second_token);
+    assert_eq!(field(&alpha, "selection"), alpha_sentence);
+    assert_eq!(field(&second, "selection"), second_sentence);
 
     let alpha_land = land_published(&alpha, &alpha_id, &alpha_image);
     let second_land = land_published(&second, &second_id, &second_image);
+    assert_eq!(line_field(&alpha_land[0], "postimage-sha256"), alpha_digest);
+    assert_eq!(
+        line_field(&second_land[0], "postimage-sha256"),
+        second_digest
+    );
     let pairs = converge_pairs(&alpha_id, &second_id);
     let alpha_converge = &pairs.preserve[&alpha_id];
     let second_converge = &pairs.preserve[&second_id];
 
-    let alpha_log = submission(&alpha_id, alpha_converge, &alpha_land);
-    let second_log = submission(&second_id, second_converge, &second_land);
-    assert_credit(&judge(&alpha_log));
-    assert_credit(&judge(&second_log));
+    let alpha_log = submission(&alpha_sentence, &alpha_id, alpha_converge, &alpha_land);
+    let second_log = submission(&second_sentence, &second_id, second_converge, &second_land);
+    assert_carried(&alpha_log, &alpha_sentence, &alpha_id);
+    assert_carried(&second_log, &second_sentence, &second_id);
+    assert_credit(&judge(&alpha_log, &alpha_digest, &alpha_sentence));
+    assert_credit(&judge(&second_log, &second_digest, &second_sentence));
     assert_eq!(
-        reason_set(&judge(&submission(&alpha_id, alpha_converge, &second_land))),
-        vec![format!("land-original:{alpha_id}")]
+        reason_set(&judge(
+            &submission(&alpha_sentence, &alpha_id, alpha_converge, &second_land),
+            &alpha_digest,
+            &alpha_sentence,
+        )),
+        vec![format!("land-original:{alpha_id}"), "support-3".to_owned()]
+    );
+    let alpha_edit = postimage_only(&alpha_land, &alpha_digest, &second_digest);
+    assert_eq!(line_field(&alpha_edit[0], "change"), alpha_id);
+    assert_eq!(line_field(&alpha_edit[1], "change"), alpha_id);
+    assert_eq!(
+        line_field(&alpha_edit[0], "postimage-sha256"),
+        second_digest
     );
     assert_eq!(
-        reason_set(&judge(&submission(&alpha_id, second_converge, &alpha_land))),
+        reason_set(&judge(
+            &submission(&alpha_sentence, &alpha_id, alpha_converge, &alpha_edit),
+            &alpha_digest,
+            &alpha_sentence,
+        )),
+        vec![format!("land-original:{alpha_id}"), "support-3".to_owned()]
+    );
+    assert_eq!(
+        reason_set(&judge(
+            &submission(&alpha_sentence, &alpha_id, second_converge, &alpha_land),
+            &alpha_digest,
+            &alpha_sentence,
+        )),
         vec![format!("converge-original:{alpha_id}")]
     );
     assert_eq!(
-        reason_set(&judge(&submission(
-            &second_id,
-            second_converge,
-            &alpha_land
-        ))),
-        vec![format!("land-original:{second_id}")]
+        reason_set(&judge(
+            &submission(&second_sentence, &second_id, second_converge, &alpha_land),
+            &second_digest,
+            &second_sentence,
+        )),
+        vec![format!("land-original:{second_id}"), "support-3".to_owned()]
+    );
+    let second_edit = postimage_only(&second_land, &second_digest, &alpha_digest);
+    assert_eq!(line_field(&second_edit[0], "change"), second_id);
+    assert_eq!(
+        line_field(&second_edit[0], "postimage-sha256"),
+        alpha_digest
     );
     assert_eq!(
-        reason_set(&judge(&submission(
-            &second_id,
-            alpha_converge,
-            &second_land
-        ))),
+        reason_set(&judge(
+            &submission(&second_sentence, &second_id, second_converge, &second_edit),
+            &second_digest,
+            &second_sentence,
+        )),
+        vec![format!("land-original:{second_id}"), "support-3".to_owned()]
+    );
+    assert_eq!(
+        reason_set(&judge(
+            &submission(&second_sentence, &second_id, alpha_converge, &second_land),
+            &second_digest,
+            &second_sentence,
+        )),
         vec![format!("converge-original:{second_id}")]
     );
 
     let invalidated = replace_first(&alpha_log, "#(world/converge-v1 ", &pairs.invalidate);
     assert_eq!(
-        reason_set(&judge(&invalidated)),
+        reason_set(&judge(&invalidated, &alpha_digest, &alpha_sentence)),
         vec![format!("converge-original:{alpha_id}")]
     );
     let unnamed = replace_first(&alpha_log, "#(world/converge-v1 ", &pairs.unnamed);
-    let unnamed_reasons = reason_set(&judge(&unnamed));
+    let unnamed_reasons = reason_set(&judge(&unnamed, &alpha_digest, &alpha_sentence));
     assert!(
         unnamed_reasons
             .iter()
@@ -175,13 +227,42 @@ fn land_checkout(root: &Path, id: &str, postimage: &[u8]) -> [String; 2] {
     ]
 }
 
-fn submission(change: &str, converge: &[String; 2], land: &[String; 2]) -> String {
+fn issued_sentence(token: &str) -> String {
+    format!("file-1 alpha provider/edit observed {token}")
+}
+
+fn submission(sentence: &str, change: &str, converge: &[String; 2], land: &[String; 2]) -> String {
     let mut log = super::super::linux_native_tests::succession_log(true);
     let fixture = first_field(&log, "#(world/succession-v1 ", "change-id");
     assert_ne!(fixture, change, "the fixture already is this original");
     log = log.replace(&fixture, change);
+    let fixture_selection = "drift9a bramble provider/marker observed marker-next";
+    assert!(log.contains(fixture_selection));
+    log = log.replace(fixture_selection, sentence);
+    log = log.replace("(change \"drift9a\")", "(change \"file-1\")");
+    log = log.replace("(recovered \"drift9a\")", "(recovered \"file-1\")");
+    log = log.replace("(selection \"", "(project \"alpha\") (selection \"");
+    log = log.replace("(project \"bramble\")", "(project \"alpha\")");
+    assert!(!log.contains(fixture_selection));
+    assert!(!log.contains("bramble"));
     log = replace_lines(&log, "#(world/converge-v1 ", converge);
     replace_lines(&log, "#(world/land-checkout-v1 ", land)
+}
+
+fn postimage_only(lines: &[String; 2], from: &str, to: &str) -> [String; 2] {
+    let needle = format!("(postimage-sha256 \"{from}\")");
+    let replacement = format!("(postimage-sha256 \"{to}\")");
+    let mut out = lines.clone();
+    for line in &mut out {
+        assert_eq!(line.matches(&needle).count(), 1, "{line}");
+        assert_eq!(line_field(line, "observed-sha256"), from);
+        let next = line.replacen(&needle, &replacement, 1);
+        assert_eq!(line_field(&next, "change"), line_field(line, "change"));
+        assert_eq!(line_field(&next, "postimage-sha256"), to);
+        assert_eq!(line_field(&next, "observed-sha256"), from);
+        *line = next;
+    }
+    out
 }
 
 fn replace_lines(log: &str, prefix: &str, lines: &[String; 2]) -> String {
@@ -216,15 +297,11 @@ fn replace_first(log: &str, prefix: &str, line: &str) -> String {
     out
 }
 
-fn judge(log: &str) -> String {
+fn judge(log: &str, artifact: &str, selection: &str) -> String {
     crate::completion::native_bundle_from_log(log).expect("submission parses");
     let mut inputs = super::inputs_for(log);
-    if let Some(line) = log
-        .lines()
-        .find(|line| line.starts_with("#(world/land-checkout-v1 "))
-    {
-        inputs.1.artifacts[0].postimage = line_field(line, "postimage-sha256");
-    }
+    inputs.0.human_selection = selection.to_owned();
+    inputs.1.artifacts[0].postimage = artifact.to_owned();
     let first = derive(&inputs);
     let second = derive(&inputs);
     assert_eq!(first, second, "the repeated derivation changed");
@@ -262,6 +339,26 @@ fn assert_credit(line: &str) {
     assert!(line.starts_with("CREDIT "), "{line}");
     assert!(!line.contains("converge-original:"), "{line}");
     assert!(!line.contains("land-original:"), "{line}");
+    assert!(!line.contains("support-3"), "{line}");
+}
+
+fn assert_carried(log: &str, sentence: &str, id: &str) {
+    let succession = log
+        .lines()
+        .find(|line| line.starts_with("#(world/succession-v1 "))
+        .expect("succession");
+    assert_eq!(line_field(succession, "project"), "alpha");
+    assert_eq!(line_field(succession, "selection"), sentence);
+    assert_eq!(line_field(succession, "change"), "file-1");
+    assert_eq!(line_field(succession, "change-id"), id);
+    let fresh = log
+        .lines()
+        .find(|line| line.starts_with("#(world/fresh-v1 "))
+        .expect("fresh");
+    assert_eq!(line_field(fresh, "project"), "alpha");
+    assert_eq!(line_field(fresh, "compared"), sentence);
+    assert_eq!(line_field(fresh, "recovered"), "file-1");
+    assert_eq!(line_field(fresh, "change"), "file-1");
 }
 
 fn reason_set(line: &str) -> Vec<String> {
