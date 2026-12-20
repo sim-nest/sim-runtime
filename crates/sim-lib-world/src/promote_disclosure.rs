@@ -6,9 +6,11 @@
 //! Disclosure decision for one outward promote.
 //!
 //! The sealed binding names the destination, base, candidate, package
-//! bytes, grant, validation, review, audit and forbidden material. The
-//! command reads those observations again at the last moment and writes
-//! `started` only when every one of them still matches.
+//! bytes, grant, validation, review, audit and forbidden material. When
+//! it also names a remote and the current id of that destination ref,
+//! the command reads the remote before it writes. The command reads the
+//! observations again at the last moment and writes `started` only when
+//! every one of them still matches.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -61,6 +63,7 @@ fn assess(root: &Path) -> Result<(), &'static str> {
     require_evidence(&binding, &observed)?;
     let repo = repo_dir(root)?;
     git_scan::match_git(&repo, &binding)?;
+    git_scan::match_remote(&repo, &binding)?;
     git_scan::history_clear(&repo, &binding)?;
     git_scan::package_clear(&observed.package, &binding)
 }
@@ -77,6 +80,8 @@ struct Binding {
     tokens: Vec<String>,
     digests: Vec<String>,
     blobs: Vec<String>,
+    remote: Option<String>,
+    expect: Option<String>,
 }
 
 struct Observed {
@@ -103,6 +108,8 @@ fn load_binding(root: &Path) -> Result<Binding, &'static str> {
     let mut tokens = Vec::new();
     let mut digests = Vec::new();
     let mut blobs = Vec::new();
+    let mut remote = None;
+    let mut expect = None;
     for line in text.lines() {
         if line.is_empty() {
             continue;
@@ -125,8 +132,15 @@ fn load_binding(root: &Path) -> Result<Binding, &'static str> {
             "forbidden" => tokens.push(value.to_owned()),
             "forbidden-sha256" => push_hex(&mut digests, value, 64)?,
             "forbidden-blob" => push_hex(&mut blobs, value, 40)?,
+            "remote" => assign(&mut remote, value)?,
+            "expect" => assign_hex(&mut expect, value, 40)?,
             _ => return Err("missing-binding"),
         }
+    }
+    match (&remote, &expect) {
+        (None, None) => {}
+        (Some(name), Some(_)) if remote_ok(name) => {}
+        _ => return Err("missing-binding"),
     }
     if tokens.is_empty() && digests.is_empty() && blobs.is_empty() {
         return Err("missing-binding");
@@ -147,7 +161,17 @@ fn load_binding(root: &Path) -> Result<Binding, &'static str> {
         tokens,
         digests,
         blobs,
+        remote,
+        expect,
     })
+}
+
+fn remote_ok(remote: &str) -> bool {
+    !remote.is_empty()
+        && remote.len() <= 4096
+        && !remote.starts_with('-')
+        && !remote.starts_with([' ', '\t'])
+        && !remote.contains(['\n', '\r', '\0', '\t'])
 }
 
 fn assign(slot: &mut Option<String>, value: &str) -> Result<(), &'static str> {

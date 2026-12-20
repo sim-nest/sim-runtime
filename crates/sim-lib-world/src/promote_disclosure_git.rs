@@ -5,7 +5,8 @@
 
 //! Git and package reads for one disclosure decision.
 //!
-//! History and archive bytes are inspected before any start file is written.
+//! History, archive bytes, and a named remote ref are inspected before
+//! any start file is written.
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -23,6 +24,50 @@ pub(super) fn match_git(repo: &Path, binding: &Binding) -> Result<(), &'static s
         return Err("changed-base");
     }
     if rev(repo, &binding.destination)? != binding.candidate {
+        return Err("changed-destination");
+    }
+    Ok(())
+}
+
+pub(super) fn match_remote(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
+    let (Some(remote), Some(expect)) = (&binding.remote, &binding.expect) else {
+        if binding.remote.is_some() || binding.expect.is_some() {
+            return Err("missing-binding");
+        }
+        return Ok(());
+    };
+    if !super::remote_ok(remote) {
+        return Err("missing-binding");
+    }
+    let output = git(repo)
+        .ok_or("unchecked-disclosure")?
+        .args([
+            "ls-remote",
+            "--end-of-options",
+            remote.as_str(),
+            binding.destination.as_str(),
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "unchecked-disclosure")?;
+    if !output.status.success() {
+        return Err("unchecked-disclosure");
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| "unchecked-disclosure")?;
+    let mut lines = text.lines().filter(|line| !line.is_empty());
+    let Some(line) = lines.next() else {
+        return Err("changed-destination");
+    };
+    if lines.next().is_some() {
+        return Err("unchecked-disclosure");
+    }
+    let Some((oid, name)) = line.trim_end_matches('\r').split_once('\t') else {
+        return Err("unchecked-disclosure");
+    };
+    if !super::is_hex(oid, 40)
+        || oid.to_ascii_lowercase() != expect.as_str()
+        || name != binding.destination
+    {
         return Err("changed-destination");
     }
     Ok(())
@@ -205,6 +250,7 @@ fn git(repo: &Path) -> Option<Command> {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .arg("-c")
         .arg(format!("safe.directory={directory}"))
         .arg("-C")
