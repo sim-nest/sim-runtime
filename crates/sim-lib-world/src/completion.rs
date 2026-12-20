@@ -49,7 +49,7 @@ pub(crate) use installed_release::{
 };
 pub(crate) use land_observed::is_head as is_checkout_head;
 pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
-pub(crate) use linux_native::linux_original::admit_named_landing;
+pub(crate) use linux_native::linux_original::admit_checkout;
 #[cfg(test)]
 pub(crate) use linux_native::linux_original::{
     LandingChange, landing_change, landing_original_gap,

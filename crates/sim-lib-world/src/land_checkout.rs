@@ -119,8 +119,10 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 /// An open succession admits the named id only when that succession's
 /// project, selector, and observed edit authorize this postimage. A different
 /// id, selector, edit, or an unreadable succession returns before observation.
-/// With no succession, the admitted original is [`bound_change`] of this
-/// postimage. A disputed succession also returns before observation.
+/// Omitting the id returns before observation when that succession does not
+/// authorize this postimage. With no succession, the admitted original is
+/// [`bound_change`] of this postimage. A disputed succession also returns
+/// before observation.
 ///
 /// # Errors
 /// Returns an error when the record cannot be represented.
@@ -129,9 +131,7 @@ pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, Wor
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
-    if let Some(id) = change
-        && let Some(reason) = crate::completion::admit_named_landing(&postimage, id)
-    {
+    if let Some(reason) = crate::completion::admit_checkout(&postimage, change) {
         return gap("", reason, "", 0);
     }
     match observe(Path::new(root)) {

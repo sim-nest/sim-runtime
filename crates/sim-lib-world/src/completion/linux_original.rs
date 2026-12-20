@@ -13,7 +13,8 @@
 //! only when its selector and observed edit authorize the postimage. A
 //! succession that names no project does not claim an edit, so the change id
 //! remains the original. The named checkout still refuses before writing
-//! unless the live succession authorizes the postimage. An empty native replay
+//! unless the live succession authorizes the postimage. Omitting the change
+//! id does not skip that refusal. An empty native replay
 //! does not fulfill a required delivery, and a fixed recovery row does not
 //! supply the missing observation.
 
@@ -65,25 +66,33 @@ fn owns(fields: &[(Symbol, Datum)], selected: &str) -> bool {
     super::string_field(fields, "change").as_deref() == Some(selected)
 }
 
-/// Why a named checkout must return before observation, if it must.
+/// Why a checkout must return before observation, if it must.
 ///
-/// `None` admits the write. Absence still admits [`crate::land::bound_change`].
-/// An unreadable succession admits nothing, including that bound id.
-pub(crate) fn admit_named_landing(postimage: &[u8], id: &str) -> Option<&'static str> {
+/// `None` admits the write. Absence still admits [`crate::land::bound_change`]
+/// when the caller names that id. An omitted id keeps that historical checkout
+/// when no project is selected, and still refuses a disputed, unreadable, or
+/// unauthorized succession before observation.
+pub(crate) fn admit_checkout(postimage: &[u8], change: Option<&str>) -> Option<&'static str> {
     use crate::stage_one::{SuccessionRead, read_succession_state};
     match read_succession_state() {
         SuccessionRead::Unreadable => Some("unreadable-succession"),
-        SuccessionRead::Absent => bound_or_unrelated(postimage, id),
+        SuccessionRead::Absent => named_bound(postimage, change),
         SuccessionRead::Present(log) => match landing_change(&log) {
             LandingChange::Disputed => Some("unrelated-change"),
-            LandingChange::Unselected => bound_or_unrelated(postimage, id),
-            LandingChange::Selected(found) if found != id => Some("unrelated-change"),
+            LandingChange::Unselected => named_bound(postimage, change),
+            LandingChange::Selected(found) if change.is_some_and(|id| id != found) => {
+                Some("unrelated-change")
+            }
             LandingChange::Selected(_) => match authorized_bytes_of_log(&log) {
                 Some(bytes) if bytes == postimage => None,
                 _ => Some("unauthorized-edit"),
             },
         },
     }
+}
+
+fn named_bound(postimage: &[u8], change: Option<&str>) -> Option<&'static str> {
+    change.and_then(|id| bound_or_unrelated(postimage, id))
 }
 
 fn bound_or_unrelated(postimage: &[u8], id: &str) -> Option<&'static str> {

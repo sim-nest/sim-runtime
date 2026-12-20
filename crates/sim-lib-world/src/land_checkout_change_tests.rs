@@ -221,6 +221,25 @@ fn a_different_original_writes_nothing_and_earns_no_credit() {
 }
 
 #[test]
+fn an_omitted_id_refuses_a_different_selector_before_observation() {
+    let edit = choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED);
+    let sentence = format!("file-1 {CHOICE_PROJECT} provider/widget observed {edit}");
+    let _hold = Hold::open();
+    let selected = crate::succeed::run(&alpha_export(), &sentence).expect("succession");
+    refuse_omitted_id(&selected, "omitted-selector");
+}
+
+#[test]
+fn an_omitted_id_refuses_a_different_original_before_observation() {
+    let edit = choice_token("a\nb\nx\n", CHOICE_INTENDED);
+    assert_ne!(edit, choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED));
+    let sentence = format!("file-1 {CHOICE_PROJECT} {CHOICE_SELECTOR} observed {edit}");
+    let _hold = Hold::open();
+    let selected = crate::succeed::run(&alpha_export(), &sentence).expect("succession");
+    refuse_omitted_id(&selected, "omitted-original");
+}
+
+#[test]
 fn an_incompatible_edit_refuses_before_mutation() {
     let edit = choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED);
     let flipped = flip_hex(&edit);
@@ -280,6 +299,19 @@ fn choice_token(original: &str, intended: &str) -> String {
 fn genuine_sentence() -> String {
     let edit = choice_token(CHOICE_ORIGINAL, CHOICE_INTENDED);
     format!("file-1 {CHOICE_PROJECT} {CHOICE_SELECTOR} observed {edit}")
+}
+
+fn refuse_omitted_id(selected: &Datum, name: &str) {
+    crate::stage_one::publish_succession(selected).expect("publish");
+    let adverse = super::repo(name);
+    super::write(&adverse, "src/a.txt", b"A\nb\nc\n");
+    let refused = super::dispatch(&["sim", "land", "checkout", &adverse.display().to_string()]);
+    assert_eq!(super::tag(&refused), "world/land-checkout-gap-v1");
+    assert_eq!(super::text(&refused, "reason"), "unauthorized-edit");
+    assert_eq!(super::text(&refused, "head"), "");
+    assert_eq!(super::number(&refused, "writes"), 0);
+    assert_eq!(fs::read(adverse.join("src/a.txt")).unwrap(), b"A\nb\nc\n");
+    super::retire(&adverse);
 }
 
 fn refuse_checkout(selected: &Datum, name: &str) {
