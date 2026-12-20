@@ -8,7 +8,8 @@
 //! History, archive bytes, and a named remote ref are inspected before
 //! any start file is written. The remote address is read literally.
 //! Configuration from the observed repository is not loaded for that read.
-//! A named destination is then updated by comparing the admitted id.
+//! A named destination is then updated from the admitted id when the
+//! candidate contains that commit.
 
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
@@ -81,11 +82,13 @@ pub(super) fn match_remote(root: &Path, binding: &Binding) -> Result<(), &'stati
 
 /// Moves the destination from the admitted id to the candidate.
 ///
-/// The ref command receives that admitted id. This function does not read
-/// the destination again.
-pub(super) fn update_remote(binding: &Binding) -> Result<(), &'static str> {
+/// The candidate must contain the admitted commit. The ref command
+/// receives that admitted id. This function does not read the destination
+/// again. A completed move returns `Ok(true)`. A binding without a remote
+/// returns `Ok(false)`.
+pub(super) fn update_remote(binding: &Binding) -> Result<bool, &'static str> {
     let (Some(remote), Some(expect)) = (&binding.remote, &binding.expect) else {
-        return Ok(());
+        return Ok(false);
     };
     if !super::remote_ok(remote) || !super::ref_ok(&binding.destination) {
         return Err("missing-binding");
@@ -94,6 +97,20 @@ pub(super) fn update_remote(binding: &Binding) -> Result<(), &'static str> {
     let meta = fs::symlink_metadata(path).map_err(|_| "unchecked-disclosure")?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err("unchecked-disclosure");
+    }
+    let ancestor = git(path)
+        .ok_or("unchecked-disclosure")?
+        .args([
+            "merge-base",
+            "--is-ancestor",
+            expect.as_str(),
+            binding.candidate.as_str(),
+        ])
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| "unchecked-disclosure")?;
+    if !ancestor.success() {
+        return Err("changed-destination");
     }
     let status = git(path)
         .ok_or("unchecked-disclosure")?
@@ -108,7 +125,7 @@ pub(super) fn update_remote(binding: &Binding) -> Result<(), &'static str> {
         .status()
         .map_err(|_| "unchecked-disclosure")?;
     if status.success() {
-        Ok(())
+        Ok(true)
     } else {
         Err("changed-destination")
     }

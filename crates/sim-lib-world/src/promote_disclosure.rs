@@ -10,7 +10,9 @@
 //! it also names a remote and the current id of that destination ref,
 //! the command reads that ref before the history and package scans and
 //! reads it again immediately before the ref update. The update compares
-//! the admitted id. The start file is written only when that update lands.
+//! the admitted id and requires that commit inside the candidate. A
+//! completed update is one effect. The start file is written only when
+//! that update lands.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -47,17 +49,22 @@ pub(super) fn decide(root: &str) -> Datum {
                 return gap("unchecked-disclosure");
             }
             // The hook runs after the scans. The admitted remote id is
-            // read again, and the ref command then compares that same id.
+            // read again. The ref command compares that same id and
+            // requires it inside the candidate. A landed update remains
+            // when the start file is missing.
             fire_after_observation();
             if let Err(reason) = git_scan::match_remote(&root, &binding) {
                 return gap(reason);
             }
             fire_before_update();
-            if let Err(reason) = git_scan::update_remote(&binding) {
-                return gap(reason);
-            }
+            let wrote = match git_scan::update_remote(&binding) {
+                Ok(wrote) => wrote,
+                Err(reason) => return gap(reason),
+            };
             if write_start(&root.join("started")) {
                 allowed()
+            } else if wrote {
+                moved("unchecked-disclosure")
             } else {
                 gap("unchecked-disclosure")
             }
@@ -331,6 +338,10 @@ fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
 }
 
 fn write_start(path: &Path) -> bool {
+    #[cfg(test)]
+    if FAIL_START.with(|slot| slot.replace(false)) {
+        return false;
+    }
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(_) => return false,
@@ -401,6 +412,19 @@ fn gap(reason: &'static str) -> Datum {
     }
 }
 
+fn moved(reason: &'static str) -> Datum {
+    Datum::Node {
+        tag: Symbol::qualified("world", "promote-disclose-gap-v1"),
+        fields: vec![
+            (Symbol::new("effects"), query::count_datum(1)),
+            (Symbol::new("reason"), Datum::String(reason.to_owned())),
+            (Symbol::new("resident"), Datum::Bool(true)),
+            (Symbol::new("starts"), query::count_datum(0)),
+            (Symbol::new("subprocesses"), query::count_datum(0)),
+        ],
+    }
+}
+
 #[cfg(test)]
 std::thread_local! {
     static AFTER_OBSERVATION: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
@@ -451,6 +475,23 @@ fn fire_before_update() {
             hook();
         }
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Arms one missing start file after a landed update.
+#[cfg(test)]
+fn arm_fail_start() {
+    FAIL_START.with(|slot| slot.set(true));
+}
+
+/// Drops a start failure that disclosure did not take.
+#[cfg(test)]
+fn clear_fail_start() {
+    FAIL_START.with(|slot| slot.set(false));
 }
 
 #[cfg(test)]
