@@ -602,5 +602,9 @@ fn sha256(bytes: &[u8]) -> String {
 mod installed_release_layout;
 
 #[cfg(test)]
+#[path = "installed_release_offline.rs"]
+mod installed_release_offline;
+
+#[cfg(test)]
 #[path = "installed_release_rows.rs"]
 mod tests;
