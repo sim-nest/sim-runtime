@@ -6,8 +6,8 @@
 //! Test seams for one lost ref-update reply.
 //!
 //! A blocked spawn never starts the process. A lost wait or abnormal
-//! exit is observed only after that process has been waited on. The
-//! destination read can then fail or run one hook before it returns.
+//! exit is observed only after that process has been waited on. A
+//! following destination read does not decide the receipt.
 
 use std::cell::Cell;
 

@@ -84,21 +84,22 @@ pub(super) fn match_remote(root: &Path, binding: &Binding) -> Result<(), &'stati
 pub(super) enum RemoteWrite {
     /// The binding names no remote, so no ref command runs.
     Skipped,
-    /// This call left the candidate on the destination.
+    /// A confirmed status moved the destination to the candidate.
     Landed,
-    /// This call did not leave the candidate. The reason names why.
+    /// This call did not move the destination. The reason names why.
     Absent(&'static str),
-    /// This call spawned the update and cannot read the destination.
+    /// This call started an update and has no confirmed status.
     Unresolved(&'static str),
 }
 
 /// Moves the destination from the admitted id to the candidate.
 ///
 /// The candidate must contain the admitted commit. The ref command
-/// receives that admitted id. A confirmed status is one landed update.
-/// A lost or abnormal status reads the destination once and does not
-/// issue a second update. A binding without a remote skips the command.
-pub(super) fn update_remote(binding: &Binding) -> RemoteWrite {
+/// receives that admitted id. A confirmed success is one landed update
+/// and does not read the destination. A confirmed refusal leaves the
+/// current tip in place and is not a landed update. A lost status keeps
+/// the attempt and does not decide from that tip.
+pub(super) fn update_remote(root: &Path, binding: &Binding) -> RemoteWrite {
     #[cfg(test)]
     reply_watch::reset();
     let (Some(remote), Some(expect)) = (&binding.remote, &binding.expect) else {
@@ -118,10 +119,15 @@ pub(super) fn update_remote(binding: &Binding) -> RemoteWrite {
     if let Err(reason) = ancestor_status(path, expect, &binding.candidate) {
         return RemoteWrite::Absent(reason);
     }
-    match spawn_update(path, binding, expect) {
+    match spawn_update(root, path, binding, expect) {
         Spawned::No => RemoteWrite::Absent("unchecked-disclosure"),
         Spawned::Confirmed => RemoteWrite::Landed,
-        Spawned::Unknown => reconcile(path, &binding.destination, expect, &binding.candidate),
+        Spawned::Refused => refused_tip(path, &binding.destination, expect),
+        Spawned::Unknown => {
+            // The tip cannot confirm or clear this attempt.
+            let _ = destination_id(path, &binding.destination);
+            RemoteWrite::Unresolved("unresolved-disclosure")
+        }
     }
 }
 
@@ -139,7 +145,7 @@ fn ancestor_status(path: &Path, expect: &str, candidate: &str) -> Result<(), &'s
     }
 }
 
-fn spawn_update(path: &Path, binding: &Binding, expect: &str) -> Spawned {
+fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Spawned {
     let Some(mut command) = git(path) else {
         return Spawned::No;
     };
@@ -157,25 +163,38 @@ fn spawn_update(path: &Path, binding: &Binding, expect: &str) -> Spawned {
         Ok(child) => child,
         Err(()) => return Spawned::No,
     };
-    if confirmed(child) {
-        Spawned::Confirmed
-    } else {
-        Spawned::Unknown
+    let _ = super::attempt::hold(root, &binding.destination, expect, &binding.candidate);
+    match classify(child) {
+        Reply::Success => {
+            super::attempt::release(root);
+            Spawned::Confirmed
+        }
+        Reply::Refused => {
+            super::attempt::release(root);
+            Spawned::Refused
+        }
+        Reply::Unknown => Spawned::Unknown,
     }
 }
 
-fn reconcile(path: &Path, destination: &str, expect: &str, candidate: &str) -> RemoteWrite {
+fn refused_tip(path: &Path, destination: &str, expect: &str) -> RemoteWrite {
     match destination_id(path, destination) {
-        Ok(oid) if oid == candidate => RemoteWrite::Landed,
         Ok(oid) if oid == expect => RemoteWrite::Absent("unchecked-disclosure"),
         Ok(_) => RemoteWrite::Absent("changed-destination"),
-        Err(()) => RemoteWrite::Unresolved("unresolved-disclosure"),
+        Err(()) => RemoteWrite::Absent("unchecked-disclosure"),
     }
 }
 
 enum Spawned {
     No,
     Confirmed,
+    Refused,
+    Unknown,
+}
+
+enum Reply {
+    Success,
+    Refused,
     Unknown,
 }
 
@@ -190,13 +209,17 @@ fn spawn_ref(mut command: Command) -> Result<Child, ()> {
     Ok(child)
 }
 
-fn confirmed(mut child: Child) -> bool {
+fn classify(mut child: Child) -> Reply {
     let waited = child.wait();
     #[cfg(test)]
     if reply_watch::take_lost_status() {
-        return false;
+        return Reply::Unknown;
     }
-    matches!(waited, Ok(status) if status.success())
+    match waited {
+        Ok(status) if status.success() => Reply::Success,
+        Ok(_) => Reply::Refused,
+        Err(_) => Reply::Unknown,
+    }
 }
 
 fn destination_id(path: &Path, name: &str) -> Result<String, ()> {

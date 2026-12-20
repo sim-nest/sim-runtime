@@ -5,16 +5,9 @@
 
 //! Disclosure decision for one outward promote.
 //!
-//! The sealed binding names the destination, base, candidate, package
-//! bytes, grant, validation, review, audit and forbidden material. When
-//! it also names a remote and the current id of that destination ref,
-//! the command reads that ref before the history and package scans and
-//! reads it again immediately before the ref update. The update compares
-//! the admitted id and requires that commit inside the candidate. A
-//! confirmed update is one effect. A lost status reads that ref once
-//! and does not update it again. An unreadable ref is neither a
-//! completed effect nor an absent one. The start file is written only
-//! when the update is confirmed.
+//! A confirmed update is one effect and writes the start file. A
+//! confirmed refusal writes nothing. A lost status keeps its attempt,
+//! reports no effect, and authorizes no later update or start.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -31,6 +24,9 @@ const TEXT_LIMIT: usize = 1024 * 1024;
 #[path = "promote_disclosure_git.rs"]
 mod git_scan;
 
+#[path = "promote_disclosure_attempt.rs"]
+mod attempt;
+
 pub(super) fn decide(root: &str) -> Datum {
     let path = Path::new(root);
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -45,17 +41,23 @@ pub(super) fn decide(root: &str) -> Datum {
     if fs::symlink_metadata(root.join("started")).is_ok() {
         return gap("unchecked-disclosure");
     }
+    if attempt::held(&root) {
+        return unresolved("unresolved-disclosure");
+    }
     match assess(&root) {
         Ok(binding) => {
             if fs::symlink_metadata(root.join("started")).is_ok() {
                 return gap("unchecked-disclosure");
+            }
+            if attempt::held(&root) {
+                return unresolved("unresolved-disclosure");
             }
             fire_after_observation();
             if let Err(reason) = git_scan::match_remote(&root, &binding) {
                 return gap(reason);
             }
             fire_before_update();
-            match git_scan::update_remote(&binding) {
+            match git_scan::update_remote(&root, &binding) {
                 git_scan::RemoteWrite::Skipped => finish(&root, false),
                 git_scan::RemoteWrite::Landed => finish(&root, true),
                 git_scan::RemoteWrite::Absent(reason) => gap(reason),

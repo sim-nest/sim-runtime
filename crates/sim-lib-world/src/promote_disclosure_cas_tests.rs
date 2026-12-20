@@ -82,6 +82,7 @@ fn an_ancestor_moved_after_the_last_read_stays() {
     refuse(&fix, "changed-destination");
     assert_eq!(rev(&bare, "refs/heads/trunk"), middle);
     assert!(!fix.root.join("started").exists());
+    assert!(!fix.root.join("attempt").exists());
 }
 
 #[test]
@@ -96,6 +97,7 @@ fn the_admitted_old_id_updates_to_the_candidate_once() {
     assert_eq!(number(fields, "effects"), 1);
     assert!(!super::super::git_scan::destination_was_read());
     assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert!(!fix.root.join("attempt").exists());
     assert_eq!(
         std::fs::read(fix.root.join("started")).unwrap(),
         b"started\n"
@@ -151,6 +153,7 @@ fn a_start_failure_after_the_update_keeps_the_candidate() {
     assert_eq!(number(fields, "starts"), 0);
     assert!(!super::super::git_scan::destination_was_read());
     assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert!(!fix.root.join("attempt").exists());
     assert!(!fix.root.join("started").exists());
     assert_eq!(rev(&bare, "refs/heads/trunk"), head);
     super::super::arm_before_update(note_update);
@@ -236,45 +239,74 @@ fn effects_present(fields: &[(sim_kernel::Symbol, sim_kernel::Datum)]) -> bool {
         .any(|(symbol, _)| symbol.as_qualified_str() == "effects")
 }
 
-fn one_landed_effect(root: &Path, bare: &Path, head: &str, older: &str) {
+fn held_attempt(root: &Path, bare: &Path, admitted: &str, candidate: &str, tip: &str) {
     let record = disclose(root);
-    let fields = rows(&record, "world/promote-disclose-v1");
-    assert_eq!(number(fields, "starts"), 1);
-    assert_eq!(number(fields, "effects"), 1);
+    let fields = rows(&record, "world/promote-disclose-gap-v1");
+    assert_eq!(text(fields, "reason"), "unresolved-disclosure");
+    assert!(!effects_present(fields));
+    assert_eq!(number(fields, "starts"), 0);
+    assert_eq!(number(fields, "subprocesses"), 0);
     assert!(super::super::git_scan::destination_was_read());
     assert_eq!(super::super::git_scan::update_spawns(), 1);
-    assert_eq!(std::fs::read(root.join("started")).unwrap(), b"started\n");
-    assert_eq!(rev(bare, "refs/heads/trunk"), head);
-    assert_eq!(rev(bare, "refs/heads/other"), older);
+    assert!(!root.join("started").exists());
+    let attempt = format!("refs/heads/trunk\n{admitted}\n{candidate}\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("attempt")).unwrap(),
+        attempt
+    );
+    assert_eq!(rev(bare, "refs/heads/trunk"), tip);
+    assert_eq!(rev(bare, "refs/heads/other"), admitted);
     super::super::arm_before_update(note_update);
     let again = disclose(root);
     let gap = rows(&again, "world/promote-disclose-gap-v1");
-    assert_eq!(text(gap, "reason"), "unchecked-disclosure");
-    assert_eq!(number(gap, "effects"), 0);
+    assert_eq!(text(gap, "reason"), "unresolved-disclosure");
+    assert!(!effects_present(gap));
     assert_eq!(number(gap, "starts"), 0);
     assert!(!UPDATE_REACHED.with(|slot| slot.get()));
-    assert_eq!(rev(bare, "refs/heads/trunk"), head);
+    assert!(!root.join("started").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("attempt")).unwrap(),
+        attempt
+    );
+    assert_eq!(rev(bare, "refs/heads/trunk"), tip);
+    assert_eq!(rev(bare, "refs/heads/other"), admitted);
     super::super::clear_before_update();
 }
 
 #[test]
-fn a_lost_wait_after_the_move_reports_one_effect() {
+fn a_lost_wait_at_the_candidate_is_not_ours() {
     let _clear = ClearLost;
     let (fix, bare, older) = with_remote("remote-lost-wait");
     let head = rev(&fix.repo(), "HEAD");
     plant_other(&bare, &older);
     super::super::git_scan::arm_lose_wait();
-    one_landed_effect(&fix.root, &bare, &head, &older);
+    held_attempt(&fix.root, &bare, &older, &head, &head);
 }
 
 #[test]
-fn a_lost_exit_after_the_move_reports_one_effect() {
+fn a_lost_exit_at_the_candidate_is_not_ours() {
     let _clear = ClearLost;
     let (fix, bare, older) = with_remote("remote-lost-exit");
     let head = rev(&fix.repo(), "HEAD");
     plant_other(&bare, &older);
     super::super::git_scan::arm_lose_exit();
-    one_landed_effect(&fix.root, &bare, &head, &older);
+    held_attempt(&fix.root, &bare, &older, &head, &head);
+}
+
+#[test]
+fn a_rival_moves_the_admitted_id_to_the_candidate() {
+    let _clear = ClearAdvance;
+    let (fix, bare, older) = with_remote("remote-rival-candidate");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(older, head);
+    ADVANCE.with(|slot| *slot.borrow_mut() = Some((bare.clone(), head.clone())));
+    super::super::arm_before_update(advance_remote);
+    refuse(&fix, "changed-destination");
+    assert!(super::super::git_scan::destination_was_read());
+    assert_eq!(super::super::git_scan::update_spawns(), 1);
+    assert!(!fix.root.join("started").exists());
+    assert!(!fix.root.join("attempt").exists());
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
 }
 
 #[test]
@@ -287,6 +319,7 @@ fn a_blocked_spawn_leaves_both_refs() {
     refuse(&fix, "unchecked-disclosure");
     assert!(!super::super::git_scan::destination_was_read());
     assert_eq!(super::super::git_scan::update_spawns(), 0);
+    assert!(!fix.root.join("attempt").exists());
     assert_eq!(rev(&bare, "refs/heads/trunk"), older);
     assert_eq!(rev(&bare, "refs/heads/other"), older);
     assert_ne!(older, head);
@@ -300,11 +333,7 @@ fn a_lost_wait_that_still_shows_the_admitted_id_does_not_write_again() {
     plant_other(&bare, &older);
     arm_shift(&bare, &older);
     super::super::git_scan::arm_lose_wait();
-    refuse(&fix, "unchecked-disclosure");
-    assert!(super::super::git_scan::destination_was_read());
-    assert_eq!(super::super::git_scan::update_spawns(), 1);
-    assert_eq!(rev(&bare, "refs/heads/trunk"), older);
-    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    held_attempt(&fix.root, &bare, &older, &head, &older);
     assert_ne!(older, head);
 }
 
@@ -319,11 +348,7 @@ fn a_lost_wait_leaves_a_rival_tip() {
     assert_ne!(middle, head);
     arm_shift(&bare, &middle);
     super::super::git_scan::arm_lose_wait();
-    refuse(&fix, "changed-destination");
-    assert!(super::super::git_scan::destination_was_read());
-    assert_eq!(super::super::git_scan::update_spawns(), 1);
-    assert_eq!(rev(&bare, "refs/heads/trunk"), middle);
-    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    held_attempt(&fix.root, &bare, &older, &head, &middle);
 }
 
 #[test]
@@ -334,24 +359,5 @@ fn an_unreadable_destination_does_not_authorize_another_update() {
     plant_other(&bare, &older);
     super::super::git_scan::arm_lose_wait();
     super::super::git_scan::arm_hide_destination();
-    let record = disclose(&fix.root);
-    let fields = rows(&record, "world/promote-disclose-gap-v1");
-    assert_eq!(text(fields, "reason"), "unresolved-disclosure");
-    assert!(!effects_present(fields));
-    assert_eq!(number(fields, "starts"), 0);
-    assert!(super::super::git_scan::destination_was_read());
-    assert_eq!(super::super::git_scan::update_spawns(), 1);
-    assert!(!fix.root.join("started").exists());
-    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
-    assert_eq!(rev(&bare, "refs/heads/other"), older);
-    super::super::arm_before_update(note_update);
-    let again = disclose(&fix.root);
-    let gap = rows(&again, "world/promote-disclose-gap-v1");
-    assert_eq!(text(gap, "reason"), "changed-destination");
-    assert_eq!(number(gap, "effects"), 0);
-    assert_eq!(number(gap, "starts"), 0);
-    assert!(!UPDATE_REACHED.with(|slot| slot.get()));
-    assert!(!fix.root.join("started").exists());
-    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
-    assert_eq!(rev(&bare, "refs/heads/other"), older);
+    held_attempt(&fix.root, &bare, &older, &head, &head);
 }
