@@ -461,6 +461,7 @@ enum Late {
     Grant,
     Review,
     Head,
+    Base,
     Archive,
     Validation,
     Audit,
@@ -481,6 +482,7 @@ fn apply_late() {
         Late::Grant => std::fs::write(observed.join("grant"), "grant-2\n").unwrap(),
         Late::Review => std::fs::write(observed.join("review"), "note\nVERDICT: REJECT\n").unwrap(),
         Late::Head => std::fs::write(observed.join("candidate"), format!("{other}\n")).unwrap(),
+        Late::Base => std::fs::write(observed.join("base"), format!("{other}\n")).unwrap(),
         Late::Archive => {
             let mut bytes = std::fs::read(observed.join("package")).unwrap();
             match bytes.last_mut() {
@@ -519,6 +521,7 @@ fn a_late_input_change_does_not_replace_the_admitted_operation() {
         ("late-grant", Late::Grant, "changed-grant"),
         ("late-review", Late::Review, "rejected-review"),
         ("late-head", Late::Head, "changed-head"),
+        ("late-base", Late::Base, "changed-base"),
         ("late-archive", Late::Archive, "changed-archive"),
         ("late-validation", Late::Validation, "unchecked-validation"),
         ("late-audit", Late::Audit, "unchecked-audit"),
