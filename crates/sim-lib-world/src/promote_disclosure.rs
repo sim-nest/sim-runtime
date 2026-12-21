@@ -5,10 +5,12 @@
 
 //! Disclosure decision for one outward promote.
 //!
-//! The sealed binding names the destination, base, candidate, package
-//! bytes, grant, validation, review, audit and forbidden material. The
-//! command reads those observations again at the last moment and writes
-//! `started` only when every one of them still matches.
+//! A confirmed update is one effect and keeps its attempt until the
+//! start file is recorded. A confirmed refusal writes nothing. A lost
+//! status keeps its attempt and authorizes no later update or start.
+//! Admitted inputs are read again immediately before the update.
+//! Completion and those inputs are read once more while this attempt
+//! is held, and only that attempt is removed.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -25,6 +27,12 @@ const TEXT_LIMIT: usize = 1024 * 1024;
 #[path = "promote_disclosure_git.rs"]
 mod git_scan;
 
+#[path = "promote_disclosure_attempt.rs"]
+mod attempt;
+
+#[path = "promote_disclosure_admit.rs"]
+mod admit;
+
 pub(super) fn decide(root: &str) -> Datum {
     let path = Path::new(root);
     let Ok(meta) = fs::symlink_metadata(path) else {
@@ -39,30 +47,60 @@ pub(super) fn decide(root: &str) -> Datum {
     if fs::symlink_metadata(root.join("started")).is_ok() {
         return gap("unchecked-disclosure");
     }
+    if attempt::held(&root) {
+        return unresolved("unresolved-disclosure");
+    }
     match assess(&root) {
-        Ok(()) => {
+        Ok(binding) => {
             if fs::symlink_metadata(root.join("started")).is_ok() {
                 return gap("unchecked-disclosure");
             }
-            if write_start(&root.join("started")) {
-                allowed()
-            } else {
-                gap("unchecked-disclosure")
+            if attempt::held(&root) {
+                return unresolved("unresolved-disclosure");
+            }
+            fire_after_observation();
+            if let Err(reason) = git_scan::match_remote(&root, &binding) {
+                return gap(reason);
+            }
+            fire_before_update();
+            if let Err(reason) = admit::still_admitted(&root, &binding) {
+                return gap(reason);
+            }
+            match git_scan::update_remote(&root, &binding) {
+                git_scan::RemoteWrite::Skipped => finish(&root, false, None),
+                git_scan::RemoteWrite::Landed => {
+                    let Some(admitted) = binding.expect.as_deref() else {
+                        return moved("unchecked-disclosure");
+                    };
+                    finish(
+                        &root,
+                        true,
+                        Some((
+                            binding.destination.as_str(),
+                            admitted,
+                            binding.candidate.as_str(),
+                        )),
+                    )
+                }
+                git_scan::RemoteWrite::Absent(reason) => gap(reason),
+                git_scan::RemoteWrite::Unresolved(reason) => unresolved(reason),
             }
         }
         Err(reason) => gap(reason),
     }
 }
 
-fn assess(root: &Path) -> Result<(), &'static str> {
+fn assess(root: &Path) -> Result<Binding, &'static str> {
     let binding = load_binding(root)?;
     let observed = load_observed(root)?;
     compare(&binding, &observed)?;
     require_evidence(&binding, &observed)?;
     let repo = repo_dir(root)?;
     git_scan::match_git(&repo, &binding)?;
+    git_scan::match_remote(root, &binding)?;
     git_scan::history_clear(&repo, &binding)?;
-    git_scan::package_clear(&observed.package, &binding)
+    git_scan::package_clear(&observed.package, &binding)?;
+    Ok(binding)
 }
 
 struct Binding {
@@ -77,6 +115,8 @@ struct Binding {
     tokens: Vec<String>,
     digests: Vec<String>,
     blobs: Vec<String>,
+    remote: Option<String>,
+    expect: Option<String>,
 }
 
 struct Observed {
@@ -103,6 +143,8 @@ fn load_binding(root: &Path) -> Result<Binding, &'static str> {
     let mut tokens = Vec::new();
     let mut digests = Vec::new();
     let mut blobs = Vec::new();
+    let mut remote = None;
+    let mut expect = None;
     for line in text.lines() {
         if line.is_empty() {
             continue;
@@ -125,8 +167,15 @@ fn load_binding(root: &Path) -> Result<Binding, &'static str> {
             "forbidden" => tokens.push(value.to_owned()),
             "forbidden-sha256" => push_hex(&mut digests, value, 64)?,
             "forbidden-blob" => push_hex(&mut blobs, value, 40)?,
+            "remote" => assign(&mut remote, value)?,
+            "expect" => assign_hex(&mut expect, value, 40)?,
             _ => return Err("missing-binding"),
         }
+    }
+    match (&remote, &expect) {
+        (None, None) => {}
+        (Some(name), Some(_)) if remote_ok(name) => {}
+        _ => return Err("missing-binding"),
     }
     if tokens.is_empty() && digests.is_empty() && blobs.is_empty() {
         return Err("missing-binding");
@@ -147,7 +196,17 @@ fn load_binding(root: &Path) -> Result<Binding, &'static str> {
         tokens,
         digests,
         blobs,
+        remote,
+        expect,
     })
+}
+
+fn remote_ok(remote: &str) -> bool {
+    !remote.is_empty()
+        && remote.len() <= 4096
+        && !remote.starts_with('-')
+        && !remote.starts_with([' ', '\t'])
+        && !remote.contains(['\n', '\r', '\0', '\t'])
 }
 
 fn assign(slot: &mut Option<String>, value: &str) -> Result<(), &'static str> {
@@ -296,6 +355,10 @@ fn read_bytes(path: &Path, limit: usize) -> Result<Vec<u8>, &'static str> {
 }
 
 fn write_start(path: &Path) -> bool {
+    #[cfg(test)]
+    if FAIL_START.with(|slot| slot.replace(false)) {
+        return false;
+    }
     let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file,
         Err(_) => return false,
@@ -341,29 +404,159 @@ fn ref_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'))
 }
 
-fn allowed() -> Datum {
-    Datum::Node {
-        tag: Symbol::qualified("world", "promote-disclose-v1"),
-        fields: vec![
-            (Symbol::new("effects"), query::count_datum(1)),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("starts"), query::count_datum(1)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
+fn finish(root: &Path, wrote: bool, owned: Option<(&str, &str, &str)>) -> Datum {
+    if write_start(&root.join("started")) {
+        if let Some((destination, admitted, candidate)) = owned {
+            attempt::release_matching(root, destination, admitted, candidate);
+        }
+        allowed()
+    } else if wrote {
+        moved("unchecked-disclosure")
+    } else {
+        gap("unchecked-disclosure")
     }
 }
 
-fn gap(reason: &'static str) -> Datum {
-    Datum::Node {
-        tag: Symbol::qualified("world", "promote-disclose-gap-v1"),
-        fields: vec![
-            (Symbol::new("effects"), query::count_datum(0)),
-            (Symbol::new("reason"), Datum::String(reason.to_owned())),
-            (Symbol::new("resident"), Datum::Bool(true)),
-            (Symbol::new("starts"), query::count_datum(0)),
-            (Symbol::new("subprocesses"), query::count_datum(0)),
-        ],
+/// Reads completion and the original admission while `attempt` is held.
+///
+/// The history scan runs after admission has already been read. A start
+/// file or a grant that no longer matches that admission does not dispatch.
+fn owned_before_dispatch(root: &Path, binding: &Binding) -> Result<(), &'static str> {
+    let repo = repo_dir(root)?;
+    git_scan::history_while_held(&repo, binding)?;
+    if fs::symlink_metadata(root.join("started")).is_ok() {
+        return Err("unchecked-disclosure");
     }
+    admit::reread_admission(root, binding)
+}
+
+fn report(tag: &str, effects: Option<u64>, reason: Option<&str>, starts: u64) -> Datum {
+    let mut fields = Vec::new();
+    if let Some(effects) = effects {
+        fields.push((Symbol::new("effects"), query::count_datum(effects)));
+    }
+    if let Some(reason) = reason {
+        fields.push((Symbol::new("reason"), Datum::String(reason.to_owned())));
+    }
+    fields.push((Symbol::new("resident"), Datum::Bool(true)));
+    fields.push((Symbol::new("starts"), query::count_datum(starts)));
+    fields.push((Symbol::new("subprocesses"), query::count_datum(0)));
+    Datum::Node {
+        tag: Symbol::qualified("world", tag),
+        fields,
+    }
+}
+
+fn allowed() -> Datum {
+    report("promote-disclose-v1", Some(1), None, 1)
+}
+
+fn gap(reason: &'static str) -> Datum {
+    report("promote-disclose-gap-v1", Some(0), Some(reason), 0)
+}
+
+fn moved(reason: &'static str) -> Datum {
+    report("promote-disclose-gap-v1", Some(1), Some(reason), 0)
+}
+
+fn unresolved(reason: &'static str) -> Datum {
+    report("promote-disclose-gap-v1", None, Some(reason), 0)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static AFTER_OBSERVATION: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn arm_after_observation(hook: fn()) {
+    AFTER_OBSERVATION.with(|slot| slot.set(Some(hook)));
+}
+
+#[cfg(test)]
+fn clear_after_observation() {
+    AFTER_OBSERVATION.with(|slot| slot.set(None));
+}
+
+fn fire_after_observation() {
+    #[cfg(test)]
+    {
+        let hook = AFTER_OBSERVATION.with(|slot| slot.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_UPDATE: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+/// Arms one hook that runs after the last remote read.
+#[cfg(test)]
+fn arm_before_update(hook: fn()) {
+    BEFORE_UPDATE.with(|slot| slot.set(Some(hook)));
+}
+
+/// Drops an update hook that disclosure did not take.
+#[cfg(test)]
+fn clear_before_update() {
+    BEFORE_UPDATE.with(|slot| slot.set(None));
+}
+
+fn fire_before_update() {
+    #[cfg(test)]
+    {
+        let hook = BEFORE_UPDATE.with(|slot| slot.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static DURING_HISTORY: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+/// Arms one hook that runs during the history scan held with the attempt.
+#[cfg(test)]
+fn arm_during_history(hook: fn()) {
+    DURING_HISTORY.with(|slot| slot.set(Some(hook)));
+}
+
+/// Drops a history hook that disclosure did not take.
+#[cfg(test)]
+fn clear_during_history() {
+    DURING_HISTORY.with(|slot| slot.set(None));
+}
+
+fn fire_during_history() {
+    #[cfg(test)]
+    {
+        let hook = DURING_HISTORY.with(|slot| slot.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Arms one missing start file after a landed update.
+#[cfg(test)]
+fn arm_fail_start() {
+    FAIL_START.with(|slot| slot.set(true));
+}
+
+/// Drops a start failure that disclosure did not take.
+#[cfg(test)]
+fn clear_fail_start() {
+    FAIL_START.with(|slot| slot.set(false));
 }
 
 #[cfg(test)]

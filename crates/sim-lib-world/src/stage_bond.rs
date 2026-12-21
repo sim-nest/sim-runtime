@@ -116,8 +116,14 @@ pub(crate) use observation::note_selected;
 pub(crate) use observation::{CleanupCommit, cleanup_matches, record_cleanup};
 pub(crate) use observation::{PublicationHold, publication_is_nested};
 
+pub(crate) use observation::SuccessionRead;
+
 pub(crate) fn read_succession() -> Option<String> {
     observation::read_succession()
+}
+
+pub(crate) fn read_succession_state() -> SuccessionRead {
+    observation::read_succession_state()
 }
 
 pub(crate) fn observation_root() -> Option<std::path::PathBuf> {

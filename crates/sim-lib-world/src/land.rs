@@ -24,12 +24,30 @@ mod drive;
 #[path = "land_memory.rs"]
 mod memory;
 
+#[cfg(test)]
+pub(crate) use drive::intent_token;
+
 /// The change id the foreign postimage accepts.
 #[cfg(test)]
 pub(crate) fn accepted_change() -> Option<String> {
     drive::foreign_postimage()
         .ok()
         .map(|bytes| checkout::bound_change(&bytes))
+}
+
+/// The change id bound to `postimage` when no succession is selected.
+pub(crate) fn bound_change(postimage: &[u8]) -> String {
+    checkout::bound_change(postimage)
+}
+
+/// Raw SHA-256 of the bytes a landing records as `postimage-sha256`.
+pub(crate) fn postimage_digest(bytes: &[u8]) -> String {
+    checkout::postimage_digest(bytes)
+}
+
+/// Postimage bytes authorized by this project, selector, and edit token.
+pub(crate) fn authorized_postimage(project: &str, selector: &str, edit: &str) -> Option<Vec<u8>> {
+    drive::authorized_postimage(project, selector, edit).ok()
 }
 
 const MARKERS: &[&str] = &[

@@ -49,6 +49,11 @@ pub(crate) use installed_release::{
 };
 pub(crate) use land_observed::is_head as is_checkout_head;
 pub(crate) use land_observed::{artifacts_for_occurrence, land_artifacts, retain_land_read};
+pub(crate) use linux_native::linux_original::{CheckoutIntent, admit_intent};
+#[cfg(test)]
+pub(crate) use linux_native::linux_original::{
+    LandingChange, landing_change, landing_original_gap,
+};
 pub use linux_native::{
     ColdStageObservation, NativeStageProof, StageOneObservation, native_bundle_from_log,
 };

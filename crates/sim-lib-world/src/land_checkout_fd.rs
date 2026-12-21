@@ -572,6 +572,8 @@ fn held_plan(held: &File) -> Result<Vec<u8>, Stop> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Interval {
     BeforeApply,
+    /// After the checkout head is observed and before the captured head is compared.
+    BeforeHead,
     BeforeRevise,
     #[cfg_attr(not(test), allow(dead_code))]
     BeforeClass,

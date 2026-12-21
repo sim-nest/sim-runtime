@@ -99,6 +99,13 @@ pub(super) fn write(
             query::count_datum(first.subprocesses),
         ),
     ];
+    if let Some(head) = &export.head {
+        let at = fields
+            .iter()
+            .position(|(name, _)| name.as_qualified_str() == "begin")
+            .unwrap_or(fields.len());
+        fields.insert(at, (Symbol::new("base-head"), Datum::String(head.clone())));
+    }
     if !export.closure.is_empty() {
         let at = fields
             .iter()

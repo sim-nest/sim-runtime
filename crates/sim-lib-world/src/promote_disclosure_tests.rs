@@ -100,6 +100,14 @@ impl Fixture {
         );
         fs::write(self.root.join("binding"), binding).unwrap();
     }
+
+    fn bind_remote(&self, remote: &Path, expect: &str) {
+        let mut text = fs::read_to_string(self.root.join("binding")).unwrap();
+        let remote = remote.display().to_string();
+        assert!(!remote.starts_with('-'), "{remote}");
+        text.push_str(&format!("remote {remote}\nexpect {expect}\n"));
+        fs::write(self.root.join("binding"), text).unwrap();
+    }
 }
 
 #[test]
@@ -141,6 +149,17 @@ fn a_changed_base_at_dispatch_does_not_start() {
     let other = "0123456789abcdef0123456789abcdef01234567";
     fs::write(fix.root.join("observed/base"), format!("{other}\n")).unwrap();
     refuse(&fix, "changed-base");
+}
+
+#[test]
+fn a_failed_git_read_does_not_start() {
+    let fix = Fixture::clean("git-read");
+    fs::write(
+        fix.repo().join(".git").join("HEAD"),
+        b"ref: refs/heads/missing-branch\n",
+    )
+    .unwrap();
+    refuse(&fix, "unchecked-disclosure");
 }
 
 #[test]
@@ -293,6 +312,186 @@ fn an_observed_audit_that_differs_from_the_seal_does_not_start() {
     refuse(&fix, "unchecked-audit");
 }
 
+fn trio(label: &str) -> Fixture {
+    let fix = Fixture::dir(label);
+    init_pair(&fix.repo(), b"one\n", b"two\n");
+    fs::write(fix.repo().join("note.txt"), b"three\n").unwrap();
+    git(&fix.repo(), &["add", "note.txt"]);
+    git(&fix.repo(), &["commit", "-m", "tip"]);
+    fix.seal(b"clean-package\n", "scope\nVERDICT: ACCEPT\n");
+    fix
+}
+
+fn publish_remote(fix: &Fixture, oid: &str) -> PathBuf {
+    let bare = fix.root.join("remote.git");
+    let dest = bare.display().to_string();
+    git(&fix.repo(), &["clone", "--bare", ".", &dest]);
+    git(&bare, &["update-ref", "refs/heads/trunk", oid]);
+    bare
+}
+
+fn with_remote(label: &str) -> (Fixture, PathBuf, String) {
+    let fix = trio(label);
+    let expect = rev(&fix.repo(), "HEAD~2");
+    let bare = publish_remote(&fix, &expect);
+    fix.bind_remote(&bare, &expect);
+    (fix, bare, expect)
+}
+
+#[test]
+fn a_remote_ref_at_the_expected_id_starts_once() {
+    let (fix, bare, expect) = with_remote("remote-allow");
+    let head = rev(&fix.repo(), "HEAD");
+    let base = rev(&fix.repo(), "HEAD^1");
+    assert_ne!(expect, head);
+    assert_ne!(expect, base);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), expect);
+    let record = disclose(&fix.root);
+    let fields = rows(&record, "world/promote-disclose-v1");
+    assert_eq!(number(fields, "starts"), 1);
+    assert_eq!(number(fields, "effects"), 1);
+    assert_eq!(number(fields, "subprocesses"), 0);
+    assert_eq!(fs::read(fix.root.join("started")).unwrap(), b"started\n");
+}
+
+#[test]
+fn a_moved_remote_ref_does_not_start() {
+    let (fix, bare, expect) = with_remote("remote-moved");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(head, expect);
+    git(&bare, &["update-ref", "refs/heads/trunk", &head]);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    refuse(&fix, "changed-destination");
+}
+
+#[test]
+fn a_matching_remote_with_a_different_grant_does_not_start() {
+    let (fix, bare, expect) = with_remote("remote-grant");
+    assert_eq!(rev(&bare, "refs/heads/trunk"), expect);
+    fs::write(fix.root.join("observed/grant"), "grant-2\n").unwrap();
+    refuse(&fix, "changed-grant");
+}
+
+#[test]
+fn a_remote_without_expect_does_not_start() {
+    let fix = Fixture::clean("remote-half");
+    let mut text = fs::read_to_string(fix.root.join("binding")).unwrap();
+    text.push_str("remote refs/heads/trunk\n");
+    fs::write(fix.root.join("binding"), text).unwrap();
+    refuse(&fix, "missing-binding");
+}
+
+#[test]
+fn an_expect_without_remote_does_not_start() {
+    let fix = Fixture::clean("expect-half");
+    let expect = rev(&fix.repo(), "HEAD^1");
+    let mut text = fs::read_to_string(fix.root.join("binding")).unwrap();
+    text.push_str(&format!("expect {expect}\n"));
+    fs::write(fix.root.join("binding"), text).unwrap();
+    refuse(&fix, "missing-binding");
+}
+
+#[test]
+fn a_remote_name_that_starts_with_a_dash_does_not_start() {
+    let fix = Fixture::clean("remote-dash");
+    let expect = rev(&fix.repo(), "HEAD^1");
+    let mut text = fs::read_to_string(fix.root.join("binding")).unwrap();
+    text.push_str(&format!("remote --upload-pack=no\nexpect {expect}\n"));
+    fs::write(fix.root.join("binding"), text).unwrap();
+    refuse(&fix, "missing-binding");
+}
+
+#[test]
+fn a_rewritten_remote_url_does_not_start() {
+    let (fix, real, expect) = with_remote("remote-rewrite");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(head, expect);
+    git(&real, &["update-ref", "refs/heads/trunk", &head]);
+    let evil = fix.root.join("evil.git");
+    let evil_dest = evil.display().to_string();
+    let real_dest = real.display().to_string();
+    git(&fix.repo(), &["clone", "--bare", &real_dest, &evil_dest]);
+    git(&evil, &["update-ref", "refs/heads/trunk", &expect]);
+    git(
+        &fix.repo(),
+        &["config", &format!("url.{evil_dest}.insteadOf"), &real_dest],
+    );
+    assert_eq!(
+        rewritten_id(&fix.repo(), &real_dest),
+        expect,
+        "the adverse config did not redirect"
+    );
+    assert_ne!(rev(&real, "refs/heads/trunk"), expect);
+    refuse(&fix, "changed-destination");
+}
+
+fn rewritten_id(repo: &Path, remote: &str) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["ls-remote", "--end-of-options", remote, "refs/heads/trunk"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn an_unreadable_remote_does_not_start() {
+    let fix = trio("remote-unread");
+    let expect = rev(&fix.repo(), "HEAD~2");
+    let missing = fix.root.join("missing-remote");
+    fix.bind_remote(&missing, &expect);
+    refuse(&fix, "unchecked-disclosure");
+}
+
+std::thread_local! {
+    static SHIFT: std::cell::RefCell<Option<(PathBuf, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn shift_remote() {
+    let moved = SHIFT.with(|slot| slot.borrow_mut().take());
+    let Some((bare, oid)) = moved else {
+        return;
+    };
+    git(&bare, &["update-ref", "refs/heads/trunk", &oid]);
+}
+
+struct Disarm;
+
+impl Drop for Disarm {
+    fn drop(&mut self) {
+        super::clear_after_observation();
+        SHIFT.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn a_remote_that_moves_after_the_first_read_does_not_start() {
+    let _disarm = Disarm;
+    let (fix, bare, expect) = with_remote("remote-after-read");
+    let head = rev(&fix.repo(), "HEAD");
+    assert_ne!(head, expect);
+    assert_eq!(rev(&bare, "refs/heads/trunk"), expect);
+    SHIFT.with(|slot| {
+        *slot.borrow_mut() = Some((bare.clone(), head.clone()));
+    });
+    super::arm_after_observation(shift_remote);
+    refuse(&fix, "changed-destination");
+    assert_eq!(rev(&bare, "refs/heads/trunk"), head);
+    assert!(!fix.root.join("started").exists());
+}
+
 fn refuse(fix: &Fixture, reason: &str) {
     let record = disclose(&fix.root);
     let fields = rows(&record, "world/promote-disclose-gap-v1");
@@ -301,6 +500,12 @@ fn refuse(fix: &Fixture, reason: &str) {
     assert_eq!(number(fields, "effects"), 0);
     assert!(!fix.root.join("started").exists());
 }
+
+#[path = "promote_disclosure_cas_tests.rs"]
+mod cas;
+
+#[path = "promote_disclosure_owned_tests.rs"]
+mod owned;
 
 fn disclose(root: &Path) -> Datum {
     let lib = WorldCommandLib::new().expect("world command");

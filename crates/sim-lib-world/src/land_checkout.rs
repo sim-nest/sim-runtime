@@ -116,23 +116,41 @@ pub(super) fn perform(root: &str) -> Result<Datum, WorldError> {
 
 /// Lands `root` and, when `change` is set, records that committed original.
 ///
-/// A change other than [`bound_change`] of this postimage returns before
-/// the checkout is observed.
+/// An open succession admits the named id only when that succession's
+/// project, selector, and observed edit authorize a performed postimage.
+/// The named checkout writes that postimage. An omitted id still writes
+/// the foreign postimage, and only when the succession authorizes it.
+/// When that succession names a base head, the observed checkout head must
+/// be the head captured with that edit. A later read of the succession does
+/// not replace it. A different id, selector, edit, or an unreadable
+/// succession returns before observation.
+/// Omitting the id returns before observation when the succession is
+/// unreadable or selected and does not authorize this postimage. A disputed
+/// log, and a present log with no succession row, keep the omitted checkout
+/// and return a named id before observation. With no succession file, the
+/// admitted original is [`bound_change`] of this postimage.
 ///
 /// # Errors
 /// Returns an error when the record cannot be represented.
 pub(super) fn perform_for(root: &str, change: Option<&str>) -> Result<Datum, WorldError> {
-    let postimage = match drive::foreign_postimage() {
+    let candidate = match drive::foreign_postimage() {
         Ok(bytes) => bytes,
         Err(_) => return gap("", "bound", "", 0),
     };
-    if let Some(id) = change
-        && id != bound_change(&postimage)
-    {
-        return gap("", "unrelated-change", "", 0);
-    }
+    let (expected, postimage) = match crate::completion::admit_intent(&candidate, change) {
+        crate::completion::CheckoutIntent::Stop(reason) => return gap("", reason, "", 0),
+        crate::completion::CheckoutIntent::Carry(carried) => {
+            (carried.head, carried.postimage.unwrap_or(candidate))
+        }
+    };
     match observe(Path::new(root)) {
-        Ok(mut seen) => apply(&mut seen, &postimage, change),
+        Ok(mut seen) => {
+            fd::fire(Path::new(root), fd::Interval::BeforeHead);
+            if expected.as_deref().is_some_and(|head| head != seen.head) {
+                return gap(&seen.head, "foreign-head", &seen.head, 0);
+            }
+            apply(&mut seen, &postimage, change)
+        }
         Err(Stop::Escape) => gap("", "symlink-escape", "", 0),
         Err(Stop::Alias) => gap("", "hardlink-escape", "", 0),
         Err(Stop::Leak) => gap("", "private-leakage", "", 0),
@@ -513,6 +531,10 @@ pub(super) fn bound_change(postimage: &[u8]) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+pub(super) fn postimage_digest(bytes: &[u8]) -> String {
+    digest(Some(bytes))
 }
 
 fn digest(bytes: Option<&[u8]>) -> String {

@@ -18,7 +18,7 @@ use super::CompletionGap;
 use super::native_cleanup::NativeCleanup;
 
 #[path = "linux_original.rs"]
-mod linux_original;
+pub(crate) mod linux_original;
 
 #[path = "linux_stage.rs"]
 mod linux_stage;
