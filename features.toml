@@ -151,6 +151,7 @@ claims_anchors = [
   "anchor/export/sim-lib-world/model/mirror/sim-private",
   "anchor/export/sim-lib-world/model/registry/checksum/sim-kernel",
   "anchor/export/sim-lib-world/model/snapshot",
+  "anchor/export/sim-lib-world/registry/cache",
   "anchor/export/sim-lib-world/registry/checksum/sim-kernel",
   "anchor/export/sim-lib-world/registry/index",
   "anchor/export/sim-lib-world/shape/check-receipt",
