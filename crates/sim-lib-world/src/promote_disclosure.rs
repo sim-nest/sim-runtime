@@ -8,6 +8,7 @@
 //! A confirmed update is one effect and keeps its attempt until the
 //! start file is recorded. A confirmed refusal writes nothing. A lost
 //! status keeps its attempt and authorizes no later update or start.
+//! Admitted inputs are read again immediately before the update.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -26,6 +27,9 @@ mod git_scan;
 
 #[path = "promote_disclosure_attempt.rs"]
 mod attempt;
+
+#[path = "promote_disclosure_admit.rs"]
+mod admit;
 
 pub(super) fn decide(root: &str) -> Datum {
     let path = Path::new(root);
@@ -57,6 +61,9 @@ pub(super) fn decide(root: &str) -> Datum {
                 return gap(reason);
             }
             fire_before_update();
+            if let Err(reason) = admit::still_admitted(&root, &binding) {
+                return gap(reason);
+            }
             match git_scan::update_remote(&root, &binding) {
                 git_scan::RemoteWrite::Skipped => finish(&root, false),
                 git_scan::RemoteWrite::Landed => finish(&root, true),

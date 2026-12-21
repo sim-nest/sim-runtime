@@ -455,3 +455,88 @@ fn an_unreadable_destination_does_not_authorize_another_update() {
     super::super::git_scan::arm_hide_destination();
     held_attempt(&fix.root, &bare, &older, &head, &head);
 }
+
+#[derive(Clone, Copy)]
+enum Late {
+    Grant,
+    Review,
+    Head,
+    Archive,
+    Validation,
+    Audit,
+    Replace,
+}
+
+std::thread_local! {
+    static LATE: std::cell::RefCell<Option<(PathBuf, Late, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn apply_late() {
+    let Some((root, kind, other)) = LATE.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    let observed = root.join("observed");
+    match kind {
+        Late::Grant => std::fs::write(observed.join("grant"), "grant-2\n").unwrap(),
+        Late::Review => std::fs::write(observed.join("review"), "note\nVERDICT: REJECT\n").unwrap(),
+        Late::Head => std::fs::write(observed.join("candidate"), format!("{other}\n")).unwrap(),
+        Late::Archive => {
+            let mut bytes = std::fs::read(observed.join("package")).unwrap();
+            match bytes.last_mut() {
+                Some(last) => *last ^= 0x01,
+                None => bytes.push(b'x'),
+            }
+            std::fs::write(observed.join("package"), bytes).unwrap();
+        }
+        Late::Validation => {
+            std::fs::write(observed.join("validation"), "VALIDATE_EXIT:1\n").unwrap()
+        }
+        Late::Audit => std::fs::write(observed.join("audit"), "AUDIT_OTHER\n").unwrap(),
+        Late::Replace => {
+            let text = std::fs::read_to_string(root.join("binding")).unwrap();
+            let replaced = text.replacen("grant grant-1\n", "grant grant-2\n", 1);
+            assert_ne!(replaced, text);
+            std::fs::write(root.join("binding"), replaced).unwrap();
+            std::fs::write(observed.join("grant"), "grant-2\n").unwrap();
+        }
+    }
+}
+
+struct ClearLate;
+
+impl Drop for ClearLate {
+    fn drop(&mut self) {
+        super::super::clear_before_update();
+        LATE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[test]
+fn a_late_input_change_does_not_replace_the_admitted_operation() {
+    let _clear = ClearLate;
+    let cases = [
+        ("late-grant", Late::Grant, "changed-grant"),
+        ("late-review", Late::Review, "rejected-review"),
+        ("late-head", Late::Head, "changed-head"),
+        ("late-archive", Late::Archive, "changed-archive"),
+        ("late-validation", Late::Validation, "unchecked-validation"),
+        ("late-audit", Late::Audit, "unchecked-audit"),
+        ("late-replace", Late::Replace, "changed-grant"),
+    ];
+    for (label, kind, reason) in cases {
+        let (fix, bare, older) = with_remote(label);
+        let head = rev(&fix.repo(), "HEAD");
+        assert_ne!(older, head);
+        assert_eq!(rev(&bare, "refs/heads/trunk"), older);
+        LATE.with(|slot| *slot.borrow_mut() = Some((fix.root.clone(), kind, older.clone())));
+        super::super::arm_before_update(apply_late);
+        refuse(&fix, reason);
+        assert_eq!(rev(&bare, "refs/heads/trunk"), older);
+        assert_ne!(rev(&bare, "refs/heads/trunk"), head);
+        assert!(!fix.root.join("attempt").exists());
+        assert!(!fix.root.join("started").exists());
+        assert_eq!(super::super::git_scan::update_spawns(), 0);
+        super::super::clear_before_update();
+    }
+}
