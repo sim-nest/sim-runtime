@@ -24,6 +24,22 @@ pub(super) fn still_admitted(root: &Path, admitted: &Binding) -> Result<(), &'st
     Ok(())
 }
 
+/// Compares the original admission again after the held history scan.
+///
+/// This read does not accept a replacement grant, review, head, archive,
+/// validation, audit, or binding as a new operation.
+pub(super) fn reread_admission(root: &Path, admitted: &Binding) -> Result<(), &'static str> {
+    let observed = super::load_observed(root)?;
+    super::compare(admitted, &observed)?;
+    super::require_evidence(admitted, &observed)?;
+    let current = super::load_binding(root)?;
+    same_admission(admitted, &current)?;
+    let repo = super::repo_dir(root)?;
+    super::git_scan::match_git(&repo, admitted)?;
+    super::git_scan::package_clear(&observed.package, admitted)?;
+    Ok(())
+}
+
 fn same_admission(admitted: &Binding, current: &Binding) -> Result<(), &'static str> {
     if current.destination != admitted.destination {
         return Err("changed-destination");

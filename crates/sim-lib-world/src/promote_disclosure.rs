@@ -9,6 +9,8 @@
 //! start file is recorded. A confirmed refusal writes nothing. A lost
 //! status keeps its attempt and authorizes no later update or start.
 //! Admitted inputs are read again immediately before the update.
+//! Completion and those inputs are read once more while this attempt
+//! is held, and only that attempt is removed.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -65,8 +67,21 @@ pub(super) fn decide(root: &str) -> Datum {
                 return gap(reason);
             }
             match git_scan::update_remote(&root, &binding) {
-                git_scan::RemoteWrite::Skipped => finish(&root, false),
-                git_scan::RemoteWrite::Landed => finish(&root, true),
+                git_scan::RemoteWrite::Skipped => finish(&root, false, None),
+                git_scan::RemoteWrite::Landed => {
+                    let Some(admitted) = binding.expect.as_deref() else {
+                        return moved("unchecked-disclosure");
+                    };
+                    finish(
+                        &root,
+                        true,
+                        Some((
+                            binding.destination.as_str(),
+                            admitted,
+                            binding.candidate.as_str(),
+                        )),
+                    )
+                }
                 git_scan::RemoteWrite::Absent(reason) => gap(reason),
                 git_scan::RemoteWrite::Unresolved(reason) => unresolved(reason),
             }
@@ -389,15 +404,30 @@ fn ref_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '.' | '-'))
 }
 
-fn finish(root: &Path, wrote: bool) -> Datum {
+fn finish(root: &Path, wrote: bool, owned: Option<(&str, &str, &str)>) -> Datum {
     if write_start(&root.join("started")) {
-        attempt::release(root);
+        if let Some((destination, admitted, candidate)) = owned {
+            attempt::release_matching(root, destination, admitted, candidate);
+        }
         allowed()
     } else if wrote {
         moved("unchecked-disclosure")
     } else {
         gap("unchecked-disclosure")
     }
+}
+
+/// Reads completion and the original admission while `attempt` is held.
+///
+/// The history scan runs after admission has already been read. A start
+/// file or a grant that no longer matches that admission does not dispatch.
+fn owned_before_dispatch(root: &Path, binding: &Binding) -> Result<(), &'static str> {
+    let repo = repo_dir(root)?;
+    git_scan::history_while_held(&repo, binding)?;
+    if fs::symlink_metadata(root.join("started")).is_ok() {
+        return Err("unchecked-disclosure");
+    }
+    admit::reread_admission(root, binding)
 }
 
 fn report(tag: &str, effects: Option<u64>, reason: Option<&str>, starts: u64) -> Datum {
@@ -479,6 +509,33 @@ fn fire_before_update() {
     #[cfg(test)]
     {
         let hook = BEFORE_UPDATE.with(|slot| slot.take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static DURING_HISTORY: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
+/// Arms one hook that runs during the history scan held with the attempt.
+#[cfg(test)]
+fn arm_during_history(hook: fn()) {
+    DURING_HISTORY.with(|slot| slot.set(Some(hook)));
+}
+
+/// Drops a history hook that disclosure did not take.
+#[cfg(test)]
+fn clear_during_history() {
+    DURING_HISTORY.with(|slot| slot.set(None));
+}
+
+fn fire_during_history() {
+    #[cfg(test)]
+    {
+        let hook = DURING_HISTORY.with(|slot| slot.take());
         if let Some(hook) = hook {
             hook();
         }

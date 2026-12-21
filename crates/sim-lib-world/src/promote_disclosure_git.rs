@@ -100,7 +100,9 @@ pub(super) enum RemoteWrite {
 /// file is recorded. A confirmed refusal leaves the current tip in place
 /// and is not a landed update. A lost status, including a signal, keeps
 /// the attempt and does not decide from that tip. The child starts only
-/// after that attempt is stored. A failed store does not start the child.
+/// after that attempt is stored and completion still matches it. A
+/// failed store does not start the child. A refusal removes only the
+/// attempt this caller stored.
 pub(super) fn update_remote(root: &Path, binding: &Binding) -> RemoteWrite {
     #[cfg(test)]
     reply_watch::reset();
@@ -125,6 +127,7 @@ pub(super) fn update_remote(root: &Path, binding: &Binding) -> RemoteWrite {
         Spawned::No => RemoteWrite::Absent("unchecked-disclosure"),
         Spawned::Confirmed => RemoteWrite::Landed,
         Spawned::Refused => refused_tip(path, &binding.destination, expect),
+        Spawned::Blocked(reason) => RemoteWrite::Absent(reason),
         Spawned::Unknown => {
             // The tip cannot confirm or clear this attempt.
             let _ = destination_id(path, &binding.destination);
@@ -164,12 +167,16 @@ fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Sp
     if !super::attempt::hold(root, &binding.destination, expect, &binding.candidate) {
         return Spawned::No;
     }
+    if let Err(reason) = super::owned_before_dispatch(root, binding) {
+        release_owned(root, binding, expect);
+        return Spawned::Blocked(reason);
+    }
     #[cfg(test)]
     let signal = reply_watch::take_signal();
     #[cfg(test)]
     let command = if signal {
         let Some(waiting) = signal_wait(path) else {
-            super::attempt::release(root);
+            release_owned(root, binding, expect);
             return Spawned::No;
         };
         waiting
@@ -179,7 +186,7 @@ fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Sp
     let child = match spawn_ref(command) {
         Ok(child) => child,
         Err(()) => {
-            super::attempt::release(root);
+            release_owned(root, binding, expect);
             return Spawned::No;
         }
     };
@@ -188,11 +195,15 @@ fn spawn_update(root: &Path, path: &Path, binding: &Binding, expect: &str) -> Sp
     match classify(child) {
         Reply::Success => Spawned::Confirmed,
         Reply::Refused => {
-            super::attempt::release(root);
+            release_owned(root, binding, expect);
             Spawned::Refused
         }
         Reply::Unknown => Spawned::Unknown,
     }
+}
+
+fn release_owned(root: &Path, binding: &Binding, expect: &str) {
+    super::attempt::release_matching(root, &binding.destination, expect, &binding.candidate);
 }
 
 /// The ref command exits before a later kill can be its status. This
@@ -229,6 +240,8 @@ enum Spawned {
     Confirmed,
     Refused,
     Unknown,
+    /// This caller stored an attempt and did not dispatch.
+    Blocked(&'static str),
 }
 
 enum Reply {
@@ -272,7 +285,22 @@ fn destination_id(path: &Path, name: &str) -> Result<String, ()> {
 }
 
 pub(super) fn history_clear(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
+    scan_history(repo, binding, false)
+}
+
+/// Scans history while the caller holds this attempt.
+///
+/// The scan starts after admission has been read. A caller compares
+/// that admission again after this function returns.
+pub(super) fn history_while_held(repo: &Path, binding: &Binding) -> Result<(), &'static str> {
+    scan_history(repo, binding, true)
+}
+
+fn scan_history(repo: &Path, binding: &Binding, during_hold: bool) -> Result<(), &'static str> {
     let ids = object_ids(repo)?;
+    if during_hold {
+        super::fire_during_history();
+    }
     let mut child = batch(repo)?;
     let mut stdin = child.stdin.take().ok_or("unchecked-disclosure")?;
     let stdout = child.stdout.take().ok_or("unchecked-disclosure")?;

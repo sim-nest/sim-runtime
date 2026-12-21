@@ -6,7 +6,8 @@
 //! One ref-update attempt stored beside its disclosure.
 //!
 //! The file names the destination, the admitted id, and the candidate.
-//! A recorded start or a confirmed refusal removes it. A lost status
+//! A recorded start or a confirmed refusal removes that file only when
+//! its text is still the identity this caller stored. A lost status
 //! or a missing start file leaves it, and a later disclosure that
 //! finds it reports no effect and writes nothing.
 
@@ -16,7 +17,7 @@ use std::path::Path;
 
 pub(super) fn hold(root: &Path, destination: &str, admitted: &str, candidate: &str) -> bool {
     let path = root.join("attempt");
-    let body = format!("{destination}\n{admitted}\n{candidate}\n");
+    let body = identity(destination, admitted, candidate);
     let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
         Ok(file) => file,
         Err(_) => return false,
@@ -29,11 +30,23 @@ pub(super) fn hold(root: &Path, destination: &str, admitted: &str, candidate: &s
     true
 }
 
-pub(super) fn release(root: &Path) {
+/// Removes the attempt file only when it still names this caller's update.
+pub(super) fn release_matching(root: &Path, destination: &str, admitted: &str, candidate: &str) {
     let path = root.join("attempt");
-    if fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_dir()) {
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return;
+    };
+    if meta.is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    let body = identity(destination, admitted, candidate);
+    if fs::read(&path).is_ok_and(|bytes| bytes == body.as_bytes()) {
         let _ = fs::remove_file(&path);
     }
+}
+
+fn identity(destination: &str, admitted: &str, candidate: &str) -> String {
+    format!("{destination}\n{admitted}\n{candidate}\n")
 }
 
 pub(super) fn held(root: &Path) -> bool {

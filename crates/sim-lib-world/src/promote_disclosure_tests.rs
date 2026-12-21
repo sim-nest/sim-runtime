@@ -504,6 +504,9 @@ fn refuse(fix: &Fixture, reason: &str) {
 #[path = "promote_disclosure_cas_tests.rs"]
 mod cas;
 
+#[path = "promote_disclosure_owned_tests.rs"]
+mod owned;
+
 fn disclose(root: &Path) -> Datum {
     let lib = WorldCommandLib::new().expect("world command");
     let root = root.display().to_string();
