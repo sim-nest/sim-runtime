@@ -154,6 +154,7 @@ claims_anchors = [
   "anchor/export/sim-lib-world/registry/cache",
   "anchor/export/sim-lib-world/registry/cache/index.crates.io-test",
   "anchor/export/sim-lib-world/registry/checksum/sim-kernel",
+  "anchor/export/sim-lib-world/registry/src",
   "anchor/export/sim-lib-world/registry/index",
   "anchor/export/sim-lib-world/shape/check-receipt",
   "anchor/export/sim-lib-world/shape/check-result",
