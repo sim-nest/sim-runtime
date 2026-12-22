@@ -172,7 +172,7 @@ pub(crate) use operation::{Delivery, Operation, PreparedWrite};
 
 #[path = "caller_journal_payload.rs"]
 mod payload;
-pub(crate) use payload::{load_payload, store_payload};
+pub(crate) use payload::{load_payload, store_payload, store_payload_committed};
 
 #[path = "caller_journal_claim.rs"]
 mod journal_claim;
