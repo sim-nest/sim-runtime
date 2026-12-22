@@ -360,7 +360,16 @@ fn observed_for(rows: &[ReleaseObligation], binding: Option<&RegistryBinding>) -
     if !matches_archive {
         return None;
     }
-    super::registry_observe::observe(&binding.name, &binding.version)
+    // One transient fetch miss must not void a one-shot completion: the
+    // binding and the archive are already verified locally, and each retry
+    // is a fresh live observation of the same registry row. Only a body
+    // that parses to one checksum discharges the obligation.
+    for _ in 0..3 {
+        if let Some(cksum) = super::registry_observe::observe(&binding.name, &binding.version) {
+            return Some(cksum);
+        }
+    }
+    None
 }
 
 fn authenticates(
