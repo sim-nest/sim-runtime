@@ -349,6 +349,7 @@ impl WorldEntrypoint {
                 deliver::native_pass::with_destination(
                     &argv[2], &argv[3], &argv[4], &argv[5], &argv[6], &argv[7], None,
                 )
+                .and_then(crate::stage_one::note_if_open)
                 .map(Outcome::Value)
                 .map_err(eval_error)
             }
@@ -364,6 +365,7 @@ impl WorldEntrypoint {
                     &argv[7],
                     Some(&argv[8]),
                 )
+                .and_then(crate::stage_one::note_if_open)
                 .map(Outcome::Value)
                 .map_err(eval_error)
             }
