@@ -253,7 +253,40 @@ fn spawn_check() -> Result<i32, ()> {
     }
     // registry/src/INDEX/PACKAGE is the source that verify accepted.
     let cargo_home = extract.ancestors().nth(4).ok_or(())?;
+    // The packaged Cargo.lock was resolved when the crate was built. A
+    // fresh install may have resolved newer cached versions since, and an
+    // offline locked check then refuses a version that is not in the
+    // admitted cache. Regenerate the scratch lock from that cache only,
+    // offline, before the locked check; the check itself stays locked and
+    // offline. A lock that cannot be refreshed from the cache is a
+    // refusal, not a compiler run.
+    refresh_lock_offline(&root, cargo_home)?;
     run_locked_check(&root, &scratch.path().join("target"), Some(cargo_home))
+}
+
+/// Regenerates `root`'s lock from the admitted cache, offline.
+///
+/// Uses the same compiler and homes as the locked check. Any non-zero
+/// exit is a refusal.
+fn refresh_lock_offline(root: &Path, cargo_home: &Path) -> Result<(), ()> {
+    if !root.join("Cargo.toml").is_file() {
+        return Err(());
+    }
+    let home = admitted_home(Some(cargo_home));
+    let mut command = Command::new(compiler(home.as_deref()));
+    if let Some(home) = home.as_deref() {
+        command.env("CARGO_HOME", home);
+        if let Some(rustup_home) = toolchain_home(Some(home)) {
+            command.env("RUSTUP_HOME", rustup_home);
+        }
+    }
+    command
+        .args(["update", "--offline", "--quiet"])
+        .current_dir(root);
+    match command.output() {
+        Ok(output) if output.status.success() => Ok(()),
+        _ => Err(()),
+    }
 }
 
 /// Runs one offline locked check in `root`.
