@@ -90,6 +90,21 @@ pub(super) fn catalog(realization: &str, change: Option<&str>) -> Result<Datum, 
                     return Ok(unretained_gap());
                 }
             }
+            // Retain the original delivery bytes for a later recovery.
+            // Without this, the journal names the delivery but no
+            // `original` payload exists, and `recover native` can only
+            // report `payload-absent` for a committed publication.
+            if let Some(id) = change {
+                let bytes = crate::command::render(&record).into_bytes();
+                if !crate::converge::caller_journal::store_payload(
+                    "deliver",
+                    realization,
+                    Some(id),
+                    &bytes,
+                ) {
+                    return Ok(unretained_gap());
+                }
+            }
         }
     }
     Ok(record)

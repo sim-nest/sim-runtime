@@ -14,6 +14,8 @@ use sim_kernel::{Datum, Symbol};
 use crate::command::{WorldCommandLib, dispatch_argv};
 
 const RECOVER_TEST: &str = "recover::native_tests::a_fresh_process_reopens_the_stored_original";
+const CATALOG_RECOVER_TEST: &str =
+    "recover::native_tests::a_catalog_delivery_reopens_in_a_fresh_process";
 const CHANGE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const UNKNOWN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -154,6 +156,75 @@ fn a_fresh_process_reopens_the_stored_original() {
     );
 }
 
+#[test]
+fn a_catalog_delivery_reopens_in_a_fresh_process() {
+    match std::env::var("SIM_WORLD_RECOVER_CHILD").ok().as_deref() {
+        Some("catalog-store") => {
+            catalog_store_child();
+            return;
+        }
+        Some("catalog-read") => {
+            catalog_read_child();
+            return;
+        }
+        _ => {}
+    }
+    let native = Remove(private_dir("lc11-recover-catalog"));
+    let stored = child_named(
+        CATALOG_RECOVER_TEST,
+        &native.0,
+        "catalog-store",
+        CHANGE,
+        &native.0,
+    );
+    let delivery = parse_line(&stored);
+    let rendered = crate::command::render(&delivery);
+    assert!(rendered.starts_with("#(world/deliver-v1 "), "{rendered}");
+    assert!(
+        rows(&delivery, "world/deliver-v1")
+            .iter()
+            .any(|(symbol, value)| symbol.as_qualified_str() == "noop"
+                && matches!(value, Datum::Bool(false))),
+        "{rendered}"
+    );
+    let original = find_original(&native.0);
+    let payload = fs::read_to_string(&original).expect("original");
+    assert!(payload.contains("world/deliver-v1"), "{payload}");
+    assert!(
+        !payload.contains(&native.0.display().to_string()),
+        "{payload}"
+    );
+
+    let opened = parse_line(&child_named(
+        CATALOG_RECOVER_TEST,
+        &native.0,
+        "catalog-read",
+        CHANGE,
+        &native.0,
+    ));
+    let fields = rows(&opened, "world/recover-v1");
+    assert_eq!(text(fields, "case"), "native");
+    assert_eq!(text(fields, "detail"), "fixed");
+    assert!(
+        text(fields, "payload").contains("world/deliver-v1"),
+        "{opened:?}"
+    );
+    assert_eq!(number(fields, "effects"), 0);
+    assert_eq!(number(fields, "invokes"), 0);
+}
+
+fn catalog_store_child() {
+    let change = std::env::var("SIM_WORLD_RECOVER_CHANGE").expect("change");
+    let record = dispatch(&["sim", "deliver", "native", &change]);
+    println!("RECOVER_RECORD {}", crate::command::render(&record));
+}
+
+fn catalog_read_child() {
+    let change = std::env::var("SIM_WORLD_RECOVER_CHANGE").expect("change");
+    let record = dispatch(&["sim", "recover", "native", &change]);
+    println!("RECOVER_RECORD {}", crate::command::render(&record));
+}
+
 fn store_child() {
     let root = std::env::var("SIM_WORLD_RECOVER_ROOT").expect("root");
     let change = std::env::var("SIM_WORLD_RECOVER_CHANGE").expect("change");
@@ -178,8 +249,12 @@ fn read_child() {
 }
 
 fn child(native: &Path, mode: &str, change: &str, root: &Path) -> String {
+    child_named(RECOVER_TEST, native, mode, change, root)
+}
+
+fn child_named(test: &str, native: &Path, mode: &str, change: &str, root: &Path) -> String {
     let output = Command::new(std::env::current_exe().expect("test executable"))
-        .args(["--exact", RECOVER_TEST, "--nocapture", "--test-threads=1"])
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env("SIM_WORLD_RECOVER_CHILD", mode)
         .env("SIM_WORLD_NATIVE_DIR", native)
         .env("SIM_WORLD_RECOVER_CHANGE", change)
