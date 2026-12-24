@@ -26,6 +26,95 @@ pub(crate) struct StallExposure {
     pub(crate) p95_us: u64,
 }
 
+/// Fixed classification-dispatch bound: thirty seconds, in
+/// nanoseconds. The nanosecond classification is the visible
+/// one; the microsecond record above truncates below it.
+pub(crate) const STALL_CEILING_NS: u64 = 30_000_000_000;
+
+/// Reports whether a nearest-rank p95 in native nanoseconds
+/// meets the stall bound. The boundary is inclusive: it admits
+/// `STALL_CEILING_NS` and refuses `STALL_CEILING_NS + 1`.
+#[must_use]
+pub(crate) fn within_stall_ceiling_ns(p95_ns: u64) -> bool {
+    p95_ns <= STALL_CEILING_NS
+}
+
+/// Nearest-rank p95 of native nanosecond samples, or `None`
+/// when there are no samples. Sorts a copy; input order is
+/// irrelevant.
+pub(crate) fn stall_p95_ns(samples_ns: &[u64]) -> Option<u64> {
+    if samples_ns.is_empty() {
+        return None;
+    }
+    let mut ordered = samples_ns.to_vec();
+    ordered.sort_unstable();
+    Some(ordered[query::nearest_rank_p95(samples_ns.len())])
+}
+
+pub(crate) struct StallExposureNs {
+    pub(crate) record: Datum,
+    pub(crate) samples_ns: Vec<u64>,
+    pub(crate) p95_ns: u64,
+}
+
+/// Measures `samples` stall exposures in native nanoseconds.
+///
+/// Same shape as [`measure_stall_exposure`], but the sample is
+/// the raw `Duration` from the deadline through classification
+/// in nanoseconds, so a one-nanosecond excess over the bound
+/// is visible instead of truncated away.
+///
+/// # Errors
+///
+/// Returns an error when `samples` is zero or classification
+/// does not leave a blocked worker stalled at the bound.
+pub(crate) fn measure_stall_exposure_ns(
+    samples: usize,
+    wakeup_delay: Duration,
+) -> Result<StallExposureNs, WorldError> {
+    if samples == 0 {
+        return Err(WorldError::Qualification(
+            "stall exposure needs a sample".to_owned(),
+        ));
+    }
+    let mut raw = Vec::with_capacity(samples);
+    for index in 0..samples {
+        let deadline = Instant::now();
+        if !wakeup_delay.is_zero() {
+            let wake = deadline + wakeup_delay;
+            while Instant::now() < wake {
+                thread::sleep(wake.saturating_duration_since(Instant::now()));
+            }
+        }
+        let mut session = super::open_session(&super::unit_id(index))?;
+        let (_row, _classification_us) = super::classify_session(&mut session, index, "blocked")?;
+        raw.push(u64::try_from(deadline.elapsed().as_nanos()).unwrap_or(u64::MAX));
+    }
+    let p95_ns = stall_p95_ns(&raw).expect("non-empty samples");
+    Ok(StallExposureNs {
+        record: exposure_datum_ns(&raw, p95_ns),
+        samples_ns: raw,
+        p95_ns,
+    })
+}
+
+fn exposure_datum_ns(raw: &[u64], p95_ns: u64) -> Datum {
+    Datum::Node {
+        tag: Symbol::qualified("world", "stall-exposure-ns-v1"),
+        fields: vec![
+            (
+                Symbol::new("samples"),
+                query::count_datum(super::count_usize(raw.len())),
+            ),
+            (Symbol::new("p95-ns"), query::count_datum(p95_ns)),
+            (
+                Symbol::new("raw-ns"),
+                Datum::Vector(raw.iter().copied().map(query::count_datum).collect()),
+            ),
+        ],
+    }
+}
+
 /// Measures `samples` exposures.
 ///
 /// `wakeup_delay` is time the observer stays silent after the deadline and
@@ -148,5 +237,64 @@ mod tests {
         assert!(!within_missed_ceiling(measured.p95_us));
         assert_eq!(count(field(&measured.record, "p95-us")), measured.p95_us);
         assert_ne!(measured.p95_us / 1_000, measured.p95_us);
+    }
+
+    #[test]
+    fn a_healthy_observer_stays_inside_thirty_seconds_in_nanoseconds() {
+        let measured = super::measure_stall_exposure_ns(5, Duration::ZERO).expect("healthy ns");
+        assert_eq!(measured.samples_ns.len(), 5);
+        assert!(
+            measured
+                .samples_ns
+                .iter()
+                .all(|sample| *sample <= super::STALL_CEILING_NS)
+        );
+        assert!(super::within_stall_ceiling_ns(measured.p95_ns));
+        let Datum::Node { fields, .. } = &measured.record else {
+            panic!("stall exposure ns record");
+        };
+        let p95 = fields
+            .iter()
+            .find(|(symbol, _)| symbol.as_qualified_str() == "p95-ns")
+            .map(|(_, found)| count(found))
+            .expect("p95-ns");
+        assert_eq!(p95, measured.p95_ns);
+    }
+
+    #[test]
+    fn a_thirty_one_second_wakeup_exceeds_the_bound_in_nanoseconds() {
+        let measured =
+            super::measure_stall_exposure_ns(5, Duration::from_secs(31)).expect("delayed ns");
+        assert!(measured.p95_ns > super::STALL_CEILING_NS);
+        assert!(!super::within_stall_ceiling_ns(measured.p95_ns));
+    }
+
+    #[test]
+    fn one_case_at_limit_plus_one_nanosecond_flips_the_p95() {
+        // Nearest-rank p95 of 100 samples is the 95th value
+        // (index 94). With 95 cases at the limit and 5 one
+        // nanosecond above, the p95 is the limit and passes.
+        let mut at_limit: Vec<u64> = vec![super::STALL_CEILING_NS; 95];
+        at_limit.extend([super::STALL_CEILING_NS + 1; 5]);
+        assert_eq!(
+            super::stall_p95_ns(&at_limit),
+            Some(super::STALL_CEILING_NS)
+        );
+        assert!(super::within_stall_ceiling_ns(
+            super::stall_p95_ns(&at_limit).expect("p95")
+        ));
+        // Six cases at limit + 1 push the 95th value over.
+        let mut over: Vec<u64> = vec![super::STALL_CEILING_NS; 94];
+        over.extend([super::STALL_CEILING_NS + 1; 6]);
+        assert_eq!(
+            super::stall_p95_ns(&over),
+            Some(super::STALL_CEILING_NS + 1)
+        );
+        assert!(!super::within_stall_ceiling_ns(
+            super::stall_p95_ns(&over).expect("p95")
+        ));
+        assert_eq!(super::stall_p95_ns(&[]), None);
+        assert!(super::within_stall_ceiling_ns(super::STALL_CEILING_NS));
+        assert!(!super::within_stall_ceiling_ns(super::STALL_CEILING_NS + 1));
     }
 }
