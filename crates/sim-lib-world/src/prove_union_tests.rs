@@ -7,6 +7,9 @@ use sim_kernel::Datum;
 
 use crate::prove;
 
+#[path = "parent_witness_tests.rs"]
+mod parent_witness_tests;
+
 #[test]
 fn the_public_denominator_is_the_phase_gates() {
     let before = crate::journal::calls_on_this_thread();
