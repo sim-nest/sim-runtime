@@ -44,12 +44,44 @@ fn text(value: &Datum) -> &str {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/seal-source-tests")
-        .join(name);
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("scratch");
+    // One invocation owns one disk fixture: the name selects the
+    // family, the pid and clock pick this invocation's directory.
+    // A second call with the same name never removes or reuses
+    // the first call's finished fixture.
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/seal-source-tests");
+    fs::create_dir_all(&base).expect("scratch base");
+    let root = base.join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    fs::create_dir(&root).expect("scratch");
     root
+}
+
+#[test]
+fn each_scratch_call_owns_its_fixture_exclusively() {
+    let first = scratch("same-name");
+    write(&first.join("marker"), "first\n");
+    let second = scratch("same-name");
+    assert_ne!(first, second, "two invocations shared one fixture");
+    assert_eq!(
+        fs::read_to_string(first.join("marker")).expect("first marker"),
+        "first\n",
+        "the second invocation reused or removed the first fixture"
+    );
+    write(&second.join("marker"), "second\n");
+    assert_eq!(
+        fs::read_to_string(first.join("marker")).expect("first marker still"),
+        "first\n"
+    );
+    assert_eq!(
+        fs::read_to_string(second.join("marker")).expect("second marker"),
+        "second\n"
+    );
 }
 
 fn write(path: &Path, bytes: &str) {
