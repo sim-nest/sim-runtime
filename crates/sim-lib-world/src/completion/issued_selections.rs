@@ -154,16 +154,23 @@ fn two_owner_issued_selections_swap_apart() {
         vec![format!("converge-original:{alpha_id}")]
     );
     let unnamed = replace_first(&alpha_log, "#(world/converge-v1 ", &pairs.unnamed);
-    let unnamed_reasons = reason_set(&judge(&unnamed, &alpha_digest, &alpha_sentence));
-    assert!(
-        unnamed_reasons
-            .iter()
-            .any(|reason| reason == &format!("converge-original:{alpha_id}")),
-        "{unnamed_reasons:?}"
+    assert_eq!(
+        reason_set(&judge(&unnamed, &alpha_digest, &alpha_sentence)),
+        vec![
+            format!("converge-original:{alpha_id}"),
+            "second-pass-work".to_owned()
+        ]
     );
-    assert!(
-        !unnamed_reasons.is_empty(),
-        "the unnamed law kept the preserve credit"
+    // Preserve replayed, native spelling missing: the second
+    // converge row is the unnamed gap, so zero work is not
+    // bound to a law that never ran.
+    let native_missing = replace_second(&alpha_log, "#(world/converge-v1 ", &pairs.unnamed);
+    assert_eq!(
+        reason_set(&judge(&native_missing, &alpha_digest, &alpha_sentence)),
+        vec![
+            format!("converge-original:{alpha_id}"),
+            "second-pass-work".to_owned()
+        ]
     );
 }
 
@@ -294,6 +301,27 @@ fn replace_first(log: &str, prefix: &str, line: &str) -> String {
         out.push('\n');
     }
     assert!(replaced, "the log did not contain {prefix}");
+    out
+}
+
+fn replace_second(log: &str, prefix: &str, line: &str) -> String {
+    let mut seen = 0;
+    let mut replaced = false;
+    let mut out = String::new();
+    for row in log.lines() {
+        if row.starts_with(prefix) {
+            seen += 1;
+            if seen == 2 {
+                out.push_str(line);
+                out.push('\n');
+                replaced = true;
+                continue;
+            }
+        }
+        out.push_str(row);
+        out.push('\n');
+    }
+    assert!(replaced, "the log did not contain two {prefix} rows");
     out
 }
 
