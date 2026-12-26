@@ -45,6 +45,9 @@ mod repair;
 #[path = "native_store_repair_cold_tests.rs"]
 mod repair_cold;
 
+#[path = "native_store_repair_residue_tests.rs"]
+mod repair_residue;
+
 #[path = "native_store_repair_more_tests.rs"]
 mod repair_more;
 
