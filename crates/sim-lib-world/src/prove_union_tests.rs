@@ -12,6 +12,7 @@ mod parent_witness_tests;
 
 #[test]
 fn the_public_denominator_is_the_phase_gates() {
+    crate::prove::retire_union_admission();
     let before = crate::journal::calls_on_this_thread();
     let operate_before = crate::operate::calls_on_this_thread();
     let cold = prove::run("cold", None).unwrap();
@@ -252,6 +253,7 @@ fn node_tag(value: &Datum) -> String {
 
 #[test]
 fn cold_command_pair_emits_typed_rows_and_replays_with_zero_work() {
+    crate::prove::retire_union_admission();
     let command = crate::ProveCommandLib::new();
     let argv_cold = vec!["prove".to_owned(), "run".to_owned(), "cold".to_owned()];
     let journal_before = crate::journal::calls_on_this_thread();
