@@ -51,6 +51,9 @@ mod decision;
 #[path = "native_store_switch_tests.rs"]
 mod switch_tests;
 
+#[path = "native_store_switch_stop_tests.rs"]
+mod switch_stop_tests;
+
 #[path = "native_store_probe_tests.rs"]
 mod probe_tests;
 
