@@ -42,6 +42,9 @@ mod removal;
 #[path = "native_store_repair_tests.rs"]
 mod repair;
 
+#[path = "native_store_repair_cold_tests.rs"]
+mod repair_cold;
+
 #[path = "native_store_repair_more_tests.rs"]
 mod repair_more;
 
