@@ -58,3 +58,80 @@ fn writer_acknowledgement_matches_its_next_reader() {
         fs::remove_dir_all(dir).expect("scratch");
     }
 }
+
+#[test]
+fn reader_after_failed_release_with_hold_gone() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("reader_after_failed_release_with_hold_gone");
+    // Failed release observed at its owner: the public name
+    // is still open and the hold survives. The hold then
+    // disappears; the reader must see no false positive.
+    {
+        let dir = super::super::scratch("failed-release-hold-gone");
+        let _ = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        fs::remove_file(dir.join("deliver-native")).expect("marker");
+        let writer = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "native",
+            &test,
+            &[("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1")],
+        ));
+        assert_eq!(
+            super::super::value(&writer, "reason"),
+            "native-unretained",
+            "{writer}"
+        );
+        assert!(
+            fs::read(dir.join("repair-deliver-native"))
+                .expect("public")
+                .starts_with(b"open "),
+            "the failed release settled the public name"
+        );
+        fs::remove_file(dir.join("repair-deliver-native.hold")).expect("hold disappears");
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        assert_eq!(
+            super::super::value(&cold, "reason"),
+            "native-uncommitted",
+            "{cold}"
+        );
+        assert_eq!(super::super::value(&cold, "noop"), "-", "{cold}");
+        // A retry writer settles the still-open record; only
+        // then does the reader match the publication.
+        let retry = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_eq!(super::super::value(&retry, "noop"), "false", "{retry}");
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+    // Positive control: a failed release whose public name
+    // already carries the durable done body - the hold
+    // disappearing changes nothing; the reader matches.
+    {
+        let dir = super::super::scratch("failed-release-done-gone");
+        let _ = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        fs::remove_file(dir.join("deliver-native")).expect("marker");
+        let writer = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "native",
+            &test,
+            &[("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1")],
+        ));
+        assert_eq!(
+            super::super::value(&writer, "reason"),
+            "native-unretained",
+            "{writer}"
+        );
+        assert!(
+            fs::read(dir.join("repair-deliver-native"))
+                .expect("public")
+                .starts_with(b"done "),
+            "the public name is not done"
+        );
+        fs::remove_file(dir.join("repair-deliver-native.hold")).expect("hold disappears");
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+}
