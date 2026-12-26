@@ -507,3 +507,72 @@ fn repair_names(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>, u64, u64) {
         fs::metadata(&hold).expect("hold metadata").ino(),
     )
 }
+
+#[test]
+fn only_the_owning_attempt_withdraws_its_open() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("only_the_owning_attempt_withdraws_its_open");
+    let dir = super::super::scratch("own-open");
+    // The first writer fails at the finish sync and leaves an
+    // open; a faulted retry splits it into two inodes.
+    let opened = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_unretained(&opened, "open before the split");
+    let head = plain_head(&dir);
+    let faulted = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLIC_REBIND", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1"),
+        ],
+    ));
+    assert_unretained(&faulted, "faulted split open");
+    assert_eq!(plain_head(&dir), head, "the fault changed the journal head");
+    let (public, _hold, public_ino, hold_ino) = repair_names(&dir);
+    assert_ne!(public_ino, hold_ino, "the split is two inodes");
+    assert!(public.starts_with(b"open "), "public={public:?}");
+
+    // A foreign open (a different id) reuses the hold name.
+    // The foreign attempt must not withdraw or rename it,
+    // and the prior commit's head must not move.
+    let foreign = b"open 2\n";
+    fs::write(dir.join("repair-deliver-native.hold"), foreign).expect("foreign open");
+    let attempt = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_unretained(&attempt, "foreign attempt withdrew the open");
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native.hold")).expect("foreign open kept"),
+        foreign,
+        "the foreign open was rewritten"
+    );
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native")).expect("public kept"),
+        public,
+        "the public open was rewritten"
+    );
+    assert_eq!(plain_head(&dir), head, "the foreign attempt moved the head");
+    assert_cold_uncommitted(&dir, &test, "foreign attempt credited");
+
+    // Healthy control: the owning open (its own body restored
+    // to the hold name) settles, the hold is withdrawn, and
+    // the fresh reader recovers the prior commit.
+    fs::write(dir.join("repair-deliver-native.hold"), &public).expect("own open");
+    let settled = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_ne!(
+        super::super::value(&settled, "reason"),
+        "native-unretained",
+        "{settled}"
+    );
+    assert!(!dir.join("repair-deliver-native.hold").exists(), "hold remains");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(plain_head(&dir), head);
+    fs::remove_dir_all(dir).expect("scratch");
+}
