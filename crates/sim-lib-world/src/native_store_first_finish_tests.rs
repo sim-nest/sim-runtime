@@ -576,3 +576,81 @@ fn only_the_owning_attempt_withdraws_its_open() {
     assert_eq!(plain_head(&dir), head);
     fs::remove_dir_all(dir).expect("scratch");
 }
+
+#[test]
+fn hold_reads_when_the_repair_name_is_absent() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("hold_reads_when_the_repair_name_is_absent");
+    // A hold present with the repair name absent blocks
+    // credit: the attempt refuses, the hold is preserved
+    // byte-for-byte, and the cold caller is uncommitted.
+    {
+        let dir = super::super::scratch("absent-repair-hold");
+        let _ = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        fs::remove_file(dir.join("deliver-native")).expect("marker");
+        let repaired = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_eq!(super::super::value(&repaired, "noop"), "false", "{repaired}");
+        fs::remove_dir_all(dir.join("caller")).expect("journal");
+        let failed = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "native",
+            &test,
+            &[
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_BODY_STAT", "1"),
+            ],
+        ));
+        assert_unretained(&failed, "faulted finish");
+        assert!(
+            !dir.join("repair-deliver-native").exists(),
+            "the public name survived the faulted finish"
+        );
+        let hold = fs::read(dir.join("repair-deliver-native.hold")).expect("hold");
+        assert!(hold.starts_with(b"done "), "hold={hold:?}");
+        let attempt = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_unretained(&attempt, "absent repair name ignored the hold");
+        assert_eq!(
+            fs::read(dir.join("repair-deliver-native.hold")).expect("hold kept"),
+            hold,
+            "the attempt rewrote the hold"
+        );
+        assert_cold_uncommitted(&dir, &test, "hold read as absent");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+    // A backup is credited only with a matching primary
+    // head: removing only the primary head (head.bak
+    // present) refuses, the head stays absent, and the
+    // cold caller is uncommitted.
+    {
+        let dir = super::super::scratch("absent-repair-backup");
+        let _ = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        for part in ["ledger", "head", "seal"] {
+            fs::copy(dir.join(part), dir.join(format!("{part}.bak"))).expect(part);
+        }
+        fs::remove_file(dir.join("repair-deliver-native")).expect("repair");
+        let head_bak = fs::read(dir.join("head.bak")).expect("head.bak");
+        fs::remove_file(dir.join("head")).expect("head");
+        let attempt = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_unretained(&attempt, "backup credited without a primary head");
+        assert!(!dir.join("head").exists(), "the attempt restored the head from the backup");
+        assert_eq!(
+            fs::read(dir.join("head.bak")).expect("head.bak kept"),
+            head_bak,
+            "the attempt consumed the backup"
+        );
+        assert_cold_uncommitted(&dir, &test, "backup credited without a primary head");
+        // Healthy control: the primary head restored from
+        // its backup settles the repair.
+        fs::copy(dir.join("head.bak"), dir.join("head")).expect("restore head");
+        let settled = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_eq!(super::super::value(&settled, "noop"), "false", "{settled}");
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+}
