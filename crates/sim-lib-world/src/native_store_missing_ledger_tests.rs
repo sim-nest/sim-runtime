@@ -5,6 +5,8 @@
 
 use std::fs;
 
+#[path = "native_store_first_writer_tests.rs"]
+mod first_writer;
 #[test]
 fn seal_observed_on_the_missing_ledger_path() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {

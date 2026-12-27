@@ -4,7 +4,6 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
-
 #[path = "native_store_cleanup_read_tests.rs"]
 mod cleanup_read;
 #[path = "native_store_cleanup_source_tests.rs"]
