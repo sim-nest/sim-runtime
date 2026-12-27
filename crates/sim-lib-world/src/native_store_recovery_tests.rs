@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal, JournalHead};
 
+#[path = "native_store_later_append_tests.rs"]
+mod later_append;
+
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some(role @ ("native" | "fixed")) => {
