@@ -655,3 +655,44 @@ fn hold_reads_when_the_repair_name_is_absent() {
     }
 }
 
+
+#[test]
+fn reread_after_rival_commits_is_not_credited_to_the_paused_attempt() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("reread_after_rival_commits_is_not_credited_to_the_paused_attempt");
+    let dir = super::super::scratch("reread-rival-commits");
+    let mut first = PauseChild::spawn(
+        &dir,
+        &test,
+        "cooperate-finish-arrived-0",
+        &[("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")],
+    );
+    first.wait_arrived();
+    // The rival publishes and finishes while the first attempt
+    // is paused after its own switch.
+    let rival = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(super::super::value(&rival, "tag"), "world/deliver-v1", "{rival}");
+    assert_eq!(super::super::value(&rival, "noop"), "false", "{rival}");
+    assert!(
+        fs::read(dir.join("repair-deliver-native"))
+            .expect("retained receipt")
+            .starts_with(b"done "),
+        "the rival did not finish the repair"
+    );
+    fs::write(dir.join("cooperate-finish-release"), b"1").expect("release first");
+    // The first attempt's reread of the record sees the
+    // rival's done. It must not credit that commit to
+    // itself.
+    let reply = super::super::fact(&first.finish());
+    assert_eq!(
+        super::super::value(&reply, "reason"),
+        "native-unretained",
+        "{reply}"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "tag"), "world/deliver-v1", "{cold}");
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
