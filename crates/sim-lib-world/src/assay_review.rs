@@ -16,7 +16,7 @@ use super::{
 // deltas, policy, shape and workspace provider. The provider hashes are kernel
 // string content IDs of the four files measured by the projection installer.
 // Registry 0.5.3 is archive 1b8007d9fc7c727277877f7d0f57a171af091367798e7809af2e0b5c347336fa.
-const FROZEN_SUBJECT: &str = "b694230e0ac317b3c9bec6131352a380b3b29a60c9bccb421658b358a610bb28";
+const FROZEN_SUBJECT: &str = "10bb5af3a74bd300f1eca5f34e2e907965408f9a19e34681f4aa6a76442ee7d8";
 const WORKSPACE_PROVIDER: [u8; 32] = [
     0x4b, 0x9f, 0x7e, 0xa4, 0x8b, 0x50, 0x91, 0x4c, 0x63, 0x79, 0x64, 0x5b, 0x7c, 0xca, 0x87, 0x5e,
     0x22, 0x5a, 0xd3, 0x0c, 0x3a, 0x6e, 0xd4, 0x64, 0x9e, 0x51, 0x05, 0xcf, 0x02, 0x5a, 0x28, 0x9d,
@@ -79,7 +79,7 @@ mod tests {
             (WORKSPACE_PROVIDER, FROZEN_SUBJECT),
             (
                 REGISTRY_PROVIDER,
-                "57692d101991480676e6da66cdcf68a619484eafbde4ac8d3c528493d211f482",
+                "0a91cf3ecca7dddbed30175e3b635bf78ebcb1a212a4fc1deab11d0aaabe1ded",
             ),
         ] {
             package.code.bytes = code;
