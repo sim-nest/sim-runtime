@@ -15,6 +15,7 @@ thread_local! {
 }
 
 /// Drops the mutant sweep remembered on this thread.
+#[cfg(test)]
 pub(crate) fn retire_mutant_sweep() {
     REMEMBERED.with(|slot| *slot.borrow_mut() = None);
 }
@@ -91,6 +92,7 @@ fn sweep(batch: &SemanticBatch) -> Result<(), WorldError> {
     Ok(())
 }
 
+#[cfg(test)]
 fn sweeps() -> u64 {
     SWEEPS.with(Cell::get)
 }
