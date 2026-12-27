@@ -11,9 +11,10 @@ mod cleanup_read;
 mod cleanup_source;
 #[path = "native_store_missing_ledger_tests.rs"]
 mod missing_ledger;
+#[path = "native_store_switch_tests_r28.rs"]
+mod switch;
 #[path = "native_store_writer_cleanup_tests.rs"]
 mod writer_cleanup;
-
 #[test]
 fn a_fresh_reader_uses_the_synced_head() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
