@@ -229,7 +229,7 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str, parent: &Observation) 
     let record = read_record(dir, kind, case);
     match parent {
         Observation::Unreadable | Observation::Mismatch => Begin::Refuse,
-        Observation::Empty => open_empty(dir, kind, case, record),
+        Observation::Empty => open_empty(dir, lock, kind, case, record),
         Observation::Absent => match record {
             Record::Open(id) => Begin::Open { id, created: false },
             Record::Done(id) => match probe_marker(dir, &format!("{kind}-{case}")) {
@@ -248,10 +248,10 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str, parent: &Observation) 
             Record::Absent => match law::sealed(dir, lock, kind, case) {
                 Ready::Unreadable => Begin::Refuse,
                 Ready::Repair if law::store_is_new(dir, kind, case) => Begin::Ready,
-                Ready::Repair | Ready::Generation => open_record(dir, kind, case, 0),
+                Ready::Repair | Ready::Generation => open_record(dir, lock, kind, case, 0),
                 Ready::Intact => match probe_marker(dir, &format!("{kind}-{case}")) {
                     Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
-                    Probe::Other => open_record(dir, kind, case, 0),
+                    Probe::Other => open_record(dir, lock, kind, case, 0),
                 },
             },
             Record::Unreadable => Begin::Refuse,
@@ -265,19 +265,19 @@ fn begin(dir: &File, lock: &File, kind: &str, case: &str, parent: &Observation) 
     }
 }
 
-fn open_empty(dir: &File, kind: &str, case: &str, record: Record) -> Begin {
+fn open_empty(dir: &File, lock: &File, kind: &str, case: &str, record: Record) -> Begin {
     match record {
         Record::Unreadable => Begin::Refuse,
         Record::Open(id) => Begin::Open { id, created: false },
-        Record::Absent => open_after_probe(dir, kind, case, 0),
-        Record::Done(id) => open_after_probe(dir, kind, case, id),
+        Record::Absent => open_after_probe(dir, lock, kind, case, 0),
+        Record::Done(id) => open_after_probe(dir, lock, kind, case, id),
     }
 }
 
-fn open_after_probe(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
+fn open_after_probe(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
     match probe_marker(dir, &format!("{kind}-{case}")) {
         Probe::Spoiled | Probe::Unreadable => Begin::Refuse,
-        Probe::Other => open_record(dir, kind, case, previous),
+        Probe::Other => open_record(dir, lock, kind, case, previous),
     }
 }
 
@@ -422,10 +422,10 @@ fn open_next(
     if std::env::var_os("SIM_WORLD_NATIVE_EXIT_BEFORE_OPEN").is_some() {
         std::process::exit(91);
     }
-    open_record(dir, kind, case, previous)
+    open_record(dir, lock, kind, case, previous)
 }
 
-fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
+fn open_record(dir: &File, lock: &File, kind: &str, case: &str, previous: u64) -> Begin {
     let Some(id) = hold::next_id(dir, kind, case, previous) else {
         return Begin::Refuse;
     };
@@ -434,7 +434,7 @@ fn open_record(dir: &File, kind: &str, case: &str, previous: u64) -> Begin {
         return Begin::Open { id, created: true };
     }
     if let Some(before) = before.as_ref() {
-        decision::drop_unsynced_open(dir, kind, case, id, before);
+        decision::drop_unsynced_open(dir, lock, kind, case, id, before);
     }
     Begin::Refuse
 }

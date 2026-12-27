@@ -11,6 +11,8 @@ mod cleanup_read;
 mod cleanup_source;
 #[path = "native_store_missing_ledger_tests.rs"]
 mod missing_ledger;
+#[path = "native_store_writer_cleanup_tests.rs"]
+mod writer_cleanup;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
