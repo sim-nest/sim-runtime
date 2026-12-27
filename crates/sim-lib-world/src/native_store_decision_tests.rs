@@ -3,7 +3,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::fs;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
 #[path = "native_store_cleanup_read_tests.rs"]
 mod cleanup_read;
@@ -13,9 +13,6 @@ mod cleanup_source;
 mod missing_ledger;
 #[path = "native_store_writer_cleanup_tests.rs"]
 mod writer_cleanup;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::Command;
 
 #[test]
 fn a_fresh_reader_uses_the_synced_head() {
