@@ -11,6 +11,9 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
+#[path = "native_store_generation_r32_tests.rs"]
+mod generation_r32;
+
 #[test]
 fn older_lock_generation_is_not_zero_work() {
     if child_handled() {
