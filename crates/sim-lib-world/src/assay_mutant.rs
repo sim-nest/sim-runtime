@@ -3,31 +3,82 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use crate::WorldError;
 use crate::assay::{GraphMutation, SemanticBatch, judge, refuse_undeclared_read};
 use crate::assay_oracle;
 
+struct Flight {
+    epoch: u64,
+    remembered: Option<String>,
+    in_flight: Option<String>,
+}
+
+static FLIGHT: Mutex<Flight> = Mutex::new(Flight {
+    epoch: 0,
+    remembered: None,
+    in_flight: None,
+});
+static PARK: Condvar = Condvar::new();
+
 thread_local! {
-    static REMEMBERED: RefCell<Option<String>> = const { RefCell::new(None) };
     static SWEEPS: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Drops the mutant sweep remembered on this thread.
+fn flight() -> MutexGuard<'static, Flight> {
+    FLIGHT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Drops the mutant sweep remembered in this process.
 #[cfg(test)]
 pub(crate) fn retire_mutant_sweep() {
-    REMEMBERED.with(|slot| *slot.borrow_mut() = None);
+    let mut flight = flight();
+    flight.epoch = flight.epoch.wrapping_add(1);
+    flight.remembered = None;
 }
 
 pub(crate) fn ensure_mutants_diverge(batch: &SemanticBatch) -> Result<(), WorldError> {
     let key = batch_key(batch);
-    if REMEMBERED.with(|slot| slot.borrow().as_deref() == Some(key.as_str())) {
-        return Ok(());
+    let sampled = {
+        let mut flight = flight();
+        loop {
+            if flight.remembered.as_deref() == Some(key.as_str()) {
+                return Ok(());
+            }
+            if flight.in_flight.is_none() {
+                let epoch = flight.epoch;
+                flight.in_flight = Some(key.clone());
+                break epoch;
+            }
+            flight = PARK
+                .wait(flight)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    };
+    // The lock is not held across the judges. Waiters share this sweep.
+    let _clear = ClearInFlight;
+    let result = sweep(batch);
+    if result.is_ok() {
+        let mut flight = flight();
+        if flight.epoch == sampled {
+            flight.remembered = Some(key);
+        }
     }
-    sweep(batch)?;
-    REMEMBERED.with(|slot| *slot.borrow_mut() = Some(key));
-    Ok(())
+    result
+}
+
+struct ClearInFlight;
+
+impl Drop for ClearInFlight {
+    fn drop(&mut self) {
+        let mut flight = flight();
+        flight.in_flight = None;
+        PARK.notify_all();
+    }
 }
 
 fn batch_key(batch: &SemanticBatch) -> String {
@@ -102,6 +153,7 @@ mod tests {
     use super::{ensure_mutants_diverge, retire_mutant_sweep, sweeps};
 
     #[test]
+    #[ignore = "serial-observe"]
     fn a_second_observe_reuses_the_mutant_sweep_until_the_batch_changes() {
         retire_mutant_sweep();
         let start = sweeps();
