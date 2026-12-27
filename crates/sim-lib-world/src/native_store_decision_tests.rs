@@ -9,6 +9,8 @@ use std::fs;
 mod cleanup_read;
 #[path = "native_store_cleanup_source_tests.rs"]
 mod cleanup_source;
+#[path = "native_store_missing_ledger_tests.rs"]
+mod missing_ledger;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
