@@ -5,6 +5,8 @@
 
 use std::fs;
 
+#[path = "native_store_cleanup_read_tests.rs"]
+mod cleanup_read;
 #[path = "native_store_cleanup_source_tests.rs"]
 mod cleanup_source;
 use std::os::unix::fs::PermissionsExt;
