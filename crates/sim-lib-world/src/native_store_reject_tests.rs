@@ -26,6 +26,9 @@ mod separate_r40;
 #[path = "native_store_credit_r41_tests.rs"]
 mod credit_r41;
 
+#[path = "native_store_plain_r43_tests.rs"]
+mod plain_r43;
+
 #[test]
 fn older_lock_generation_is_not_zero_work() {
     if child_handled() {
