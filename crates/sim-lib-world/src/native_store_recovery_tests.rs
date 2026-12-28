@@ -20,13 +20,14 @@ mod switch_r33;
 
 #[path = "native_store_verified_r36_tests.rs"]
 mod verified_r36;
+#[path = "native_store_locked_r44_tests.rs"]
+mod locked_r44;
 
 #[path = "native_store_left_r42_tests.rs"]
 mod left_r42;
 
 #[path = "native_store_third_r37_tests.rs"]
 mod third_r37;
-
 
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
