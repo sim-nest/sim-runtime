@@ -15,12 +15,14 @@ use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal, Journ
 #[path = "native_store_later_append_tests.rs"]
 mod later_append;
 
-
 #[path = "native_store_switch_r33_tests.rs"]
 mod switch_r33;
 
 #[path = "native_store_verified_r36_tests.rs"]
 mod verified_r36;
+
+#[path = "native_store_left_r42_tests.rs"]
+mod left_r42;
 
 #[path = "native_store_third_r37_tests.rs"]
 mod third_r37;
