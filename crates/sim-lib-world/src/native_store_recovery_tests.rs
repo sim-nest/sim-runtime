@@ -19,6 +19,9 @@ mod later_append;
 #[path = "native_store_switch_r33_tests.rs"]
 mod switch_r33;
 
+#[path = "native_store_verified_r36_tests.rs"]
+mod verified_r36;
+
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some(role @ ("native" | "fixed")) => {
