@@ -20,6 +20,9 @@ mod held_r34;
 #[path = "native_store_between_r35_tests.rs"]
 mod between_r35;
 
+#[path = "native_store_separate_r40_tests.rs"]
+mod separate_r40;
+
 #[test]
 fn older_lock_generation_is_not_zero_work() {
     if child_handled() {
