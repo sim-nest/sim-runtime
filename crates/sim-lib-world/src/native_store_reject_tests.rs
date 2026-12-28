@@ -14,6 +14,9 @@ use std::path::Path;
 #[path = "native_store_generation_r32_tests.rs"]
 mod generation_r32;
 
+#[path = "native_store_held_r34_tests.rs"]
+mod held_r34;
+
 #[test]
 fn older_lock_generation_is_not_zero_work() {
     if child_handled() {
