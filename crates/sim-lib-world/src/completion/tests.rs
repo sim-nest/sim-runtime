@@ -189,7 +189,6 @@ fn exact_unpublished() -> Vec<ReleaseObligation> {
     })
     .collect()
 }
-
 fn unpublished() -> Vec<ReleaseObligation> {
     [
         "sim-codec-mspdi",
@@ -233,7 +232,6 @@ fn a_scoped_fixture_returns_a_stable_portable_seal() {
     assert!(!first.digest.value.is_empty());
     assert_eq!(first.checker_receipts.len(), 25);
 }
-
 #[test]
 fn a_changed_fact_changes_the_digest() {
     let inputs = proved();
@@ -244,7 +242,6 @@ fn a_changed_fact_changes_the_digest() {
     assert_ne!(sealed.digest, next.digest);
     assert_eq!(next.evidence.value, "evidence-set-2");
 }
-
 #[test]
 fn shade_1_stays_a_construction_specimen_gap() {
     let mut inputs = proved();
@@ -690,6 +687,8 @@ mod named_delivery_trial;
 
 #[path = "guest_subject_r45_tests.rs"]
 mod guest_subject_r45;
+#[path = "journal_replay_r51_tests.rs"]
+mod journal_replay_r51;
 #[path = "land_records_r46_tests.rs"]
 mod land_records_r46;
 #[path = "linux_stage_lines.rs"]
