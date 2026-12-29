@@ -21,13 +21,11 @@ fn roadmap_id() -> SelectedRoadmapId {
         value: "roadmap-selected".to_owned(),
     }
 }
-
 fn world_id() -> WorldSealId {
     WorldSealId {
         value: "world-final".to_owned(),
     }
 }
-
 fn export(project: &str) -> String {
     format!(
         "\
@@ -696,5 +694,7 @@ pub(super) mod linux_native_tests;
 #[path = "named_delivery_trial.rs"]
 mod named_delivery_trial;
 
+#[path = "guest_subject_r45_tests.rs"]
+mod guest_subject_r45;
 #[path = "linux_stage_lines.rs"]
 pub(super) mod linux_stage_lines;
