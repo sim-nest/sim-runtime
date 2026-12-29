@@ -251,7 +251,6 @@ fn shade_1_stays_a_construction_specimen_gap() {
     assert!(found.contains(&"construction-specimen"));
     assert!(!found.iter().any(|reason| reason.contains("PortableClosed")));
 }
-
 #[test]
 fn unpublished_releases_stay_gaps_on_an_otherwise_proved_subject() {
     let mut inputs = proved();
@@ -277,7 +276,6 @@ fn unpublished_releases_stay_gaps_on_an_otherwise_proved_subject() {
             .any(|reason| reason.contains("sim-lib-doc-core"))
     );
 }
-
 fn admitted_for(
     releases: &[ReleaseObligation],
 ) -> (
@@ -311,7 +309,6 @@ fn admitted_for(
     inputs.3.revocations = scoped.revocations;
     inputs
 }
-
 #[test]
 fn exact_git_source_releases_discharge_unpublished_tooling() {
     let inputs = admitted_for(&exact_unpublished());
@@ -695,3 +692,5 @@ mod land_records_r46;
 pub(super) mod linux_stage_lines;
 #[path = "same_bytes_r47_tests.rs"]
 mod same_bytes_r47;
+#[path = "seal_domain_r54_tests.rs"]
+mod seal_domain_r54;
