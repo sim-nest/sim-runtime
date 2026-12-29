@@ -141,7 +141,6 @@ fn proved() -> (
         vec![transfer],
     )
 }
-
 fn derive(
     inputs: &(
         SelectedRoadmap,
@@ -153,11 +152,9 @@ fn derive(
 ) -> Result<CompletionSeal, Vec<super::CompletionGap>> {
     derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
 }
-
 fn reasons(gaps: &[super::CompletionGap]) -> Vec<&str> {
     gaps.iter().map(|gap| gap.reason.as_str()).collect()
 }
-
 fn exact_unpublished() -> Vec<ReleaseObligation> {
     [
         (
@@ -697,3 +694,5 @@ mod guest_subject_r45;
 mod land_records_r46;
 #[path = "linux_stage_lines.rs"]
 pub(super) mod linux_stage_lines;
+#[path = "same_bytes_r47_tests.rs"]
+mod same_bytes_r47;
