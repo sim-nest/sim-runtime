@@ -39,7 +39,6 @@ input remote/hostile unavailable -
 "
     )
 }
-
 fn independent() -> Datum {
     crate::fresh::run(
         &export("harbor"),
@@ -47,7 +46,6 @@ fn independent() -> Datum {
     )
     .expect("fresh independent change")
 }
-
 fn shade() -> Datum {
     crate::fresh::run(
         &export("lantern"),
@@ -55,7 +53,6 @@ fn shade() -> Datum {
     )
     .expect("fresh construction specimen")
 }
-
 fn proved() -> (
     SelectedRoadmap,
     RebuiltExecution,
@@ -696,5 +693,7 @@ mod named_delivery_trial;
 
 #[path = "guest_subject_r45_tests.rs"]
 mod guest_subject_r45;
+#[path = "land_records_r46_tests.rs"]
+mod land_records_r46;
 #[path = "linux_stage_lines.rs"]
 pub(super) mod linux_stage_lines;
