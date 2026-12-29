@@ -239,6 +239,40 @@ mod tests {
     }
 
     #[test]
+    fn claim_15_reconstructs_from_complete_inventories() {
+        // One run and cut, complete lease and effect
+        // originals: the live lease and the lost
+        // acknowledgement reach distinct gaps.
+        let found = execute().expect("complete inventories");
+        assert_eq!(found.leased, "leased");
+        assert_eq!(found.dispatched, "dispatched");
+        assert_ne!(found.leased_seal, found.dispatched_seal);
+        let leased = super::row_report("leased").expect("leased rows");
+        assert!(leased.contains("lease=live"), "{leased}");
+        assert!(leased.contains("state=verified"), "{leased}");
+        let dispatched = super::row_report("dispatched").expect("dispatched rows");
+        assert!(dispatched.contains("state=dispatched"), "{dispatched}");
+        assert!(dispatched.contains("receipt=absent"), "{dispatched}");
+        let settled = super::row_report("settled").expect("settled rows");
+        assert!(settled.contains("lease=expired"), "{settled}");
+        // Every case's seal is reconstructed from its
+        // own inventory rows, never a shared value.
+        let seals = [
+            found.settled_seal.as_str(),
+            found.dispatched_seal.as_str(),
+            found.divergent_seal.as_str(),
+            found.uncertain_seal.as_str(),
+            found.leased_seal.as_str(),
+            found.replayed_seal.as_str(),
+            found.historical_seal.as_str(),
+        ];
+        let mut seen = std::collections::BTreeSet::new();
+        for seal in seals {
+            assert!(seen.insert(seal), "duplicate seal {seal}");
+        }
+    }
+
+    #[test]
     fn a_claim_label_is_not_an_effects_case() {
         let found = run("completion/claim-15").expect("label");
         assert_eq!(super::detail(&found).expect("detail"), "unknown-case");
