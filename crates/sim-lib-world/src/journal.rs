@@ -42,9 +42,14 @@ thread_local! {
 }
 
 /// Drops the journal export captured on this thread.
+///
+/// A retained export also drops this thread's phase-union admission.
+/// An empty clear leaves that admission in place.
 pub(crate) fn clear_export() {
-    EXPORT.with(|slot| *slot.borrow_mut() = None);
-    crate::prove::retire_union_admission();
+    let dropped = EXPORT.with(|slot| slot.borrow_mut().take());
+    if dropped.is_some() {
+        crate::prove::retire_union_admission();
+    }
 }
 
 /// Takes the journal export captured by the loaded replay command.

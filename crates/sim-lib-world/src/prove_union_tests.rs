@@ -7,8 +7,12 @@ use sim_kernel::Datum;
 
 use crate::prove;
 
+#[path = "parent_witness_tests.rs"]
+mod parent_witness_tests;
+
 #[test]
 fn the_public_denominator_is_the_phase_gates() {
+    crate::prove::retire_union_admission();
     let before = crate::journal::calls_on_this_thread();
     let operate_before = crate::operate::calls_on_this_thread();
     let cold = prove::run("cold", None).unwrap();
@@ -238,4 +242,64 @@ fn bool_field(value: &Datum, name: &str) -> bool {
         panic!("bool {name}");
     };
     *value
+}
+
+fn node_tag(value: &Datum) -> String {
+    let Datum::Node { tag, .. } = value else {
+        panic!("node");
+    };
+    tag.as_qualified_str()
+}
+
+#[test]
+fn cold_command_pair_emits_typed_rows_and_replays_with_zero_work() {
+    crate::prove::retire_union_admission();
+    let command = crate::ProveCommandLib::new();
+    let argv_cold = vec!["prove".to_owned(), "run".to_owned(), "cold".to_owned()];
+    let journal_before = crate::journal::calls_on_this_thread();
+    let operate_before = crate::operate::calls_on_this_thread();
+    let cold = command.run(&argv_cold).expect("cold dispatch");
+    // Typed return, rows in order, exit Ok.
+    assert_eq!(node_tag(&cold), "prove/cold-v1");
+    assert_eq!(number(&cold, "denominator"), 29);
+    assert_eq!(number(&cold, "executed"), 29);
+    // The first call does the work: journal and operate calls
+    // advance by the cold run's fixed amount.
+    assert_eq!(crate::journal::calls_on_this_thread(), journal_before + 2);
+    assert_eq!(crate::operate::calls_on_this_thread(), operate_before + 4);
+    // A second cold dispatch emits byte-identical rows.
+    let again = command.run(&argv_cold).expect("cold replay dispatch");
+    assert_eq!(again, cold);
+    let journal_after_cold = crate::journal::calls_on_this_thread();
+    let operate_after_cold = crate::operate::calls_on_this_thread();
+    let view = text(&cold, "view");
+    // Replay through the view: zero further journal or
+    // operate invokes.
+    let argv_replay = vec![
+        "prove".to_owned(),
+        "run".to_owned(),
+        "D1".to_owned(),
+        view.clone(),
+    ];
+    let d1 = command.run(&argv_replay).expect("replay dispatch");
+    assert_eq!(node_tag(&d1), "prove/reuse-v1");
+    assert_eq!(number(&d1, "reused"), 29);
+    assert_eq!(number(&d1, "false-reuse"), 0);
+    assert_eq!(crate::journal::calls_on_this_thread(), journal_after_cold);
+    assert_eq!(crate::operate::calls_on_this_thread(), operate_after_cold);
+    // The reader's decision matches the issued replay.
+    let frontier = prove::frontier(Some(&view)).unwrap();
+    assert!(bool_field(&frontier, "complete"));
+    assert_eq!(number(&frontier, "executed"), number(&cold, "executed"));
+    // A constructed positive substituted for the cold result
+    // (a forged view) is refused, not replayed.
+    let forged = command
+        .run(&[
+            "prove".to_owned(),
+            "run".to_owned(),
+            "D1".to_owned(),
+            "prove/reuse-v1 forged".to_owned(),
+        ])
+        .expect("forged dispatch returns a typed refusal");
+    assert_eq!(text(&forged, "reason"), "refresh-needed");
 }

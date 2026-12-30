@@ -348,6 +348,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "serial-observe"]
     fn crates_io_observations_of_two_versions_differ() {
         let older = super::observe("sim-lib-world", "0.1.36").expect("0.1.36");
         let selected = super::observe("sim-lib-world", "0.1.37").expect("0.1.37");

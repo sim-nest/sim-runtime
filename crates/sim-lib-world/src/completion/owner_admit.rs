@@ -189,24 +189,48 @@ fn retained_source_identity(subject: &str) -> Option<CheckerCatalog> {
 }
 
 pub(crate) fn clear_source_identity() {
-    RETAINED_SOURCE_IDENTITY.with(|slot| *slot.borrow_mut() = None);
-    crate::prove::retire_union_admission();
+    let dropped = RETAINED_SOURCE_IDENTITY.with(|slot| slot.borrow_mut().take().is_some());
+    if dropped {
+        crate::prove::retire_union_admission();
+    }
 }
 
 pub(crate) fn clear_journal_completion() {
-    RETAINED_REPLAY.with(|slot| *slot.borrow_mut() = None);
-    crate::prove::retire_union_admission();
+    let dropped = RETAINED_REPLAY.with(|slot| slot.borrow_mut().take().is_some());
+    if dropped {
+        crate::prove::retire_union_admission();
+    }
 }
 
 pub(crate) fn clear_owner_claims() {
-    RETAINED_OWNER_CLAIMS.with(|slot| slot.borrow_mut().clear());
-    crate::prove::retire_union_admission();
+    let dropped = RETAINED_OWNER_CLAIMS.with(|slot| {
+        let mut claims = slot.borrow_mut();
+        if claims.is_empty() {
+            false
+        } else {
+            claims.clear();
+            true
+        }
+    });
+    if dropped {
+        crate::prove::retire_union_admission();
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn clear_supplied_owner_claims() {
-    SUPPLIED_OWNER_CLAIMS.with(|slot| slot.borrow_mut().clear());
-    crate::prove::retire_union_admission();
+    let dropped = SUPPLIED_OWNER_CLAIMS.with(|slot| {
+        let mut claims = slot.borrow_mut();
+        if claims.is_empty() {
+            false
+        } else {
+            claims.clear();
+            true
+        }
+    });
+    if dropped {
+        crate::prove::retire_union_admission();
+    }
 }
 
 /// Holds one owner claim until the next final-catalog assembly takes it.

@@ -2,12 +2,19 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
-
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
-use std::process::Command;
-
+use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+#[path = "native_store_cleanup_read_tests.rs"]
+mod cleanup_read;
+#[path = "native_store_cleanup_source_tests.rs"]
+mod cleanup_source;
+#[path = "native_store_deciding_io_tests.rs"]
+mod deciding_io;
+#[path = "native_store_missing_ledger_tests.rs"]
+mod missing_ledger;
+#[path = "native_store_switch_tests_r28.rs"]
+mod switch;
+#[path = "native_store_writer_cleanup_tests.rs"]
+mod writer_cleanup;
 #[test]
 fn a_fresh_reader_uses_the_synced_head() {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {

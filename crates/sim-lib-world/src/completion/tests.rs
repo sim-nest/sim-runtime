@@ -21,13 +21,11 @@ fn roadmap_id() -> SelectedRoadmapId {
         value: "roadmap-selected".to_owned(),
     }
 }
-
 fn world_id() -> WorldSealId {
     WorldSealId {
         value: "world-final".to_owned(),
     }
 }
-
 fn export(project: &str) -> String {
     format!(
         "\
@@ -41,7 +39,6 @@ input remote/hostile unavailable -
 "
     )
 }
-
 fn independent() -> Datum {
     crate::fresh::run(
         &export("harbor"),
@@ -49,7 +46,6 @@ fn independent() -> Datum {
     )
     .expect("fresh independent change")
 }
-
 fn shade() -> Datum {
     crate::fresh::run(
         &export("lantern"),
@@ -57,7 +53,6 @@ fn shade() -> Datum {
     )
     .expect("fresh construction specimen")
 }
-
 fn proved() -> (
     SelectedRoadmap,
     RebuiltExecution,
@@ -146,7 +141,6 @@ fn proved() -> (
         vec![transfer],
     )
 }
-
 fn derive(
     inputs: &(
         SelectedRoadmap,
@@ -158,11 +152,9 @@ fn derive(
 ) -> Result<CompletionSeal, Vec<super::CompletionGap>> {
     derive_completion(&inputs.0, &inputs.1, &inputs.2, &inputs.3, &inputs.4)
 }
-
 fn reasons(gaps: &[super::CompletionGap]) -> Vec<&str> {
     gaps.iter().map(|gap| gap.reason.as_str()).collect()
 }
-
 fn exact_unpublished() -> Vec<ReleaseObligation> {
     [
         (
@@ -197,7 +189,6 @@ fn exact_unpublished() -> Vec<ReleaseObligation> {
     })
     .collect()
 }
-
 fn unpublished() -> Vec<ReleaseObligation> {
     [
         "sim-codec-mspdi",
@@ -241,7 +232,6 @@ fn a_scoped_fixture_returns_a_stable_portable_seal() {
     assert!(!first.digest.value.is_empty());
     assert_eq!(first.checker_receipts.len(), 25);
 }
-
 #[test]
 fn a_changed_fact_changes_the_digest() {
     let inputs = proved();
@@ -252,7 +242,6 @@ fn a_changed_fact_changes_the_digest() {
     assert_ne!(sealed.digest, next.digest);
     assert_eq!(next.evidence.value, "evidence-set-2");
 }
-
 #[test]
 fn shade_1_stays_a_construction_specimen_gap() {
     let mut inputs = proved();
@@ -262,7 +251,6 @@ fn shade_1_stays_a_construction_specimen_gap() {
     assert!(found.contains(&"construction-specimen"));
     assert!(!found.iter().any(|reason| reason.contains("PortableClosed")));
 }
-
 #[test]
 fn unpublished_releases_stay_gaps_on_an_otherwise_proved_subject() {
     let mut inputs = proved();
@@ -288,7 +276,6 @@ fn unpublished_releases_stay_gaps_on_an_otherwise_proved_subject() {
             .any(|reason| reason.contains("sim-lib-doc-core"))
     );
 }
-
 fn admitted_for(
     releases: &[ReleaseObligation],
 ) -> (
@@ -322,7 +309,6 @@ fn admitted_for(
     inputs.3.revocations = scoped.revocations;
     inputs
 }
-
 #[test]
 fn exact_git_source_releases_discharge_unpublished_tooling() {
     let inputs = admitted_for(&exact_unpublished());
@@ -689,12 +675,24 @@ fn the_final_catalog_assembler_does_not_derive_a_seal() {
 
 #[path = "later_fresh_tests.rs"]
 mod later_fresh;
-
 #[path = "linux_native_tests.rs"]
 pub(super) mod linux_native_tests;
 
 #[path = "named_delivery_trial.rs"]
 mod named_delivery_trial;
 
+#[path = "guest_subject_r45_tests.rs"]
+mod guest_subject_r45;
+#[path = "journal_replay_r51_tests.rs"]
+mod journal_replay_r51;
+#[path = "land_records_r46_tests.rs"]
+mod land_records_r46;
 #[path = "linux_stage_lines.rs"]
 pub(super) mod linux_stage_lines;
+#[path = "same_bytes_r47_tests.rs"]
+mod same_bytes_r47;
+#[path = "seal_domain_r54_tests.rs"]
+mod seal_domain_r54;
+
+#[path = "caller_layout_r61_tests.rs"]
+mod caller_layout_r61;

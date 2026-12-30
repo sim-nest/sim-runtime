@@ -127,4 +127,42 @@ mod tests {
         assert!(compile_inputs(&root, &digest).is_none());
         assert_eq!(files["src/lib.rs"], source);
     }
+    #[test]
+    fn local_override_build_does_not_supply_the_packaged_source() {
+        // The unpacked registry package builds: the
+        // running package's archive, with its own
+        // fingerprint, supplies the source.
+        let package = format!("{}-{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        let source = b"pub fn admitted() {}\n";
+        let (root, _) = plant("registry-package", &package, source, None);
+        let manifest = std::fs::read(root.join("Cargo.toml")).unwrap();
+        let digest = fingerprint::digest(
+            [
+                ("Cargo.toml", manifest.as_slice()),
+                ("src/lib.rs", source.as_slice()),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            compile_inputs(&root, &digest).expect("registry package")["src/lib.rs"],
+            source
+        );
+        // A local path-override build of the same
+        // crate at another version, with the
+        // fingerprint of its own files, is not the
+        // registry package that built this binary.
+        let override_package = format!("{}-0.3.3", env!("CARGO_PKG_NAME"));
+        let override_source = b"pub fn local_override() {}\n";
+        let (override_root, _) = plant("local-override", &override_package, override_source, None);
+        let override_manifest = std::fs::read(override_root.join("Cargo.toml")).unwrap();
+        let override_digest = fingerprint::digest(
+            [
+                ("Cargo.toml", override_manifest.as_slice()),
+                ("src/lib.rs", override_source.as_slice()),
+            ]
+            .into_iter(),
+        );
+        assert!(compile_inputs(&override_root, &override_digest).is_none());
+        assert!(compile_inputs(&override_root, &digest).is_none());
+    }
 }
