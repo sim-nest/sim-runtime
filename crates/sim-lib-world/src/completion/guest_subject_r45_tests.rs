@@ -27,7 +27,10 @@ fn guest_specific_derive_binds_its_subject() {
         after[before..].contains(&Ok(seal)),
         "the qualifying return was not recorded under {subject}"
     );
-    assert_eq!(guest_derivation_entries(&subject), after.len());
+    // The ledger only grows, and a sibling test may
+    // append between the snapshot and this read, so
+    // entries are at least the snapshot length.
+    assert!(guest_derivation_entries(&subject) >= after.len());
     // Bound guest with gaps: the same subject,
     // on the portable succession log, returns
     // gaps as one real return under that subject.
