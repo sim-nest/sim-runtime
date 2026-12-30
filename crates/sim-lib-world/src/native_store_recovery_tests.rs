@@ -11,10 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal, JournalHead};
-
 #[path = "native_store_later_append_tests.rs"]
 mod later_append;
-
 #[path = "native_store_switch_r33_tests.rs"]
 mod switch_r33;
 
@@ -29,6 +27,8 @@ mod left_r42;
 mod third_r37;
 #[path = "native_store_posthead_r59_tests.rs"]
 mod posthead_r59;
+#[path = "native_store_crash_r62_tests.rs"]
+mod crash_r62;
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some(role @ ("native" | "fixed")) => {

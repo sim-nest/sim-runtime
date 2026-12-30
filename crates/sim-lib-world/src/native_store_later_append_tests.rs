@@ -108,3 +108,4 @@ fn recovery_survives_a_later_append() {
     );
     std::fs::remove_dir_all(&dir).expect("scratch");
 }
+
