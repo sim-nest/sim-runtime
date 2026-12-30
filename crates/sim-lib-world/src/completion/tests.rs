@@ -675,7 +675,6 @@ fn the_final_catalog_assembler_does_not_derive_a_seal() {
 
 #[path = "later_fresh_tests.rs"]
 mod later_fresh;
-
 #[path = "linux_native_tests.rs"]
 pub(super) mod linux_native_tests;
 
@@ -694,3 +693,6 @@ pub(super) mod linux_stage_lines;
 mod same_bytes_r47;
 #[path = "seal_domain_r54_tests.rs"]
 mod seal_domain_r54;
+
+#[path = "caller_layout_r61_tests.rs"]
+mod caller_layout_r61;
