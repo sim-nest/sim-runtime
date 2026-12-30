@@ -75,3 +75,6 @@ fn a_cold_caller_disproves_a_repair_at_the_injected_fsync_failure() {
     assert_eq!(super::value(&recovered, "noop"), "true");
     let _ = fs::remove_dir_all(dir);
 }
+
+#[path = "native_store_r58_tests.rs"]
+mod r58;
