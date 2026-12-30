@@ -25,10 +25,10 @@ mod locked_r44;
 
 #[path = "native_store_left_r42_tests.rs"]
 mod left_r42;
-
 #[path = "native_store_third_r37_tests.rs"]
 mod third_r37;
-
+#[path = "native_store_posthead_r59_tests.rs"]
+mod posthead_r59;
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some(role @ ("native" | "fixed")) => {
