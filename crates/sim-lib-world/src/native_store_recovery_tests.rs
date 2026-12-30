@@ -15,12 +15,10 @@ use sim_lib_journal::{BackendCapabilities, HostDirJournalBackend, Journal, Journ
 mod later_append;
 #[path = "native_store_switch_r33_tests.rs"]
 mod switch_r33;
-
 #[path = "native_store_verified_r36_tests.rs"]
 mod verified_r36;
 #[path = "native_store_locked_r44_tests.rs"]
 mod locked_r44;
-
 #[path = "native_store_left_r42_tests.rs"]
 mod left_r42;
 #[path = "native_store_third_r37_tests.rs"]
@@ -29,6 +27,8 @@ mod third_r37;
 mod posthead_r59;
 #[path = "native_store_crash_r62_tests.rs"]
 mod crash_r62;
+#[path = "native_store_scenarios_r76_tests.rs"]
+mod scenarios_r76;
 fn child_delivery() -> bool {
     match std::env::var("SIM_WORLD_NATIVE_CHILD").ok().as_deref() {
         Some(role @ ("native" | "fixed")) => {
