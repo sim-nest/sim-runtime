@@ -254,6 +254,13 @@ fn phase2_child(root: &std::path::Path) {
         };
         (field("head"), field("postimage-sha256"))
     };
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.starts_with("#(world/land-checkout-v1 "))
+            .count(),
+        2,
+        "supplied log must carry exactly two land rows"
+    );
     for index in 0..2 {
         let (head, postimage) = land_read(index);
         crate::completion::retain_land_read(&head, &postimage, Some(&log));
@@ -281,6 +288,10 @@ fn phase2_child(root: &std::path::Path) {
         Some(&crate::stage_evidence::line(PHASE2_OCCURRENCE)),
     ));
     assert_eq!(super::field(&result, "occurrence"), PHASE2_OCCURRENCE);
+    // Locally the two provenance entries keep
+    // the domain empty; the guest capture
+    // discharges them as LinuxNative.
+    assert_eq!(super::field(&result, "domain"), "");
     assert_eq!(
         super::field(&result, "missing"),
         "claim 2 claim-unproved\nclaim 21 release-missing",
@@ -290,7 +301,7 @@ fn phase2_child(root: &std::path::Path) {
 }
 
 #[test]
-fn phase2_log_leaves_only_the_install_layout_entry() {
+fn phase2_log_leaves_only_provenance_entries() {
     if std::env::var_os("R57_PHASE3_CHILD").is_some() {
         let root = std::env::var("R57_PHASE3_ROOT").expect("phase3 root");
         phase2_child(std::path::Path::new(&root));
@@ -311,7 +322,7 @@ fn phase2_log_leaves_only_the_install_layout_entry() {
         .env("SIM_WORLD_NATIVE_DIR", &root)
         .arg("--exact")
         .arg(
-            "prove_command::prove_complete::tests::r57_positive::phase2_log_leaves_only_the_install_layout_entry",
+            "prove_command::prove_complete::tests::r57_positive::phase2_log_leaves_only_provenance_entries",
         )
         .arg("--nocapture")
         .output()
@@ -339,6 +350,7 @@ fn altered_phase2_world_version_refuses_claim_1() {
         "{}-r57-phase3-altered",
         crate::converge::native_store::private_hold_dir().display()
     ));
+    let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("altered root");
     std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .expect("altered root mode");
@@ -355,5 +367,20 @@ fn altered_phase2_world_version_refuses_claim_1() {
         "altered WORLD_VERSION did not refuse claim 1: {missing}"
     );
     assert_ne!(super::field(&result, "domain"), "LinuxNative");
+    // Unaltered control in the same context:
+    // the version bind passes, so claim 1 is
+    // not refused in its claim-unproved form.
+    let _clear2 = super::ClearRoot;
+    crate::stage_one::set_stage_observation_root(Some(root.clone()));
+    crate::stage_one::execute_for(PHASE2_OCCURRENCE).expect("stage one unaltered");
+    let unaltered = super::run(&super::document(
+        &log,
+        Some(&crate::stage_evidence::line(PHASE2_OCCURRENCE)),
+    ));
+    assert!(
+        !super::field(&unaltered, "missing").contains("claim 1 claim-unproved"),
+        "unaltered log refuses the version bind: {}",
+        super::field(&unaltered, "missing")
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
