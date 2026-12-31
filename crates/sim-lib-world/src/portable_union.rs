@@ -253,7 +253,7 @@ pub(super) fn status(view: Option<&str>) -> Result<Datum, WorldError> {
     ))
 }
 
-/// Cold phase union, or reuse of its executed leaves against one delta.
+/// Admitted cold phase union, reused on this thread until the admission is retired.
 pub(super) fn run(name: &str, view: Option<&str>) -> Result<Datum, WorldError> {
     if name == "cold" {
         if let Some(datum) = compare::cold_others_datum() {
@@ -262,7 +262,8 @@ pub(super) fn run(name: &str, view: Option<&str>) -> Result<Datum, WorldError> {
         if compare::inside_union() {
             return Ok(gap(name, "circular"));
         }
-        return cold_datum(&execute()?);
+        let proof = view::published_proof().map_or_else(execute, Ok)?;
+        return cold_datum(&proof);
     }
     if !super::DELTAS.contains(&name) {
         return Ok(gap(name, "unknown-delta"));

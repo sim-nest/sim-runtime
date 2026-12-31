@@ -33,7 +33,7 @@ pub(crate) struct PhaseUnionAdmission {
 /// Returns an error when a grounded leaf is missing its digest or the
 /// fresh leaf did not admit its specimen reason.
 pub(crate) fn admitted_phase_union() -> Result<PhaseUnionAdmission, WorldError> {
-    let proof = super::execute()?;
+    let proof = super::view::published_proof().map_or_else(super::execute, Ok)?;
     let fresh = fresh_gate()?;
     if !proof.executed.iter().any(|leaf| leaf == fresh) {
         return Err(WorldError::Qualification(
@@ -129,4 +129,35 @@ fn holds_credential(proof: &super::UnionProof) -> bool {
             .lines()
             .any(|line| line == "model-provider-credential")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_published_union_is_reused_until_its_admission_is_retired() {
+        let first = super::admitted_phase_union().expect("union");
+        let _ = crate::journal::take_export();
+        let built = crate::journal::calls_on_this_thread();
+
+        crate::journal::clear_export();
+        let reused = super::admitted_phase_union().expect("reused");
+        assert_eq!(reused.subject, first.subject);
+        assert_eq!(reused.replay_body, first.replay_body);
+        assert_eq!(
+            crate::journal::calls_on_this_thread(),
+            built,
+            "an empty journal clear must keep the published union"
+        );
+
+        let _ = crate::journal::run("replay").expect("plant");
+        let planted = crate::journal::calls_on_this_thread();
+        crate::journal::clear_export();
+        let rebuilt = super::admitted_phase_union().expect("rebuilt");
+        assert_eq!(rebuilt.subject, first.subject);
+        assert_eq!(rebuilt.replay_body, first.replay_body);
+        assert!(
+            crate::journal::calls_on_this_thread() > planted,
+            "dropping a retained journal export must rebuild the union"
+        );
+    }
 }

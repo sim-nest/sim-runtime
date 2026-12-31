@@ -170,6 +170,7 @@ fn a_planted_binding_does_not_publish_without_the_registry() {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn the_installer_retains_the_observed_checksum() {
     let local = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let (hold, prefix) = nested_prefix();

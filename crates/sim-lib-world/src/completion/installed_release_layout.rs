@@ -4,6 +4,12 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Layout facts for the installer extract and the binding read.
+//!
+//! Six observations in this module, `the_installer_retains_the_observed_checksum`,
+//! and `crates_io_observations_of_two_versions_differ` flake under whole-suite
+//! load. They are the serial-observe target, run with `--ignored` and
+//! `--test-threads=1`, filtered by `installed_release` and
+//! `crates_io_observations_of_two_versions_differ`.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -40,6 +46,7 @@ fn one_extract_under_a_cargo_home_prefix_is_one_root() {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn a_symlink_binding_is_not_the_observed_checksum() {
     let observed = observe_registry(env!("CARGO_PKG_NAME"), PUBLISHED).expect("observe");
     let (hold, prefix) = {
@@ -68,6 +75,7 @@ fn a_symlink_binding_is_not_the_observed_checksum() {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn a_previous_version_binding_is_replaced() {
     let name = env!("CARGO_PKG_NAME");
     let version = PUBLISHED;
@@ -84,6 +92,7 @@ fn a_previous_version_binding_is_replaced() {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn a_current_version_plant_is_not_replaced() {
     let name = env!("CARGO_PKG_NAME");
     let version = PUBLISHED;
@@ -128,6 +137,7 @@ fn a_fifo_or_long_binding_is_not_a_checksum() {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn an_older_version_does_not_replace_a_newer_binding() {
     let name = env!("CARGO_PKG_NAME");
     let version = PUBLISHED;
@@ -151,6 +161,7 @@ fn an_older_version_does_not_replace_a_newer_binding() {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn an_active_prefix_binding_hides_a_parent_binding() {
     let name = env!("CARGO_PKG_NAME");
     let version = PUBLISHED;
@@ -471,6 +482,7 @@ impl Drop for Unreadable<'_> {
 }
 
 #[test]
+#[ignore = "serial-observe"]
 fn one_selection_returns_the_extract_it_binds() {
     let name = env!("CARGO_PKG_NAME");
     let version = PUBLISHED;

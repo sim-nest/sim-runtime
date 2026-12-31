@@ -5,11 +5,12 @@
 
 //! Revision-fenced text of one portable phase-union run.
 //!
-//! A repeated open of the current body reuses that thread's admission. A run
-//! whose admission is retired before publication is not stored. Another
-//! thread runs its own admission. A different body reruns each grounded leaf
-//! and is refused when the verdicts, digests, captures, gaps, or request
-//! count disagree. Retiring the admission makes the next open rerun those
+//! A repeated open of the current body reuses that thread's admission. Catalog
+//! and cold reads reuse the same published proof. A run whose admission is
+//! retired before publication is not stored. Another thread runs its own
+//! admission. A different body reruns each grounded leaf and is refused when
+//! the verdicts, digests, captures, gaps, or request count disagree. Retiring
+//! the admission makes the next open, catalog read, or cold read rerun those
 //! leaves. The digest binds the retained deck.
 //! The same body keeps the receipt detail, both decks, and both claim sets
 //! as hex, so the cold record still holds those bytes. A malformed or
@@ -55,7 +56,9 @@ pub(super) fn open(text: &str) -> Result<Option<super::Opened>, WorldError> {
     }))
 }
 
-/// Drops this thread's remembered admission. The next open reruns the leaves.
+/// Drops this thread's remembered admission.
+///
+/// The next open, catalog read, or cold read reruns the grounded leaves.
 pub(super) fn retire_admission() {
     EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
     VERIFIED.with(|slot| *slot.borrow_mut() = None);
@@ -63,6 +66,16 @@ pub(super) fn retire_admission() {
 
 pub(super) fn epoch() -> u64 {
     EPOCH.with(Cell::get)
+}
+
+/// The proof published on this thread, while its admission epoch still matches.
+pub(super) fn published_proof() -> Option<super::UnionProof> {
+    let current = epoch();
+    VERIFIED.with(|slot| {
+        let slot = slot.borrow();
+        let verified = slot.as_ref()?;
+        (verified.epoch == current).then(|| verified.proof.clone())
+    })
 }
 
 /// Stores `proof` on this thread when `sampled` is still the admission epoch.

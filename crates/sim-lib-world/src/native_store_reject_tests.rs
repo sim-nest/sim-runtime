@@ -4,9 +4,30 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use std::fs;
+
+#[path = "native_store_later_primary_tests.rs"]
+mod later_primary;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
+
+#[path = "native_store_generation_r32_tests.rs"]
+mod generation_r32;
+
+#[path = "native_store_held_r34_tests.rs"]
+mod held_r34;
+
+#[path = "native_store_between_r35_tests.rs"]
+mod between_r35;
+
+#[path = "native_store_separate_r40_tests.rs"]
+mod separate_r40;
+
+#[path = "native_store_credit_r41_tests.rs"]
+mod credit_r41;
+
+#[path = "native_store_plain_r43_tests.rs"]
+mod plain_r43;
 
 #[test]
 fn older_lock_generation_is_not_zero_work() {

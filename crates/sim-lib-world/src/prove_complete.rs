@@ -370,6 +370,9 @@ fn text(value: &str) -> Datum {
 
 #[cfg(test)]
 mod tests {
+    #[path = "prove_complete_r57_tests.rs"]
+    mod r57;
+
     use sim_kernel::Datum;
 
     use super::super::ProveCommandLib;

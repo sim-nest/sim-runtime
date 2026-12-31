@@ -12,6 +12,7 @@ use std::fs;
 use std::path::Path;
 
 include!("native_store_first_finish_tests.rs");
+include!("native_store_ack_tests.rs");
 
 #[test]
 fn first_finish_persists_the_receipt_a_fresh_reader_needs() {

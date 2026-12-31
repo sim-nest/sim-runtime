@@ -2,7 +2,6 @@
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
-
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -42,6 +41,12 @@ mod removal;
 #[path = "native_store_repair_tests.rs"]
 mod repair;
 
+#[path = "native_store_repair_cold_tests.rs"]
+mod repair_cold;
+
+#[path = "native_store_repair_residue_tests.rs"]
+mod repair_residue;
+
 #[path = "native_store_repair_more_tests.rs"]
 mod repair_more;
 
@@ -50,6 +55,9 @@ mod decision;
 
 #[path = "native_store_switch_tests.rs"]
 mod switch_tests;
+
+#[path = "native_store_switch_stop_tests.rs"]
+mod switch_stop_tests;
 
 #[path = "native_store_probe_tests.rs"]
 mod probe_tests;

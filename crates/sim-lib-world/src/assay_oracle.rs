@@ -481,3 +481,86 @@ pub(crate) fn closure_rows(graph: &[String]) -> Vec<Datum> {
     ));
     rows
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use sim_incremental_core::projection::{
+        ConclusionId, FactId, FederatedClosure, OwnerProjectionGraph,
+    };
+
+    use super::{OBLIGATIONS, require_union};
+    use crate::assay::{GraphMutation, seal_subject, universe};
+
+    fn commissioned_graphs(extra: Option<(&str, &[&str])>) -> Vec<OwnerProjectionGraph> {
+        let mut by_owner: BTreeMap<String, Vec<(ConclusionId, BTreeSet<FactId>)>> = BTreeMap::new();
+        for obligation in OBLIGATIONS {
+            let dependencies: BTreeSet<FactId> = obligation
+                .facts
+                .iter()
+                .map(|fact| FactId::new((*fact).to_owned()).expect("fact"))
+                .collect();
+            let index: usize = obligation
+                .leaf
+                .trim_start_matches("conclusion/")
+                .parse()
+                .expect("conclusion index");
+            let owner = format!("owner/{}", index / 10 + 1);
+            by_owner.entry(owner).or_default().push((
+                ConclusionId::new(obligation.leaf.to_owned()).expect("conclusion"),
+                dependencies,
+            ));
+        }
+        if let Some((leaf, facts)) = extra {
+            let dependencies: BTreeSet<FactId> = facts
+                .iter()
+                .map(|fact| FactId::new((*fact).to_owned()).expect("fact"))
+                .collect();
+            by_owner
+                .entry("owner/inherited".to_owned())
+                .or_default()
+                .push((
+                    ConclusionId::new(leaf.to_owned()).expect("conclusion"),
+                    dependencies,
+                ));
+        }
+        by_owner
+            .into_iter()
+            .map(|(owner, dependencies)| {
+                OwnerProjectionGraph::new(owner, dependencies).expect("graph")
+            })
+            .collect()
+    }
+
+    fn seal(extra: Option<(&str, &[&str])>) -> FederatedClosure {
+        FederatedClosure::seal(universe().expect("universe"), commissioned_graphs(extra))
+            .expect("seal")
+    }
+
+    #[test]
+    fn the_commission_admits_only_its_own_conclusions() {
+        // The current commission: the sealed proof
+        // matches the oracle table exactly.
+        let facts = require_union(&seal(None)).expect("commissioned assay");
+        assert_eq!(facts.len(), 40);
+        // An inherited layer: a conclusion the
+        // commission did not issue is refused, not
+        // absorbed into the packet.
+        let err = require_union(&seal(Some(("conclusion/41", &["stable/01"]))))
+            .expect_err("inherited layer absorbed");
+        assert!(
+            err.to_string().contains("outside the commissioned assay"),
+            "{err}"
+        );
+        // A drifted fact on a commissioned conclusion
+        // is refused as not matching the sealed proof.
+        let err =
+            require_union(&seal_subject(Some(GraphMutation::Declaration(1))).expect("mutant"))
+                .expect_err("drifted conclusion admitted");
+        assert!(
+            err.to_string().contains("does not match the sealed proof"),
+            "{err}"
+        );
+    }
+}

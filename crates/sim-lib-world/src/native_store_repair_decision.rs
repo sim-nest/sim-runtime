@@ -61,12 +61,29 @@ pub(super) fn snap(dir: &File, marker: &str) -> Option<Snap> {
     })
 }
 
-pub(super) fn drop_unsynced_open(dir: &File, kind: &str, case: &str, id: u64, before: &Snap) {
+pub(super) fn drop_unsynced_open(
+    dir: &File,
+    lock: &File,
+    kind: &str,
+    case: &str,
+    id: u64,
+    before: &Snap,
+) {
     let line = format!("{kind}-{case}");
     let Some(after) = snap(dir, &line) else {
         return;
     };
     if !same_snap(before, &after) {
+        return;
+    }
+    // Observe the primary seal before deciding. An unreadable
+    // seal cannot be ruled committed or absent, so the open
+    // stays; a matching or absent seal lets the unsynced
+    // open go.
+    if matches!(
+        super::super::stage::seal_of(dir, lock, super::super::stage::PRIMARY),
+        super::super::stage::Seal::Unreadable
+    ) {
         return;
     }
     unlink_open(dir, kind, case, id);

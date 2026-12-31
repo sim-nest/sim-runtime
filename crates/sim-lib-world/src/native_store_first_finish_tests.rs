@@ -507,3 +507,192 @@ fn repair_names(dir: &std::path::Path) -> (Vec<u8>, Vec<u8>, u64, u64) {
         fs::metadata(&hold).expect("hold metadata").ino(),
     )
 }
+
+#[test]
+fn only_the_owning_attempt_withdraws_its_open() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("only_the_owning_attempt_withdraws_its_open");
+    let dir = super::super::scratch("own-open");
+    // The first writer fails at the finish sync and leaves an
+    // open; a faulted retry splits it into two inodes.
+    let opened = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[("SIM_WORLD_NATIVE_FAIL_FINISH_SYNC", "1")],
+    ));
+    assert_unretained(&opened, "open before the split");
+    let head = plain_head(&dir);
+    let faulted = super::super::fact(&super::super::spawn_env(
+        &dir,
+        "native",
+        &test,
+        &[
+            ("SIM_WORLD_NATIVE_FAIL_PUBLIC_REBIND", "1"),
+            ("SIM_WORLD_NATIVE_FAIL_HOLD_UNLINK", "1"),
+        ],
+    ));
+    assert_unretained(&faulted, "faulted split open");
+    assert_eq!(plain_head(&dir), head, "the fault changed the journal head");
+    let (public, _hold, public_ino, hold_ino) = repair_names(&dir);
+    assert_ne!(public_ino, hold_ino, "the split is two inodes");
+    assert!(public.starts_with(b"open "), "public={public:?}");
+
+    // A foreign open (a different id) reuses the hold name.
+    // The foreign attempt must not withdraw or rename it,
+    // and the prior commit's head must not move.
+    let foreign = b"open 2\n";
+    fs::write(dir.join("repair-deliver-native.hold"), foreign).expect("foreign open");
+    let attempt = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_unretained(&attempt, "foreign attempt withdrew the open");
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native.hold")).expect("foreign open kept"),
+        foreign,
+        "the foreign open was rewritten"
+    );
+    assert_eq!(
+        fs::read(dir.join("repair-deliver-native")).expect("public kept"),
+        public,
+        "the public open was rewritten"
+    );
+    assert_eq!(plain_head(&dir), head, "the foreign attempt moved the head");
+    assert_cold_uncommitted(&dir, &test, "foreign attempt credited");
+
+    // Healthy control: the owning open (its own body restored
+    // to the hold name) settles, the hold is withdrawn, and
+    // the fresh reader recovers the prior commit.
+    fs::write(dir.join("repair-deliver-native.hold"), &public).expect("own open");
+    let settled = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_ne!(
+        super::super::value(&settled, "reason"),
+        "native-unretained",
+        "{settled}"
+    );
+    assert!(!dir.join("repair-deliver-native.hold").exists(), "hold remains");
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    assert_eq!(plain_head(&dir), head);
+    fs::remove_dir_all(dir).expect("scratch");
+}
+
+#[test]
+fn hold_reads_when_the_repair_name_is_absent() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("hold_reads_when_the_repair_name_is_absent");
+    // A hold present with the repair name absent blocks
+    // credit: the attempt refuses, the hold is preserved
+    // byte-for-byte, and the cold caller is uncommitted.
+    {
+        let dir = super::super::scratch("absent-repair-hold");
+        let _ = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        fs::remove_file(dir.join("deliver-native")).expect("marker");
+        let repaired = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_eq!(super::super::value(&repaired, "noop"), "false", "{repaired}");
+        fs::remove_dir_all(dir.join("caller")).expect("journal");
+        let failed = super::super::fact(&super::super::spawn_env(
+            &dir,
+            "native",
+            &test,
+            &[
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_RELEASE", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_RELINK", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_WRITE", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_PATH_OPEN", "1"),
+                ("SIM_WORLD_NATIVE_FAIL_HOLD_BODY_STAT", "1"),
+            ],
+        ));
+        assert_unretained(&failed, "faulted finish");
+        assert!(
+            !dir.join("repair-deliver-native").exists(),
+            "the public name survived the faulted finish"
+        );
+        let hold = fs::read(dir.join("repair-deliver-native.hold")).expect("hold");
+        assert!(hold.starts_with(b"done "), "hold={hold:?}");
+        let attempt = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_unretained(&attempt, "absent repair name ignored the hold");
+        assert_eq!(
+            fs::read(dir.join("repair-deliver-native.hold")).expect("hold kept"),
+            hold,
+            "the attempt rewrote the hold"
+        );
+        assert_cold_uncommitted(&dir, &test, "hold read as absent");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+    // A backup is credited only with a matching primary
+    // head: removing only the primary head (head.bak
+    // present) refuses, the head stays absent, and the
+    // cold caller is uncommitted.
+    {
+        let dir = super::super::scratch("absent-repair-backup");
+        let _ = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        for part in ["ledger", "head", "seal"] {
+            fs::copy(dir.join(part), dir.join(format!("{part}.bak"))).expect(part);
+        }
+        fs::remove_file(dir.join("repair-deliver-native")).expect("repair");
+        let head_bak = fs::read(dir.join("head.bak")).expect("head.bak");
+        fs::remove_file(dir.join("head")).expect("head");
+        let attempt = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_unretained(&attempt, "backup credited without a primary head");
+        assert!(!dir.join("head").exists(), "the attempt restored the head from the backup");
+        assert_eq!(
+            fs::read(dir.join("head.bak")).expect("head.bak kept"),
+            head_bak,
+            "the attempt consumed the backup"
+        );
+        assert_cold_uncommitted(&dir, &test, "backup credited without a primary head");
+        // Healthy control: the primary head restored from
+        // its backup settles the repair.
+        fs::copy(dir.join("head.bak"), dir.join("head")).expect("restore head");
+        let settled = super::super::fact(&super::super::spawn(&dir, "native", &test));
+        assert_eq!(super::super::value(&settled, "noop"), "false", "{settled}");
+        let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+        assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+        fs::remove_dir_all(dir).expect("scratch");
+    }
+}
+
+
+#[test]
+fn reread_after_rival_commits_is_not_credited_to_the_paused_attempt() {
+    if child_delivery() {
+        return;
+    }
+    let test = test_name("reread_after_rival_commits_is_not_credited_to_the_paused_attempt");
+    let dir = super::super::scratch("reread-rival-commits");
+    let mut first = PauseChild::spawn(
+        &dir,
+        &test,
+        "cooperate-finish-arrived-0",
+        &[("SIM_WORLD_NATIVE_COOPERATE_FINISH", "1")],
+    );
+    first.wait_arrived();
+    // The rival publishes and finishes while the first attempt
+    // is paused after its own switch.
+    let rival = super::super::fact(&super::super::spawn(&dir, "native", &test));
+    assert_eq!(super::super::value(&rival, "tag"), "world/deliver-v1", "{rival}");
+    assert_eq!(super::super::value(&rival, "noop"), "false", "{rival}");
+    assert!(
+        fs::read(dir.join("repair-deliver-native"))
+            .expect("retained receipt")
+            .starts_with(b"done "),
+        "the rival did not finish the repair"
+    );
+    fs::write(dir.join("cooperate-finish-release"), b"1").expect("release first");
+    // The first attempt's reread of the record sees the
+    // rival's done. It must not credit that commit to
+    // itself.
+    let reply = super::super::fact(&first.finish());
+    assert_eq!(
+        super::super::value(&reply, "reason"),
+        "native-unretained",
+        "{reply}"
+    );
+    let cold = super::super::fact(&super::super::spawn(&dir, "fixed", &test));
+    assert_eq!(super::super::value(&cold, "tag"), "world/deliver-v1", "{cold}");
+    assert_eq!(super::super::value(&cold, "noop"), "true", "{cold}");
+    fs::remove_dir_all(dir).expect("scratch");
+}
