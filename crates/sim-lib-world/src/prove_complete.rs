@@ -373,6 +373,9 @@ mod tests {
     #[path = "prove_complete_r57_tests.rs"]
     mod r57;
 
+    #[path = "prove_complete_r57_positive_tests.rs"]
+    mod r57_positive;
+
     use sim_kernel::Datum;
 
     use super::super::ProveCommandLib;
