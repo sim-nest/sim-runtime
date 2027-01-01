@@ -274,7 +274,7 @@ fn spawn_check() -> Result<i32, ()> {
 /// names. A failed fetch leaves the locked check to decide,
 /// as before.
 fn fetch_inputs(root: &Path, cargo_home: &Path) {
-    if !root.join("Cargo.toml").is_file() {
+    if !root.join("Cargo.toml").is_file() || !root.join("Cargo.lock").is_file() {
         return;
     }
     let home = admitted_home(Some(cargo_home));
@@ -285,8 +285,11 @@ fn fetch_inputs(root: &Path, cargo_home: &Path) {
             command.env("RUSTUP_HOME", rustup_home);
         }
     }
+    // `--locked` fetches exactly the inputs the shipped lock names and
+    // never rewrites it, so the check below verifies the packaged
+    // resolution rather than a fresh one.
     let _ = command
-        .args(["fetch", "--quiet"])
+        .args(["fetch", "--locked", "--quiet"])
         .current_dir(root)
         .output();
 }
