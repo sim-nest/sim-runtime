@@ -253,24 +253,29 @@ fn spawn_check() -> Result<i32, ()> {
     }
     // registry/src/INDEX/PACKAGE is the source that verify accepted.
     let cargo_home = extract.ancestors().nth(4).ok_or(())?;
-    // The packaged Cargo.lock was resolved when the crate was built. A
-    // fresh install may have resolved newer cached versions since, and an
-    // offline locked check then refuses a version that is not in the
-    // admitted cache. Regenerate the scratch lock from that cache only,
-    // offline, before the locked check; the check itself stays locked and
-    // offline. A lock that cannot be refreshed from the cache is a
-    // refusal, not a compiler run.
-    refresh_lock_offline(&root, cargo_home)?;
+    // The packaged Cargo.lock was resolved when the crate was built.
+    // The locked check reads only from the admitted cache, so fetch
+    // the lock's inputs first; the check itself stays locked and
+    // offline. A lock whose inputs cannot be fetched is a refusal,
+    // not a compiler run.
+    fetch_inputs(&root, cargo_home);
     run_locked_check(&root, &scratch.path().join("target"), Some(cargo_home))
 }
 
-/// Regenerates `root`'s lock from the admitted cache, offline.
+/// Populates the admitted cache with `root`'s inputs, best effort.
 ///
-/// Uses the same compiler and homes as the locked check. Any non-zero
-/// exit is a refusal.
-fn refresh_lock_offline(root: &Path, cargo_home: &Path) -> Result<(), ()> {
-    if !root.join("Cargo.toml").is_file() {
-        return Err(());
+/// The package ships its resolved `Cargo.lock`, and the locked
+/// check below reads only from the admitted cache. A cache
+/// produced by building a workspace that patches a dependency
+/// to a local path (as sim-run patches sim-run-core) never
+/// fetches that crate, so the check refuses even though the
+/// packaged sources are sound. Fetching first populates the
+/// admitted home with exactly the inputs the shipped lock
+/// names. A failed fetch leaves the locked check to decide,
+/// as before.
+fn fetch_inputs(root: &Path, cargo_home: &Path) {
+    if !root.join("Cargo.toml").is_file() || !root.join("Cargo.lock").is_file() {
+        return;
     }
     let home = admitted_home(Some(cargo_home));
     let mut command = Command::new(compiler(home.as_deref()));
@@ -280,13 +285,13 @@ fn refresh_lock_offline(root: &Path, cargo_home: &Path) -> Result<(), ()> {
             command.env("RUSTUP_HOME", rustup_home);
         }
     }
-    command
-        .args(["update", "--offline", "--quiet"])
-        .current_dir(root);
-    match command.output() {
-        Ok(output) if output.status.success() => Ok(()),
-        _ => Err(()),
-    }
+    // `--locked` fetches exactly the inputs the shipped lock names and
+    // never rewrites it, so the check below verifies the packaged
+    // resolution rather than a fresh one.
+    let _ = command
+        .args(["fetch", "--locked", "--quiet"])
+        .current_dir(root)
+        .output();
 }
 
 /// Runs one offline locked check in `root`.
